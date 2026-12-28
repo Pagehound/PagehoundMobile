@@ -232,8 +232,7 @@ private fun Pagehound() {
                                 }
                                 Spacer(Modifier.weight(1f))
                                 if (app.route == "tools") {
-                                    Text("Server tools", Modifier.weight(1f))
-                                    Action("Done") { app.finishTools() }
+                                    if(!app.toolBusy) Action("Done") { app.finishTools() }
                                 }
                                 if (app.route == "read" && b != null) {
                                     IconButton({ app.type.menu = true }) {

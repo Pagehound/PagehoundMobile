@@ -29,9 +29,9 @@ struct ReadingSettings: Decodable {
   let Highlight: Bool
 }
 struct ToolGrant: Decodable, Identifiable {
-  let url, ticket: String
+  let target: String
   let file: String?
-  var id: String { file ?? url }
+  var id: String { file ?? target }
 }
 struct Track: Decodable {
   let Bytes: Int64
@@ -49,7 +49,7 @@ struct Mark: Decodable {
   let Seconds: Double
   var label: String {
     if !Label.isEmpty { return Label }
-    return Spine.map { "Section \($0+1), paragraph \(Paragraph+1)" } ?? "Available on the web"
+    return Spine.map { "Section \($0+1), paragraph \(Paragraph+1)" } ?? "No matching passage"
   }
 }
 struct Place: Decodable {
@@ -101,7 +101,7 @@ struct Book: Decodable, Identifiable {
 }
 struct Shelf: Decodable {
   let Username: String
-  let Metadata, Admin, Invite, Upload, Convert, Install, Tools, BookmarkNotes, MarkRead: Bool
+  let Metadata, Admin, Invite, Upload, Convert, Install, NativeManage, BookmarkNotes, MarkRead: Bool
   let FinishRevision: Int64
   let Libraries: [Named]?
   let Collections: [CollectionEntry]?
@@ -346,8 +346,8 @@ final class Library: ObservableObject {
     toolOwner = nil
     finishTools()
   }
-  private func present(_ ticket: ToolGrant?) {
-    grant = ticket
+  private func present(_ destination: ToolGrant?) {
+    grant = destination
     if toolOwner == nil { finishTools() }
   }
   func tools(_ target: String, owner: String) {
@@ -357,13 +357,13 @@ final class Library: ObservableObject {
       files(target)
       return
     }
-    var ticket: ToolGrant?
-    run(reload: true, write: true, done: { self.present(ticket) }, failed: { self.toolOwner = nil })
+    var destination: ToolGrant?
+    run(reload: true, write: true, done: { self.present(destination) }, failed: { self.toolOwner = nil })
     {
       var e: NSError?
       let text = $0.openTools(target, error: &e)
       if let e { throw e }
-      ticket = try JSONDecoder().decode(ToolGrant.self, from: Data(text.utf8))
+      destination = try JSONDecoder().decode(ToolGrant.self, from: Data(text.utf8))
     }
   }
   func files(_ target: String) {
@@ -373,7 +373,7 @@ final class Library: ObservableObject {
     run(
       reload: true, discard: switching,
       done: {
-        self.present(ToolGrant(url: "", ticket: "", file: target))
+        self.present(ToolGrant(target: target, file: target))
       },
       failed: {
         self.toolOwner = nil

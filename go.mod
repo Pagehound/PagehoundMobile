@@ -2,10 +2,7 @@ module codes.noli/pagehound
 
 go 1.27.0
 
-require (
-	golang.org/x/net v0.65.0
-	golang.org/x/text v0.45.0
-)
+require golang.org/x/text v0.45.0
 
 require (
 	golang.org/x/mobile v0.0.0-20261210021432-8278c22f72ca // indirect

@@ -10,7 +10,7 @@ android {
         buildConfigField("boolean", "FIXTURE", "false")
         minSdk = 26
         targetSdk = 37
-        versionCode = 3
+        versionCode = 4
         versionName = "0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
@@ -31,7 +31,6 @@ android {
 }
 dependencies {
     implementation(files("mobile.aar"))
-    implementation("org.mozilla.geckoview:geckoview:162.0.20261218144139")
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")

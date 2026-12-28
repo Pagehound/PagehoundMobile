@@ -124,37 +124,42 @@ func TestIndependentConflictsAndRemoval(t *testing.T) {
 	}
 }
 func TestPrivateTools(t *testing.T) {
-	var closed bool
 	c := testClient(t, func(path, body, token, span, tag string) (*Reply, error) {
-		if path == "tools/close" && body == `{"id":"session"}` {
-			closed = true
-			return ok("{}")
+		if path != "manage" || token != "first" {
+			t.Fatal(path)
 		}
-		if path == "tools" {
-			return ok(`{"ticket":"synthetic-ticket","id":"session"}`)
+		if body == `{"area":"settings"}` {
+			return ok(`{"title":"Account","revision":"v1","sections":[{"actions":[{"id":"revoke","label":"Revoke","values":{"session":"fixed"}}]}]}`)
 		}
-		return nil, invalid
+		if body != `{"action":"revoke","area":"settings","revision":"v1","values":{"session":"fixed"}}` {
+			t.Fatal(body)
+		}
+		return ok(`{"changed":true,"sections":[]}`)
 	})
 	testShelf(c)
-	c.shelf.Tools = true
-	for _, p := range []string{"https://other.invalid/settings", "https://test.invalid:8080/settings", "https://test.invalid@other.invalid/settings", "https://test.invalid/web/sign-in", "https://test.invalid/web/sign-out", "https://test.invalid/read/a", "https://test.invalid/web/output/a", "https://test.invalid/web/download/e/1", "https://test.invalid/convert/../read/e", "http://test.invalid/upload"} {
-		if c.ToolPage(p) {
-			t.Fatal(p)
+	c.shelf.NativeManage = true
+	for _, p := range []string{"/admin", "/../settings", "/upload", "https://other.invalid/settings", "/activity?job=../"} {
+		if _, err := c.OpenTools(p); err != denied {
+			t.Fatal(p, err)
 		}
 	}
-	if _, err := c.OpenTools("/admin"); err != denied {
+	if _, err := c.OpenTools("/settings"); err != nil {
 		t.Fatal(err)
 	}
-	v, err := c.OpenTools("/settings")
-	if err != nil || !strings.Contains(v, "synthetic-ticket") || strings.Contains(c.View(), "synthetic-ticket") {
-		t.Fatal("invalid handoff")
+	v, err := c.Management("/settings", "", "")
+	if err != nil || strings.Contains(v, "fixed") || c.Playback("a", 0, 22, "") != conflict {
+		t.Fatal(v, err)
 	}
-	if c.Playback("a", 0, 22, "") != conflict {
-		t.Fatal("play while in tools")
-	}
-	c.Close()
-	if !closed {
-		t.Fatal("unrevoked session")
+	for handle := range c.tools.actions {
+		if _, err = c.Management("/settings", handle, `{"session":"fake"}`); err != invalid {
+			t.Fatal(err)
+		}
+		if _, err = c.Management("/settings", handle, "{}"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = c.Management("/settings", handle, "{}"); err != conflict {
+			t.Fatal(err)
+		}
 	}
 }
 

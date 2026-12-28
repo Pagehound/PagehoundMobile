@@ -107,10 +107,10 @@ func (b edition) duration() float64 {
 }
 
 type library struct {
-	Metadata, Admin, Invite, Upload, Convert, Install, Tools, BookmarkNotes, MarkRead bool
-	FinishRevision                                                                    int64
-	Libraries                                                                         []person
-	Collections                                                                       []collection
+	Metadata, Admin, Invite, Upload, Convert, Install, NativeManage, BookmarkNotes, MarkRead bool
+	FinishRevision                                                                           int64
+	Libraries                                                                                []person
+	Collections                                                                              []collection
 
 	Download, Manage, Analyze bool
 	Username                  string
@@ -192,7 +192,7 @@ func (s *library) sameAccess(p *library) bool {
 	return s.Download == p.Download && s.Manage == p.Manage && s.Analyze == p.Analyze &&
 		s.Metadata == p.Metadata && s.Admin == p.Admin && s.Invite == p.Invite &&
 		s.Upload == p.Upload && s.Convert == p.Convert && s.Install == p.Install &&
-		s.Tools == p.Tools && s.BookmarkNotes == p.BookmarkNotes && slices.Equal(s.Libraries, p.Libraries)
+		s.NativeManage == p.NativeManage && s.BookmarkNotes == p.BookmarkNotes && slices.Equal(s.Libraries, p.Libraries)
 }
 
 func (c *Client) walkCatalog() error {

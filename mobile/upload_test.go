@@ -2,7 +2,6 @@ package mobile
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -17,22 +16,7 @@ import (
 	"time"
 )
 
-const cookies = "__Host-pagehound=t-value; Path=/; Secure; HttpOnly; SameSite=Lax\n__Host-pagehound-open=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax"
-
 func TestUploadBoundary(t *testing.T) {
-	for _, h := range []string{strings.Replace(cookies, "HttpOnly", "", 1), strings.Replace(cookies, "Secure", "Domain=test.invalid", 1), strings.Replace(cookies, "Path=/", "Path=/; Max-Age=2000", 1), strings.Replace(cookies, "Path=/", "Path=/; Domain=test.invalid", 1), strings.Replace(cookies, "Max-Age=0", "", 1)} {
-		if _, err := sessionCookie(&FileResponse{303, "/upload", h, nil}, "/upload"); err == nil {
-			t.Fatal("accepted invalid cookie")
-		}
-	}
-	if _, err := sessionCookie(&FileResponse{303, "https://other.invalid/", cookies, nil}, "/upload"); err == nil {
-		t.Fatal("off origin")
-	}
-	for _, s := range []string{`<form method=post action="/web/import"></form>`, `<form method=post action="//bad/web/import"><input type=hidden name=csrf value=one></form>`} {
-		if _, err := parseForm([]byte(s), "/web/import"); err == nil {
-			t.Fatal("accepted invalid form")
-		}
-	}
 	for _, v := range []uploadPart{{"title.epub", 0}, {"bad.mp3", -1}, {"../title.epub", 200}, {"large.epub", 129 << 20}, {"huge.m4a", 9 << 30}} {
 		if validateFiles("/upload", []uploadPart{v}, false) == nil {
 			t.Fatal(v)
@@ -47,32 +31,24 @@ type fakeUpload struct {
 }
 
 func (f *fakeUpload) Cancel() {}
-func (f *fakeUpload) Exchange(address, cookie, origin, csrf, kind string, data []byte, limit int64) (*FileResponse, error) {
+func (f *fakeUpload) Exchange(address, bearer, kind string, data []byte, limit int64) (*FileResponse, error) {
 	route := strings.TrimPrefix(address, "https://test.invalid")
 	f.calls = append(f.calls, route)
-	if route == "/web/tools?target=%2Fupload" {
-		if cookie != "__Host-pagehound-open=one" || origin != "" {
-			f.t.Fatal("bootstrap")
-		}
-		return &FileResponse{303, "/upload", cookies, nil}, nil
-	}
-	if cookie != "__Host-pagehound=t-value" || route != "/upload" && (origin != "https://test.invalid" || csrf != "key") {
-		f.t.Fatal("scope")
+	if bearer != "first" {
+		f.t.Fatal("bearer")
 	}
 	if strings.HasSuffix(route, f.fail) {
 		return nil, errors.New("response lost")
 	}
 	r := &FileResponse{Code: 200}
 	switch route {
-	case "/upload":
-		r.Data = []byte(`<div id="book-upload" data-csrf="key"></div>`)
-	case "/web/uploads":
+	case "/v1/uploads":
 		r.Data = []byte(`{"id":"draft"}`)
-	case "/web/uploads/draft/chunk/0", "/web/uploads/draft/chunk/8388608", "/web/uploads/draft/chunk/8388611", "/web/uploads/draft/cancel":
+	case "/v1/uploads/draft/chunk/0", "/v1/uploads/draft/chunk/8388608", "/v1/uploads/draft/chunk/8388611", "/v1/uploads/draft/cancel":
 		r.Code = 204
-	case "/web/uploads/draft/check":
+	case "/v1/uploads/draft/check":
 		r.Data = []byte(`{"files":["1.mp3","2.mp3"],"title":"","author":""}`)
-	case "/web/uploads/draft/publish":
+	case "/v1/uploads/draft/publish":
 		r.Data = []byte(`{"item":"item"}`)
 	default:
 		f.t.Fatal(route)
@@ -83,11 +59,11 @@ func TestUploadStreams(t *testing.T) {
 	for _, failure := range []string{"none", "chunk/0", "publish", "cancel"} {
 		c := testClient(t, nil)
 		testShelf(c)
-		c.shelf.Tools = true
+		c.shelf.NativeManage = true
 		c.shelf.Upload = true
 		c.shelf.Libraries = []person{{"one", "Shelf"}}
 		f := &fakeUpload{t: t, fail: failure}
-		u := c.Uploader("/upload", "one", f)
+		u := c.Uploader("/upload", f)
 		if u == nil {
 			t.Fatal("missing uploader")
 		}
@@ -119,7 +95,7 @@ func TestUploadStreams(t *testing.T) {
 			}
 		}
 		u.Close()
-		if failure != "none" && f.calls[len(f.calls)-1] != "/web/uploads/draft/cancel" {
+		if failure != "none" && f.calls[len(f.calls)-1] != "/v1/uploads/draft/cancel" {
 			t.Fatal(f.calls)
 		}
 	}
@@ -144,13 +120,7 @@ func TestIsolatedUploads(t *testing.T) {
 	}
 	shell := func(target, name string, data []byte, valid bool) {
 		t.Helper()
-		grant, err := c.OpenTools(target)
-		if err != nil {
-			t.Fatal(target, err)
-		}
-		var g struct{ Ticket string }
-		json.Unmarshal([]byte(grant), &g)
-		u := c.Uploader(target, g.Ticket, nil)
+		u := c.Uploader(target, nil)
 		if u == nil {
 			t.Fatal("not available")
 		}
@@ -194,7 +164,7 @@ func TestSlowInspection(t *testing.T) {
 		t.Skip("takes 92 seconds")
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.URL.Path != "/web/uploads/slow/check" && r.URL.Path != "/web/import") || r.Method != "POST" {
+		if (r.URL.Path != "/v1/uploads/slow/check" && r.URL.Path != "/v1/preview/themes") || r.Method != "POST" {
 			t.Error("wrong check route")
 			w.WriteHeader(400)
 			return
@@ -208,22 +178,22 @@ func TestSlowInspection(t *testing.T) {
 	defer srv.Close()
 	c := testClient(t, nil)
 	testShelf(c)
-	c.shelf.Tools = true
+	c.shelf.NativeManage = true
 	c.shelf.Upload = true
-	u := c.Uploader("/upload", "", nil)
+	u := c.Uploader("/upload", nil)
 	c.origin = srv.URL
 	u.http.Transport = srv.Client().Transport
 	defer u.Close()
 	// Two independent transfers, one inspection and one multipart upload.
-	theme := c.Uploader("/upload", "", nil)
+	theme := c.Uploader("/upload", nil)
 	theme.http.Transport = srv.Client().Transport
 	defer theme.Close()
 	done := make(chan error, 1)
 	go func() {
-		_, err := theme.send("/web/import", "multipart/form-data; boundary=sample", []byte("--sample--"), 200)
+		_, err := theme.send("/v1/preview/themes", "multipart/form-data; boundary=sample", []byte("--sample--"), 200)
 		done <- err
 	}()
-	if _, err := u.send("/web/uploads/slow/check", "application/octet-stream", nil, 200); err != nil {
+	if _, err := u.send("/v1/uploads/slow/check", "application/octet-stream", nil, 200); err != nil {
 		t.Error(err)
 	}
 	if err := <-done; err != nil {

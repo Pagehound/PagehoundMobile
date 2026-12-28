@@ -23,6 +23,7 @@ internal class Network : Transport {
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
             .callTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.MINUTES)
             .build()
 
     override fun cancel() = http.dispatcher.cancelAll()
@@ -50,7 +51,7 @@ internal class Network : Transport {
                     }
                 }
                 .build()
-        return http.newCall(request).execute().use { response ->
+        return http.newCall(request).apply { if(address.endsWith("/v1/manage")) timeout().timeout(15,TimeUnit.MINUTES) }.execute().use { response ->
             Reply().apply {
                 code = response.code.toLong()
                 this.span = response.header("Content-Range").orEmpty()
@@ -142,6 +143,7 @@ internal object Library {
     var type by mutableStateOf(TypographyChoice())
     var preferences by mutableStateOf<JSONObject?>(null)
     var upload: mobile.Upload? = null
+    var toolBusy by mutableStateOf(false)
     var grant by mutableStateOf<JSONObject?>(null)
     var returnTo by mutableStateOf("book")
     var unconfirmed by mutableStateOf("")
@@ -255,7 +257,7 @@ internal object Library {
     }
 
     fun finishTools(message: String = "") {
-        if (grant == null) return
+        if (grant == null || toolBusy) return
         val transfer = upload
         upload = null
         grant = null
@@ -361,6 +363,7 @@ internal object Library {
     }
 
     fun logout(reason: String = "") {
+        toolBusy = false
         epoch++
         val transfer = upload
         upload = null

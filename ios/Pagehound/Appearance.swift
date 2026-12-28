@@ -19,7 +19,7 @@ struct Paint: Decodable {
   static let contrast = Paint(Background: "#ffffff", Text: "#000000", Accent: "#002c84")
 }
 extension Color {
-  fileprivate init(rgb: String) {
+  init(rgb: String) {
     let n = Int(rgb.dropFirst(), radix: 16) ?? 0
     self.init(
       red: Double(n >> 16) / 255, green: Double((n >> 8) & 255) / 255, blue: Double(n & 255) / 255)

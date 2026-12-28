@@ -262,7 +262,7 @@ private fun Metadata(b: Book, dismiss: () -> Unit) {
 @Composable
 internal fun Organize(s: Shelf, b: Book) {
     val editions = listOfNotNull(s.ebook(b), s.audio(b))
-    val tools = s.data.optBoolean("Tools")
+    val tools = s.data.optBoolean("NativeManage")
     var show by remember(b.id) { mutableStateOf("") }
     val close = { show = "" }
     Column {
@@ -502,7 +502,7 @@ internal fun Jobs(s: Shelf) {
                         ) {
                             it.poll(id)
                         }
-                    } else if (!s.data.optBoolean("Tools")) app.open(s.ebook(b) ?: b)
+                    } else if (!s.data.optBoolean("NativeManage")) app.open(s.ebook(b) ?: b)
                     else app.tools("/activity?job=" + j.getString("ID"))
                 },
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -585,7 +585,7 @@ internal fun Account(s: Shelf) {
                 Hint("${books.count{!it.audio}} ebooks, ${books.count{it.audio}} audiobooks")
             }
         }
-        if (d.optBoolean("Tools"))
+        if (d.optBoolean("NativeManage"))
             item {
                 Heading("Manage Pagehound", 22)
                 Column {

@@ -181,7 +181,7 @@ final class FlowTests: XCTestCase {
     tap(app.buttons["Bracken"].firstMatch)
     tap(app.buttons["Manage editions"])
     tap(app.buttons["Change cover"].firstMatch)
-    XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 10))
+    XCTAssertFalse(app.webViews.firstMatch.exists)
     let choose = app.buttons["Choose image"].firstMatch
     guard choose.waitForExistence(timeout: 8) else {
       capture("Artwork error")
@@ -191,7 +191,6 @@ final class FlowTests: XCTestCase {
     Thread.sleep(forTimeInterval: 2)
     capture("Artwork")
     tap(choose)
-    tap(app.buttons["Choose file"].firstMatch)
     tap(app.buttons["Choose files"].firstMatch)
     chooseFixture(app, "Sunlight")
     tap(app.buttons["Upload for review"].firstMatch)

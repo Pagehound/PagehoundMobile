@@ -197,7 +197,7 @@ func TestIsolatedLibrary(t *testing.T) {
 			a = v
 		}
 	}
-	if b.ID == "" || a.ID == "" || !c.shelf.BookmarkNotes || !c.shelf.Metadata || !c.shelf.Tools || len(c.shelf.Collections) < 5 {
+	if b.ID == "" || a.ID == "" || !c.shelf.BookmarkNotes || !c.shelf.Metadata || !c.shelf.NativeManage || len(c.shelf.Collections) < 5 {
 		t.Fatal("need full fixture")
 	}
 	guest := open("guest")
@@ -223,9 +223,12 @@ func TestIsolatedLibrary(t *testing.T) {
 	if v, err := c.Portrait(id); len(v) == 0 || err != nil {
 		t.Fatal("portrait", err)
 	}
-	for _, path := range []string{"/upload", "/settings", "/admin", "/edit/" + b.ID, "/covers/" + b.ID, "/portraits/" + id} {
+	for _, path := range []string{"/settings", "/admin", "/activity", "/epub", "/themes", "/convert/" + a.ID, "/edit/" + b.ID, "/covers/" + b.ID, "/portraits/" + id} {
 		_, err := c.OpenTools(path)
 		check(err)
+		if _, err = c.Management(path, "", ""); err != nil {
+			t.Fatal(path, err)
+		}
 		check(c.CloseTools())
 		check(c.Reload())
 	}

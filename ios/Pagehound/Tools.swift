@@ -1,188 +1,200 @@
 import Mobile
 import SwiftUI
 import UniformTypeIdentifiers
-import WebKit
+
+private struct ToolPanel: Decodable {
+  let Title, Message: String
+  let Changed: Bool
+  let Sections: [ToolGroup]
+}
+private struct ToolGroup: Decodable {
+  let Title, Detail, Output, Format: String
+  let Actions: [ToolAction]
+}
+private struct ToolAction: Decodable, Identifiable {
+  let ID, Label, Detail, Confirmation, Image: String
+  let Destructive: Bool
+  let Fields: [ToolInput]?
+  let Colors: [String]?
+  var id: String { self.ID }
+}
+private struct ToolInput: Decodable {
+  struct Choice: Decodable { let Label, Value: String }
+  let Key, Kind, Label, Value: String
+  let Required: Bool
+  let Choices: [Choice]?
+}
 
 struct ToolsScreen: View {
   @EnvironmentObject var app: Library
   let grant: ToolGrant, client: MobileClient
   @Environment(\.palette) private var palette
+  @State private var panel: ToolPanel?
+  @State private var loading = false
+  @State private var notice = ""
   @State private var failure = ""
-  @State private var target = ""
-  @State private var pending = ""
   var body: some View {
     NavigationStack {
-      VStack {
+      Group {
         if let file = grant.file, let shelf = app.shelf {
           FileScreen(client: client, s: shelf, target: file)
         } else {
-          if !failure.isEmpty { Text(failure).foregroundStyle(.red) }
-          if !target.isEmpty {
-            Button(
-              target == "/themes"
-                ? "Choose theme file" : target == "/upload" ? "Upload book" : "Choose image"
-            ) { pending = target }
+          controls.task { if panel == nil { load() } }
+        }
+      }.frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.paper)
+      .foregroundStyle(palette.ink).tint(palette.spruce)
+      .navigationTitle(panel?.Title ?? "Pagehound").navigationBarTitleDisplayMode(.inline)
+      .toolbarBackground(palette.paper, for: .navigationBar)
+      .toolbarBackground(.visible, for: .navigationBar)
+      .toolbar {
+        if grant.file == nil {
+          ToolbarItem(placement: .topBarLeading) {
+            Button("Reload", systemImage:"arrow.clockwise") { load() }.disabled(loading)
           }
-          PrivateBrowser(
-            grant: grant, client: client, failure: $failure, target: $target, pending: $pending)
         }
-      }.frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.paper).foregroundStyle(
-        palette.ink
-      ).tint(palette.spruce).navigationTitle("Server tools").navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(palette.paper, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        .toolbar { Button("Done") { app.finishTools() } }
-        .confirmationDialog(
-          "Leave this page and choose a file?",
-          isPresented: Binding(get: { !pending.isEmpty }, set: { if !$0 { pending = "" } }),
-          titleVisibility: .visible, presenting: pending
-        ) {
-          destination in Button("Choose file") { app.files(destination) }
+        ToolbarItem(placement: .confirmationAction) {
+          Button("Done") { app.finishTools() }.disabled(loading)
         }
+      }
+    }
+  }
+  private var controls: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 20) {
+        if loading { ProgressView().frame(maxWidth: .infinity) }
+        if !failure.isEmpty {
+          Text(failure).foregroundStyle(.red)
+          Button("Reload") { load() }
+        }
+        if !notice.isEmpty { Text(notice).textSelection(.enabled) }
+        if let panel {
+          if client.fileTarget(client.server() + grant.target) == grant.target {
+            Button { app.files(grant.target) } label: {
+              Label(grant.target == "/themes" ? "Choose theme file" : "Choose image", systemImage:"folder")
+            }.frame(minHeight:44)
+          }
+          ForEach(panel.Sections.indices, id:\.self) { index in
+            let group = panel.Sections[index]
+            VStack(alignment:.leading, spacing:12) {
+              if !group.Title.isEmpty {
+                Text(group.Title).font(.heading(22)).accessibilityAddTraits(.isHeader)
+              }
+              if !group.Detail.isEmpty { Text(group.Detail).textSelection(.enabled) }
+              ForEach(group.Actions) { action in
+                ToolEditor(action:action, client:client, submit:load).id(action.ID)
+              }
+              Divider()
+            }
+          }
+        }
+      }.padding(20).frame(maxWidth:700,alignment:.leading)
+    }.scrollDismissesKeyboard(.interactively).disabled(loading)
+  }
+  private func load(_ handle:String = "", _ values:[String:String] = [:]) {
+    guard !loading else {return}
+    loading = true
+    failure = ""
+    notice = ""
+    panel = nil
+    let target = grant.target
+    Task {
+      do {
+        let (next,message) = try await Task.detached {
+          func query(_ key:String, _ input:[String:String]) throws -> ToolPanel {
+            let json = String(decoding:try JSONEncoder().encode(input),as:UTF8.self)
+            var error:NSError?
+            let raw = client.management(target, handle:key, raw:json, error:&error)
+            if let error { throw error }
+            return try JSONDecoder().decode(ToolPanel.self, from:Data(raw.utf8))
+          }
+          let answer = try query(handle,values)
+          return (try answer.Changed ? query("",[:]) : answer,answer.Message)
+        }.value
+        guard app.client === client, app.grant?.target == target else {return}
+        panel = next
+        notice = message
+      } catch {
+        failure = error.localizedDescription
+        if app.client === client && client.closed() {app.logout("Sign in again to continue.")}
+      }
+      loading = false
     }
   }
 }
 
-// Keep WebKit's file-drop interactions off the content view, including after
-// process replacement. Ordinary text editing stays with WebKit.
-private final class ToolsWebView: WKWebView {
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    disableDrops(self)
+private struct ToolEditor: View {
+  let action:ToolAction
+  let client:MobileClient
+  let submit:(String,[String:String])->Void
+  @State private var values:[String:String] = [:]
+  @State private var confirming = false
+  @State private var photo:UIImage?
+  @State private var imageFailed = false
+  @Environment(\.palette) private var palette
+  var body: some View {
+    VStack(alignment:.leading,spacing:12) {
+      if !action.Detail.isEmpty {Text(action.Detail).foregroundStyle(.secondary).textSelection(.enabled)}
+      if !action.Image.isEmpty {
+        Group {
+          if let photo { Image(uiImage:photo).resizable().scaledToFit().frame(maxHeight:248).accessibilityLabel("Artwork preview") }
+          else if imageFailed { Text("Preview unavailable. Reload to try again.") }
+          else {ProgressView()}
+        }.task(id:action.ID) {
+          let data = await Task.detached { try? client.artwork(action.ID) }.value
+          photo = data.flatMap { UIImage(data:$0) }
+          imageFailed = photo == nil
+        }
+      }
+      if let swatches = action.Colors, !swatches.isEmpty {
+        HStack(spacing:0) {ForEach(swatches.indices,id:\.self){i in Color(rgb:swatches[i])}}.frame(height:44).accessibilityLabel("Theme preview")
+      }
+      if let fields = action.Fields, !fields.isEmpty {
+        DisclosureGroup(action.Label) {
+          VStack(alignment:.leading,spacing:16){
+            ForEach(fields,id:\.Key){ field in editor(field) }
+            send.buttonStyle(.borderedProminent)
+          }.padding(.vertical,12)
+        }.frame(minHeight:44)
+      } else { send }
+    }.confirmationDialog(action.Confirmation.isEmpty ? action.Label : action.Confirmation, isPresented:$confirming,titleVisibility:.visible) {
+      Button(action.Label,role:action.Destructive ? .destructive : nil) {commit()}
+      Button("Cancel",role:.cancel) {clearSecrets()}
+    }
   }
-  func disableDrops(_ view: UIView) {
-    for item in view.interactions where item is UIDropInteraction { view.removeInteraction(item) }
-    for child in view.subviews { disableDrops(child) }
+  var send: some View {
+    Button(role:action.Destructive ? .destructive : nil) {
+      if action.Destructive || !action.Confirmation.isEmpty {confirming=true} else {commit()}
+    } label: { Text(action.Label).frame(minHeight:44) }
+    .disabled(!action.Image.isEmpty && photo == nil)
+  }
+  func clearSecrets(){ for field in action.Fields ?? [] where field.Kind=="password" {values[field.Key]=""} }
+  func commit(){let input = values;clearSecrets();submit(action.ID,input)}
+  @ViewBuilder func editor(_ f:ToolInput)->some View {
+    let value = Binding<String>(get:{values[f.Key] ?? f.Value}, set:{values[f.Key]=$0})
+    let label = f.Label + (f.Required ? " (required)" : "")
+    switch f.Kind {
+    case "toggle": Toggle(label,isOn:Binding(get:{value.wrappedValue=="1"},set:{value.wrappedValue=$0 ? "1":"0"}))
+    case "choice":
+      Picker(label,selection:value){ForEach(f.Choices ?? [],id:\.Value){v in Text(v.Label).tag(v.Value)}}
+    case "multi":
+      Text(label).font(.headline)
+      ForEach(f.Choices ?? [],id:\.Value) { v in
+        Toggle(v.Label,isOn:Binding(get:{value.wrappedValue.split(separator:",").contains(Substring(v.Value))},set:{selected in
+          var set = Set(value.wrappedValue.split(separator:",").map(String.init))
+          if selected {set.insert(v.Value)} else {set.remove(v.Value)}
+          value.wrappedValue=set.sorted().joined(separator:",")
+        }))
+      }
+    default:
+      VStack(alignment:.leading,spacing:6) {
+        Text(label).font(.subheadline)
+        if f.Kind=="password"{SecureField(label,text:value).textContentType(.newPassword)}
+        else if f.Kind=="multiline"{TextField(label,text:value,axis:.vertical).lineLimit(4...12)}
+        else {TextField(label,text:value).keyboardType(f.Kind=="number" ? .numbersAndPunctuation : .default).textInputAutocapitalization(.never)}
+      }.textFieldStyle(.roundedBorder)
+    }
   }
 }
-private struct PrivateBrowser: UIViewRepresentable {
-  let grant: ToolGrant, client: MobileClient
-  @Binding var failure: String
-  @Binding var target: String
-  @Binding var pending: String
-  func makeCoordinator() -> Delegate {
-    Delegate(
-      client: client, initial: grant.url, failure: $failure, target: $target, pending: $pending)
-  }
-  final class Delegate: NSObject, WKNavigationDelegate, WKUIDelegate {
-    let client: MobileClient, initial: String
-    var first = true
-    @Binding var failure: String
-    @Binding var target: String
-    @Binding var pending: String
-    init(
-      client: MobileClient, initial: String, failure: Binding<String>, target: Binding<String>,
-      pending: Binding<String>
-    ) {
-      self.client = client
-      self.initial = initial
-      _failure = failure
-      _target = target
-      _pending = pending
-    }
-    func webView(
-      _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
-      initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void
-    ) {
-      completionHandler(nil)
-      if frame.isMainFrame && !target.isEmpty { pending = target }
-    }
-    func webView(
-      _ view: WKWebView, decidePolicyFor action: WKNavigationAction,
-      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
-    ) {
-      let url = action.request.url?.absoluteString ?? ""
-      let main =
-        action.targetFrame?.isMainFrame == true && !action.shouldPerformDownload && !client.closed()
-      let allowed = main && (first && url == initial || client.toolPage(url))
-      first = false
-      if main && client.fileTarget(url) == "/upload" {
-        pending = "/upload"
-      } else if !allowed {
-        failure = "This page is outside server tools."
-      }
-      decisionHandler(allowed ? .allow : .cancel)
-    }
-    func webView(
-      _ view: WKWebView, decidePolicyFor response: WKNavigationResponse,
-      decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
-    ) {
-      let url = response.response.url
-      let allowed =
-        response.canShowMIMEType && response.response.mimeType == "text/html"
-        && client.toolPage(url?.absoluteString ?? "")
-      if !allowed {
-        failure = "Couldn’t open this tool. Close and try again."
-      } else if !["/web/art/search", "/web/themes"].contains(url?.path ?? "") {
-        target = client.fileTarget(url?.absoluteString ?? "")
-      }
-      decisionHandler(allowed ? .allow : .cancel)
-    }
-    func webView(
-      _ view: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
-      withError error: Error
-    ) {
-      if (error as NSError).code != NSURLErrorCancelled {
-        failure = "Couldn’t connect to the server. Close and try again."
-      }
-    }
-  }
-  func makeUIView(context: Context) -> WKWebView {
-    let config = WKWebViewConfiguration()
-    config.websiteDataStore = .nonPersistent()
-    config.mediaTypesRequiringUserActionForPlayback = .all
-    let script = """
-      for (const kind of ['drop','dragover','paste','click']) {
-        document.addEventListener(kind, event => {
-          const data=event.dataTransfer || event.clipboardData;
-          if ((data && Array.from(data.types).includes('Files')) || event.target.matches?.('input[type=file]')) {
-            event.preventDefault(); event.stopImmediatePropagation();
-          }
-        }, true);
-      }
-      const hide = () => document.querySelectorAll('input[type=file]').forEach(input => {
-        if (!input.disabled) input.disabled=true;
-        const section=input.closest('details') || input;
-        if (!section.hidden) section.hidden=true;
-      });
-      new MutationObserver(hide).observe(document,{subtree:true,childList:true});
-      """
-    config.userContentController.addUserScript(
-      WKUserScript(
-        source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .defaultClient
-      ))
-    let web = ToolsWebView(frame: .zero, configuration: config)
-    web.navigationDelegate = context.coordinator
-    web.uiDelegate = context.coordinator
-    web.allowsLinkPreview = false
-    guard let url = URL(string: grant.url),
-      let cookie = HTTPCookie.cookies(
-        withResponseHeaderFields: [
-          "Set-Cookie": "__Host-pagehound-open=" + grant.ticket
-            + "; Path=/; Secure; HttpOnly; SameSite=Lax"
-        ], for: url
-      ).first,
-      cookie.isSecure && cookie.isSessionOnly && cookie.isHTTPOnly
-    else {
-      DispatchQueue.main.async { failure = "Couldn’t start a private session." }
-      return web
-    }
-    config.websiteDataStore.httpCookieStore.setCookie(cookie) { [weak web] in
-      guard let web, web.navigationDelegate != nil, !client.closed() else { return }
-      web.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
-    }
-    return web
-  }
-  func updateUIView(_ view: WKWebView, context: Context) {}
-  static func dismantleUIView(_ view: WKWebView, coordinator: Delegate) {
-    view.navigationDelegate = nil
-    view.stopLoading()
-    view.configuration.websiteDataStore.removeData(
-      ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast
-    ) {}
-  }
-}
-
 private struct FileReview: Decodable {
   let Title, Author: String
   let Files, Colors: [String]?
@@ -367,7 +379,7 @@ private struct FileScreen: View {
   }
   @MainActor func submit(_ publish: Bool) {
     guard transfer == nil, app.client === client,
-      let loader = app.upload ?? client.uploader(target, ticket: "", transport: nil)
+      let loader = app.upload ?? client.uploader(target, transport: nil)
     else { return }
     app.upload = loader
     UIApplication.shared.isIdleTimerDisabled = true

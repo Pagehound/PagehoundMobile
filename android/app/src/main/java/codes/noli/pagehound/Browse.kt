@@ -414,7 +414,7 @@ private fun Profile(s: Shelf, p: Section) {
         Column(Modifier.weight(1f)) {
             if (bio.isNotBlank()) Text(bio, fontFamily = reading)
             if (
-                s.data.optBoolean("Tools") &&
+                s.data.optBoolean("NativeManage") &&
                     s.data.optBoolean("Metadata") &&
                     !p.group.startsWith("name:")
             )

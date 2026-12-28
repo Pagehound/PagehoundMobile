@@ -43,28 +43,19 @@ internal class FileHTTP : FileTransport {
 
     override fun exchange(
         address: String,
-        cookie: String,
-        origin: String,
-        csrf: String,
+        bearer: String,
         contentType: String,
         data: ByteArray?,
         limit: Long,
     ): FileResponse {
-        val req = Request.Builder().url(address).header("Cookie", cookie)
+        val req = Request.Builder().url(address).header("Authorization", "Bearer $bearer")
         if (contentType.isNotEmpty()) {
             req.post((data ?: byteArrayOf()).toRequestBody(contentType.toMediaType()))
-                .header("Origin", origin)
-            if (csrf.isNotEmpty()) req.header("X-Pagehound-Csrf", csrf)
         }
         return http
             .newCall(req.build())
             .apply {
                 if (address.endsWith("/cancel")) timeout().timeout(4, TimeUnit.SECONDS)
-                else if (
-                    !address.contains("/web/uploads/") &&
-                        !contentType.startsWith("multipart/form-data")
-                )
-                    timeout().timeout(90, TimeUnit.SECONDS)
             }
             .execute()
             .use { r ->
@@ -75,8 +66,6 @@ internal class FileHTTP : FileTransport {
                 )
                 FileResponse().apply {
                     code = r.code.toLong()
-                    location = r.header("Location").orEmpty()
-                    cookies = r.headers("Set-Cookie").joinToString("\n")
                     this.data = r.body.source().readByteArray()
                 }
             }
@@ -179,7 +168,7 @@ internal fun FileScreen(target: String) {
         if (busy || app.grant !== grant) return
         val transfer =
             app.upload
-                ?: client.uploader(target, "", FileHTTP())?.also { app.upload = it }
+                ?: client.uploader(target, FileHTTP())?.also { app.upload = it }
                 ?: return
         busy = true
         owner.launch {

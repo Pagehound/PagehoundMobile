@@ -54,7 +54,7 @@ type Client struct {
 	active    *cueMap
 	stale     atomic.Bool
 	rejected  map[string]bool // guarded by writes
-	toolID    string          // guarded by auth
+	tools     management
 }
 
 var (
@@ -146,8 +146,7 @@ func (c *Client) Close() {
 		c.transport.Cancel()
 	}
 	c.auth.Lock()
-	token, tool := c.login.AccessToken, c.toolID
-	c.toolID = ""
+	token := c.login.AccessToken
 	c.login = session{}
 	c.auth.Unlock()
 	c.mu.Lock()
@@ -157,9 +156,6 @@ func (c *Client) Close() {
 	if token != "" {
 		ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
-		if tool != "" {
-			c.fetch(ctx, "/v1/tools/close", encode(fields{"id": tool}), token, "", "", 1024)
-		}
 		c.fetch(ctx, "/v1/logout", "{}", token, "", "", 1024)
 	}
 	c.http.CloseIdleConnections()
@@ -198,7 +194,11 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 			req.Header.Set("Range", span)
 			req.Header.Set("If-Range", tag)
 		}
-		resp, err := c.http.Do(req)
+		client := *c.http
+		if route == "/v1/manage" {
+			client.Timeout = 15 * time.Minute
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil, offline
 		}

@@ -31,7 +31,7 @@ class FileTest {
         val c = Mobile.connect("127.0.0.1:29432", "reader", "synthetic-fixture", Network())
         try {
             c.reload()
-            val upload = checkNotNull(c.uploader("/themes", "", FileHTTP()))
+            val upload = checkNotNull(c.uploader("/themes", FileHTTP()))
             try {
                 val data =
                     """{"name":"Dusk","colors":{"editor.background":"#212830","editor.foreground":"#ffeecc","textLink.foreground":"#aaddff"}}"""

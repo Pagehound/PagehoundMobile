@@ -301,7 +301,7 @@ struct Directory: View {
       Portrait(id: group, name: heading).frame(width: 98, height: 98)
       VStack(alignment: .leading) {
         if !profile.isEmpty { Text(profile).font(.custom("Literata-Regular", size: 16)) }
-        if s.Tools && s.Metadata && !group.hasPrefix("name:") {
+        if s.NativeManage && s.Metadata && !group.hasPrefix("name:") {
           Button("Change portrait") { openServerTools("/portraits/" + group) }
         }
       }

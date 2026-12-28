@@ -358,12 +358,12 @@ private struct EditionActions: View {
       }
       if s.Metadata {
         Button("Edit metadata") { editing = true }
-        if s.Tools {
+        if s.NativeManage {
           Button("Change cover") { openServerTools("/covers/" + b.ID) }
           Button("Match or restore metadata") { openServerTools("/edit/" + b.ID) }
         }
       }
-      if b.audio && s.Tools && s.Convert {
+      if b.audio && s.NativeManage && s.Convert {
         Button("Convert audio") { openServerTools("/convert/" + b.ID) }
       }
     }.frame(maxWidth: .infinity, alignment: .leading).sheet(isPresented: $editing) {
@@ -426,7 +426,7 @@ struct Account: View {
             ).foregroundStyle(.secondary)
           }
         }
-        if s.Tools {
+        if s.NativeManage {
           Text("Manage Pagehound").font(.heading(22))
           Button("Account preferences and sessions") { openServerTools("/settings") }
           if s.Upload { Button("Upload to Pagehound") { openServerTools("/upload") } }
@@ -474,7 +474,7 @@ struct Activity: View {
                 app.poll(cover.ID) {
                   if visible && app.path.isEmpty { app.path.append(.detail(cover.ID)) }
                 }
-              } else if !s.Tools {
+              } else if !s.NativeManage {
                 app.path.append(.detail(cover.ID))
               } else {
                 openServerTools("/activity?job=" + j.ID)
