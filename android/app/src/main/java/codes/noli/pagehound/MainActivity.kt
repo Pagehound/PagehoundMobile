@@ -19,6 +19,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -27,6 +28,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -272,6 +275,12 @@ private fun Pagehound() {
     }
 }
 
+private enum class LoginField(val prompt: String) {
+    SERVER("Enter your Pagehound server address."),
+    NAME("Enter your username."),
+    PASSWORD("Enter your password."),
+}
+
 @Composable
 private fun SignIn() {
     var address by remember { mutableStateOf("") }
@@ -280,10 +289,12 @@ private fun SignIn() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var checking by remember { mutableStateOf(false) }
+    var missing by remember { mutableStateOf<LoginField?>(null) }
+    val focus = remember { LoginField.entries.associateWith { FocusRequester() } }
     fun submit() {
         checking = false
         if (address.isBlank() || name.isBlank() || pass.isEmpty()) return
-        app.login(address, name, pass)
+        app.login(address.trim(), name.trim(), pass)
         pass = ""
     }
     val localPermission =
@@ -297,6 +308,18 @@ private fun SignIn() {
             }
         }
     fun connect() {
+        if (checking || app.busy || app.openingLibrary) return
+        app.error = ""
+        missing = when {
+            address.isBlank() -> LoginField.SERVER
+            name.isBlank() -> LoginField.NAME
+            pass.isEmpty() -> LoginField.PASSWORD
+            else -> null
+        }
+        missing?.let {
+            focus.getValue(it).requestFocus()
+            return
+        }
         if (
             Build.VERSION.SDK_INT < 37 ||
                 ContextCompat.checkSelfPermission(
@@ -307,7 +330,7 @@ private fun SignIn() {
             submit()
             return
         }
-        val origin = address
+        val origin = address.trim()
         checking = true
         scope.launch {
             if (withContext(Dispatchers.IO) { localServer(origin) })
@@ -320,7 +343,10 @@ private fun SignIn() {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(Modifier.widthIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) form@{
+        Column(
+            Modifier.widthIn(max = 380.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) form@{
             Image(
                 painterResource(R.drawable.pagehound),
                 null,
@@ -341,45 +367,72 @@ private fun SignIn() {
                 if (app.openingLibrary) TextButton({ app.logout() }, field) { Text("Sign out") }
                 return@form
             }
+            @Composable
+            fun issue(fieldName: LoginField) {
+                if (missing == fieldName)
+                    Text(
+                        fieldName.prompt,
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        color = colors.error,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+            }
             OutlinedTextField(
                 address,
-                { address = it },
-                field,
+                {
+                    address = it
+                    if (missing == LoginField.SERVER) missing = null
+                },
+                field.focusRequester(focus.getValue(LoginField.SERVER)),
+                isError = missing == LoginField.SERVER,
                 enabled = !checking && !app.busy,
                 label = { Text("Server") },
-                placeholder = { Text("https://books.example.org") },
+                placeholder = { Text("Enter your server address") },
                 singleLine = true,
                 keyboardOptions =
-                    KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
+                    KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next,
+                    ),
             )
+            issue(LoginField.SERVER)
             OutlinedTextField(
                 name,
-                { name = it },
-                field,
+                {
+                    name = it
+                    if (missing == LoginField.NAME) missing = null
+                },
+                field.focusRequester(focus.getValue(LoginField.NAME)),
+                isError = missing == LoginField.NAME,
                 enabled = !checking && !app.busy,
                 label = { Text("Username") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                keyboardOptions =
+                    KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
             )
+            issue(LoginField.NAME)
             OutlinedTextField(
                 pass,
-                { pass = it },
-                field,
+                {
+                    pass = it
+                    if (missing == LoginField.PASSWORD) missing = null
+                },
+                field.focusRequester(focus.getValue(LoginField.PASSWORD)),
+                isError = missing == LoginField.PASSWORD,
                 enabled = !checking && !app.busy,
                 label = { Text("Password") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                keyboardOptions =
+                    KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { connect() }),
             )
+            issue(LoginField.PASSWORD)
             Button(
                 { connect() },
                 field.heightIn(min = 48.dp),
-                enabled =
-                    !checking &&
-                        !app.busy &&
-                        address.isNotBlank() &&
-                        name.isNotBlank() &&
-                        pass.isNotEmpty(),
+                enabled = !checking && !app.busy,
             ) {
                 Text(if (app.busy || checking) "Signing in…" else "Sign in")
             }

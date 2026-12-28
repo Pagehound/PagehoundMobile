@@ -374,29 +374,44 @@ private struct BookRow: View {
   let s: Shelf, item: Tile, kind: String, directory: Bool, list: Bool
   var filters = Filters()
   var b: Book? { directory ? nil : s.book(item.ID) }
-  var art: some View {
-    ZStack {
-      if let b {
-        Cover(b: b)
-      } else if kind == "Authors" {
-        Portrait(id: item.id, name: item.Name)
-      } else if let covers = item.Covers, !covers.isEmpty {
-        ForEach(Array(covers.indices.reversed()), id: \.self) { i in
-          if let source = s.book(covers[i]) {
-            let d = Double(i) - Double(covers.count - 1) * 0.5
-            Cover(b: source).scaleEffect(0.82).rotationEffect(.degrees(9 * d)).offset(
-              x: d * (list ? 11 : 24)
-            ).shadow(color: .black.opacity(0.17), radius: 2, y: 2)
+  private var centered: Bool { directory && !list }
+  @ViewBuilder var art: some View {
+    if let b {
+      Cover(b: b).aspectRatio(2 / 3, contentMode: .fit)
+    } else {
+      // A stack's measured size must not depend on its front jacket or title.
+      Color.clear.aspectRatio(1.2, contentMode: .fit).overlay {
+        if kind == "Authors" {
+          Portrait(id: item.id, name: item.Name)
+        } else {
+          let books = (item.Covers ?? []).compactMap { s.book($0) }.prefix(3)
+          if books.isEmpty {
+            Image(systemName: "rectangle.stack.badge.plus").font(.largeTitle).foregroundStyle(
+              palette.spruce)
+          } else {
+            GeometryReader { bounds in
+              let width = bounds.size.width
+              ZStack {
+                ForEach(Array(books.indices.reversed()), id: \.self) { i in
+                  let book = books[i]
+                  let side: CGFloat = books.count == 2 ? (i == 0 ? -1 : 1) : (i == 0 ? 0 : i == 1 ? -1 : 1)
+                  let shift: CGFloat = books.count == 2 ? 0.11 : 0.18
+                  let inset: CGFloat = book.audio ? 0.03 : 0
+                  Cover(b: book)
+                    .frame(width: width * (book.audio ? 0.55 : 0.46))
+                    .rotationEffect(.degrees(Double(side) * 8))
+                    .offset(x: side * width * (shift - inset))
+                    .shadow(color: .black.opacity(0.16), radius: width * 0.012, y: 1)
+                }
+              }.frame(width: width, height: bounds.size.height)
+            }
           }
         }
-      } else {
-        Image(systemName: "rectangle.stack.badge.plus").font(.largeTitle).foregroundStyle(
-          palette.spruce)
       }
-    }.aspectRatio(directory ? 1.2 : 2 / 3, contentMode: .fit)
+    }
   }
   var info: some View {
-    VStack(alignment: .leading, spacing: 3) {
+    VStack(alignment: centered ? .center : .leading, spacing: 3) {
       Text((item.Number.isEmpty ? "" : item.Number + ". ") + item.Name).font(.heading(19))
         .lineLimit(2)
       if let b {
@@ -410,7 +425,9 @@ private struct BookRow: View {
           (item.Shared ? "Shared, " : "") + "\(item.Count) " + (item.Count == 1 ? "book" : "books")
         ).font(.subheadline).foregroundStyle(.secondary)
       }
-    }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .multilineTextAlignment(centered ? .center : .leading)
+    .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
   }
   var body: some View {
     Button {

@@ -18,6 +18,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
@@ -160,29 +161,41 @@ internal fun Portrait(id: String, name: String, modifier: Modifier) {
 
 @Composable
 private fun GroupArt(s: Shelf, row: JSONObject, author: Boolean, modifier: Modifier) {
-    val covers = row.strings("Covers").mapNotNull { s.books[it] }
-    Box(modifier.aspectRatio(1.2f), contentAlignment = Alignment.Center) {
+    val covers = row.strings("Covers").mapNotNull { s.books[it] }.take(3)
+    BoxWithConstraints(modifier.aspectRatio(1.2f), contentAlignment = Alignment.Center) {
         if (author) Portrait(row.getString("ID"), row.getString("Name"), Modifier.fillMaxHeight())
         else if (covers.isEmpty())
             Icon(Icons.Default.Add, "Empty collection", Modifier.size(42.dp), tint = colors.primary)
         else
             covers.indices.reversed().forEach { n ->
-                val offset = n - (covers.size - 1) * .5f
+                val book = covers[n]
+                val side = when {
+                    covers.size == 2 -> if (n == 0) -1f else 1f
+                    n == 0 -> 0f
+                    n == 1 -> -1f
+                    else -> 1f
+                }
+                val shift = if (covers.size == 2) .11f else .18f
+                val inset = if (book.audio) .03f else 0f
                 Cover(
-                    covers[n],
-                    Modifier.fillMaxWidth(.49f)
-                        .offset(x = (offset * 24).dp)
-                        .rotate(offset * 9)
-                        .shadow(2.dp, RoundedCornerShape(4.dp)),
+                    book,
+                    Modifier.width(maxWidth * if (book.audio) .55f else .46f)
+                        .offset(x = maxWidth * side * (shift - inset))
+                        .rotate(side * 8)
+                        .shadow(maxWidth * .012f, RoundedCornerShape(4.dp)),
                 )
             }
     }
 }
 
 @Composable
-private fun TextPair(name: String, info: String) {
+private fun TextPair(name: String, info: String, centered: Boolean = false) {
+    val textWidth = if (centered) Modifier.fillMaxWidth() else Modifier
+    val align = if (centered) TextAlign.Center else TextAlign.Start
     Text(
         name,
+        modifier = textWidth,
+        textAlign = align,
         fontFamily = display,
         fontSize = 19.sp,
         lineHeight = 23.sp,
@@ -192,6 +205,8 @@ private fun TextPair(name: String, info: String) {
     if (info.isNotEmpty())
         Text(
             info,
+            modifier = textWidth,
+            textAlign = align,
             fontSize = 14.sp,
             lineHeight = 18.sp,
             color = colors.onSurface.copy(alpha = .72f),
@@ -214,7 +229,7 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
                 "$total " +
                 if (total == 1) "book" else "books")
     val content: @Composable () -> Unit = {
-        TextPair(title, info)
+        TextPair(title, info, centered = directory && !list)
         if (book != null) {
             val status = row.optString("Status")
             val type =

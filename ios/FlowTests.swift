@@ -40,6 +40,41 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 5))
   }
 
+  @MainActor func testSignInFieldsAndSeries() {
+    continueAfterFailure = false
+    let app = XCUIApplication()
+    app.launch()
+    let server = app.textFields["Server"]
+    XCTAssertTrue(server.waitForExistence(timeout: 10))
+    capture("Sign in")
+    tap(app.textFields["Username"])
+    app.textFields["Username"].typeText("reader")
+    tap(app.secureTextFields["Password"])
+    app.secureTextFields["Password"].typeText("synthetic-fixture")
+    tap(app.buttons["Sign in"])
+    let required = app.staticTexts["Enter your Pagehound server address."]
+    XCTAssertTrue(required.waitForExistence(timeout: 4))
+    capture("Missing server")
+    server.typeText("127.0.0.1:29432")
+    XCTAssertFalse(required.exists)
+    tap(app.buttons["Sign in"])
+    XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 30))
+    tap(app.buttons["Library"])
+    tap(app.buttons["Series"])
+    XCTAssertTrue(app.buttons["Salt Coast"].waitForExistence(timeout: 10))
+    Thread.sleep(forTimeInterval: 1)
+    capture("Series grid")
+    tap(app.buttons["Show list"])
+    capture("Series rows")
+    tap(app.buttons["Show covers"])
+    app.swipeUp()
+    capture("Scrolled series")
+    app.swipeDown()
+    tap(app.buttons["Account"])
+    tap(app.buttons["Sign out"])
+    XCTAssertTrue(server.waitForExistence(timeout: 5))
+  }
+
   @MainActor func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
     guard element.waitForExistence(timeout: 8) else {
       capture("Missing control")

@@ -17,6 +17,22 @@ struct Root: View {
   @EnvironmentObject var app: Library
   var body: some View { Shell(sceneID: sceneID, appearance: app.appearance) }
 }
+
+private extension View {
+  func statusBarPaper(_ paper: Color) -> some View {
+    overlay {
+      GeometryReader { bounds in
+        VStack(spacing: 0) {
+          paper.frame(height: bounds.safeAreaInsets.top)
+          Spacer(minLength: 0)
+        }.ignoresSafeArea(.container, edges: .top)
+      }
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+    }
+  }
+}
+
 private struct Shell: View {
   let sceneID: String
   @ObservedObject var appearance: Appearance
@@ -71,6 +87,7 @@ private struct Shell: View {
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if let shelf = app.shelf, app.path.last != .player { MiniPlayer(s: shelf, audio: app.audio) }
     }
+    .statusBarPaper(palette.paper)
     .foregroundStyle(palette.ink)
     .tint(palette.spruce)
     .environment(\.openServerTools, { app.tools($0, owner: sceneID) })
@@ -79,7 +96,10 @@ private struct Shell: View {
       item: Binding(get: { app.toolOwner == sceneID ? app.grant : nil }, set: { _ in })
     ) {
       ticket in
-      if let c = app.client { ToolsScreen(grant: ticket, client: c).interactiveDismissDisabled() }
+      if let c = app.client {
+        ToolsScreen(grant: ticket, client: c).statusBarPaper(palette.paper)
+          .interactiveDismissDisabled()
+      }
     }
     .environment(\.palette, palette)
     .environment(\.colorScheme, appearance.dark(system) ? .dark : .light)
@@ -93,6 +113,35 @@ private struct SignIn: View {
   @State private var server = ""
   @State private var user = ""
   @State private var password = ""
+  private enum Input: String {
+    case server = "Enter your Pagehound server address."
+    case user = "Enter your username."
+    case password = "Enter your password."
+  }
+  @FocusState private var focus: Input?
+  @State private var missing: Input?
+
+  private func submit() {
+    guard !app.busy, !app.openingLibrary else { return }
+    let address = server.trimmingCharacters(in: .whitespacesAndNewlines)
+    let name = user.trimmingCharacters(in: .whitespacesAndNewlines)
+    missing = address.isEmpty ? .server : name.isEmpty ? .user : password.isEmpty ? .password : nil
+    app.error = ""
+    focus = missing
+    if let missing {
+      UIAccessibility.post(notification: .announcement, argument: missing.rawValue)
+      return
+    }
+    app.signIn(address, name, password)
+    password = ""
+  }
+
+  @ViewBuilder private func issue(_ field: Input) -> some View {
+    if missing == field {
+      Text(field.rawValue).font(.subheadline).foregroundStyle(palette.ink)
+    }
+  }
+
   var body: some View {
     GeometryReader { box in
       ScrollView {
@@ -118,24 +167,32 @@ private struct SignIn: View {
           } else {
             VStack(alignment: .leading, spacing: 6) {
               Text("Server")
-              TextField("https://books.example.org", text: $server).keyboardType(.URL)
+              TextField("", text: $server, prompt: Text("Enter your server address").foregroundColor(.secondary))
+                .keyboardType(.URL).focused($focus, equals: .server)
+                .submitLabel(.next).onSubmit { focus = .user }
+                .onChange(of: server) { if missing == .server { missing = nil } }
                 .accessibilityLabel("Server")
+              issue(.server)
               Text("Username").padding(.top, 8)
-              TextField("", text: $user).accessibilityLabel("Username")
+              TextField("", text: $user).textContentType(.username)
+                .focused($focus, equals: .user).submitLabel(.next).onSubmit { focus = .password }
+                .onChange(of: user) { if missing == .user { missing = nil } }
+                .accessibilityLabel("Username")
+              issue(.user)
               Text("Password").padding(.top, 8)
-              SecureField("", text: $password).accessibilityLabel("Password")
+              SecureField("", text: $password).textContentType(.password)
+                .focused($focus, equals: .password).submitLabel(.go).onSubmit(submit)
+                .onChange(of: password) { if missing == .password { missing = nil } }
+                .accessibilityLabel("Password")
+              issue(.password)
             }
             .textFieldStyle(Field()).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button {
-              app.signIn(server, user, password)
-              password = ""
-            } label: {
+            Button(action: submit) {
               Text("Sign in").frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).buttonBorderShape(
               .capsule
             ).controlSize(.large)
-            .disabled(server.isEmpty || user.isEmpty || password.isEmpty)
           }
         }.frame(maxWidth: 380).padding(24).frame(maxWidth: .infinity, minHeight: box.size.height)
       }.background(palette.paper)
