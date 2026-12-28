@@ -1,0 +1,526 @@
+package codes.noli.pagehound
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.*
+import codes.noli.pagehound.Library as app
+import kotlin.math.*
+import kotlinx.coroutines.*
+import org.json.JSONObject
+
+private fun time(t: Double): String {
+    val n = t.toInt().coerceAtLeast(0)
+    return (if (n >= 3600) "%d:%02d:%02d".format(n / 3600, n / 60 % 60, n % 60)
+    else "%d:%02d".format(n / 60, n % 60))
+}
+
+@Composable
+internal fun Wave(progress: Double, seek: ((Double) -> Unit)? = null) {
+    val shade = colors.primary
+    Box(
+        Modifier.fillMaxWidth().height(if (seek == null) 32.dp else 56.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val count = (size.width / 4.dp.toPx()).toInt().coerceAtLeast(1)
+            for (i in 0 until count) {
+                val x = (i + .5f) * size.width / count
+                val height =
+                    (.11 +
+                            .54 *
+                                abs(sin(i * .18) + .37 * cos(i * .41)) *
+                                (.6 + .4 * abs(sin(i * .76))))
+                        .toFloat() * size.height / 2
+                drawLine(
+                    if (i < progress * count) shade else shade.copy(alpha = .25f),
+                    Offset(x, center.y - height),
+                    Offset(x, center.y + height),
+                    2.dp.toPx(),
+                    StrokeCap.Round,
+                )
+            }
+        }
+        if (seek != null) {
+            var drag by remember { mutableStateOf<Float?>(null) }
+            Slider(
+                drag ?: progress.toFloat(),
+                { drag = it },
+                Modifier.fillMaxWidth()
+                    .graphicsLayer { alpha = 0f }
+                    .semantics { contentDescription = "Playback position" },
+                onValueChangeFinished = {
+                    drag?.let { seek(it.toDouble()) }
+                    drag = null
+                },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun Details(s: Shelf, b: Book) {
+    val a = s.audio(b)
+    val e = s.ebook(b)
+    var joining by remember { mutableStateOf(false) }
+    var search by remember { mutableStateOf("") }
+    var separate by remember { mutableStateOf(false) }
+    val j = b.job
+    val state = j?.getString("State")
+    LaunchedEffect(state, b.id) {
+        if (state in listOf("queued", "running", "requested", "stopping"))
+            while (isActive) {
+                delay(6000)
+                app.perform { it.poll(b.id) }
+            }
+    }
+    LazyColumn(
+        pad.widthIn(max = 840.dp).fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp),
+    ) {
+        item {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                Cover(b, Modifier.width(116.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Heading(b.title, 28)
+                    Hint(b.author)
+                    if (b.raw.getString("Series").isNotBlank()) Hint(b.raw.getString("Series"))
+                    FlowRow {
+                        if (e != null && s.download) Action("Read", a == null) { app.read(e) }
+                        if (a != null) Action("Listen", true) { app.listen(a) }
+                    }
+                }
+            }
+        }
+        if (e != null && !s.download)
+            item {
+                Hint(
+                    "Reading requires download permission on Pagehound. Ask the server administrator for access."
+                )
+            }
+        item {
+            val rating = b.raw.getInt("Rating")
+            FlowRow {
+                for (i in 1..5) IconButton({ app.edit(b.id, "rating", time = i.toDouble()) }) {
+                    Icon(
+                        Icons.Default.Star,
+                        "$i stars",
+                        tint = colors.primary.copy(alpha = if (i <= rating) 1f else .28f),
+                    )
+                }
+                if (rating > 0) Action("Clear") { app.edit(b.id, "rating") }
+            }
+        }
+        if (a != null && e != null)
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Heading("Read along")
+                    if (state != null) {
+                        Text(
+                            when (state) {
+                                "complete" -> "Analysis complete"
+                                "requested" -> "Awaiting approval"
+                                "running" -> "Matching narration"
+                                else -> state.replaceFirstChar { it.uppercase() }
+                            }
+                        )
+                        if (state == "running" || state == "paused") {
+                            val pct = j.getInt("Progress")
+                            LinearProgressIndicator({ pct / 100f }, Modifier.fillMaxWidth())
+                            Hint("$pct%")
+                        }
+                        j.optString("Note").takeIf { it.isNotBlank() }?.let { Hint(it) }
+                    }
+                    val mapped = b.raw.getString("MapID").isNotEmpty()
+                    if (mapped)
+                        Action("Read with narration", true) {
+                            app.read(e, along = true)
+                            app.listen(a, stay = true)
+                        }
+                    FlowRow {
+                        val actions =
+                            when (state) {
+                                null,
+                                "canceled" -> listOf("start")
+                                "running",
+                                "queued" -> listOf("pause", "cancel")
+                                "paused" -> listOf("resume", "cancel")
+                                "failed" ->
+                                    if (j.optString("Cause") == "mismatch") listOf("again")
+                                    else listOf("retry", "again")
+                                "requested" -> listOf("approve", "cancel")
+                                "complete" -> listOf("again")
+                                else -> emptyList()
+                            }
+                        actions
+                            .filter { s.analyze || it == "start" || it == "again" }
+                            .forEach { op ->
+                                Action(
+                                    when (op) {
+                                        "start" ->
+                                            if (s.analyze) "Analyze editions"
+                                            else "Request analysis"
+                                        "again" -> "Analyze again"
+                                        else -> op.replaceFirstChar { it.uppercase() }
+                                    }
+                                ) {
+                                    app.edit(b.id, "analysis", op)
+                                }
+                            }
+                    }
+                    if (mapped) {
+                        val mode = b.raw.getString("Follow")
+                        Text("Reading and listening")
+                        FlowRow {
+                            listOf(
+                                    "ask" to "Ask me",
+                                    "apart" to "Separate",
+                                    "together" to "Together",
+                                )
+                                .forEach { (value, label) ->
+                                    FilterChip(
+                                        mode == value,
+                                        { app.edit(b.id, "follow", value) },
+                                        { Text(label) },
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
+                        }
+                        if (mode != "apart" && !b.raw.getBoolean("Tied")) {
+                            Action("Read from listening position") {
+                                app.edit(
+                                    a.id,
+                                    "place",
+                                    "consent",
+                                    if (app.current == a.id) app.at else a.seconds,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        if (b.raw.getString("Description").isNotBlank())
+            item { Text(b.raw.getString("Description"), fontFamily = reading, lineHeight = 26.sp) }
+        val marks = listOfNotNull(e, a).flatMap { book -> book.marks.map { book to it } }
+        if (marks.isNotEmpty()) item { Heading("Bookmarks") }
+        items(marks) { (book, m) ->
+            val spine = m.optInt("Spine", -1)
+            val p = m.getInt("Paragraph")
+            val sec = m.getDouble("Seconds")
+            val label =
+                m.getString("Label").ifBlank {
+                    if (book.audio) time(sec)
+                    else if (spine >= 0) "Section ${spine+1}, paragraph ${p+1}"
+                    else "Available on the web"
+                }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    label,
+                    Modifier.weight(1f)
+                        .clickable(enabled = book.audio || spine >= 0 && s.download) {
+                            if (book.audio) app.listen(book, sec)
+                            else {
+                                app.read(book, spine, p)
+                                app.edit(book.id, "place", spine = spine, paragraph = p)
+                            }
+                        }
+                        .padding(vertical = 12.dp),
+                )
+                IconButton({ app.edit(book.id, "unbookmark", m.getString("ID")) }) {
+                    Icon(Icons.Default.Delete, "Remove bookmark")
+                }
+            }
+        }
+        if (s.manage)
+            item {
+                if (b.pair.isNotEmpty()) {
+                    if (separate) {
+                        Text("Separate these editions for the whole library?")
+                        FlowRow {
+                            Action("Separate editions") {
+                                app.edit(b.id, "separate")
+                                separate = false
+                            }
+                            Action("Cancel") { separate = false }
+                        }
+                    } else Action("Separate editions") { separate = true }
+                } else {
+                    Action(if (joining) "Cancel" else "Join editions") { joining = !joining }
+                    if (joining)
+                        OutlinedTextField(
+                            search,
+                            { search = it },
+                            label = { Text("Find an edition") },
+                        )
+                }
+            }
+        if (joining && b.pair.isEmpty())
+            items(
+                s.works.filter {
+                    it.audio != b.audio && it.pair.isEmpty() && it.title.contains(search, true)
+                }
+            ) { candidate ->
+                Text(
+                    "Join with ${candidate.title} by ${candidate.author}",
+                    Modifier.fillMaxWidth()
+                        .clickable {
+                            app.edit(b.id, "join", candidate.id)
+                            joining = false
+                        }
+                        .padding(vertical = 12.dp),
+                    color = colors.primary,
+                )
+            }
+    }
+}
+
+@Composable
+internal fun Reader(s: Shelf, b: Book) {
+    val c = app.client ?: return
+    val index = app.section
+    val audio = s.audio(b)
+    val following = audio != null && audio.id == app.current && app.marker && app.playing
+    val cue = if (following) c.cue(app.current, app.at) else -1L
+    val target = if (cue >= 0) (cue / 100001).toInt() else -1
+    val line = if (cue >= 0) (cue % 100001).toInt() else -1
+    var page by
+        remember(index, b.id, b.raw.getString("MapID")) { mutableStateOf<JSONObject?>(null) }
+    var retry by remember { mutableIntStateOf(0) }
+    var failed by remember(index) { mutableStateOf(false) }
+    LaunchedEffect(index, retry, b.raw.getString("MapID")) {
+        failed = false
+        try {
+            page = withContext(Dispatchers.IO) { JSONObject(c.section(b.id, index.toLong())) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed = true
+            app.failure(c, e)
+        }
+    }
+    val data = page
+    if (data == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (failed) Action("Retry") { retry++ } else CircularProgressIndicator()
+        }
+        return
+    }
+    val rows = data.getJSONArray("Rows")
+    val ready = data.getBoolean("Ready")
+    val state = key(index) { remember { LazyListState(app.para.coerceIn(0, rows.length())) } }
+    LaunchedEffect(ready, target, line, index) {
+        if (ready && target >= 0) {
+            if (target != index) {
+                app.para = line
+                app.section = target
+            } else if (line < rows.length()) {
+                app.para = line
+                if (
+                    state.layoutInfo.visibleItemsInfo.none {
+                        it.index == line &&
+                            it.offset >= 0 &&
+                            it.offset + it.size <= state.layoutInfo.viewportEndOffset
+                    }
+                )
+                    state.scrollToItem(line)
+            }
+        }
+    }
+    LaunchedEffect(state, following) {
+        var userScrolled = false
+        if (!following)
+            snapshotFlow { state.isScrollInProgress }
+                .collect { moving ->
+                    if (moving) userScrolled = true
+                    if (
+                        !moving &&
+                            userScrolled &&
+                            state.firstVisibleItemIndex != app.para &&
+                            state.firstVisibleItemIndex < rows.length()
+                    ) {
+                        app.para = state.firstVisibleItemIndex
+                        app.edit(b.id, "place", spine = index, paragraph = app.para)
+                    }
+                }
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        LazyColumn(
+            Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+            state,
+            contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            items(rows.length()) { i ->
+                Row(Modifier.height(IntrinsicSize.Min)) {
+                    Box(
+                        Modifier.width(3.dp)
+                            .fillMaxHeight()
+                            .background(
+                                if (ready && target == index && i == line) colors.primary
+                                else Color.Transparent
+                            )
+                    )
+                    Text(
+                        rows.getString(i),
+                        Modifier.padding(start = 12.dp),
+                        fontFamily = reading,
+                        fontSize = 21.sp,
+                        lineHeight = 34.sp,
+                    )
+                }
+            }
+            item {
+                Column {
+                    Hint("Section ${index+1} of ${data.getInt("Count")}")
+                    if (ready && audio != null && b.raw.getString("Follow") != "apart")
+                        Action("Use this reading position") {
+                            app.service?.pause()
+                            app.edit(b.id, "place", "consent", spine = index, paragraph = app.para)
+                        }
+                    FlowRow {
+                        fun move(n: Int) {
+                            app.service?.pause()
+                            app.section = n
+                            app.para = 0
+                            app.edit(b.id, "place", spine = n)
+                        }
+                        if (index > 0) Action("Previous section") { move(index - 1) }
+                        if (index + 1 < data.getInt("Count"))
+                            Action("Next section") { move(index + 1) }
+                        else
+                            Action("Finish book") {
+                                app.edit(
+                                    b.id,
+                                    "place",
+                                    "finished",
+                                    spine = index,
+                                    paragraph = maxOf(0, rows.length() - 1),
+                                )
+                                app.route = "book"
+                            }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Toggle() {
+    val ink = colors.onPrimary
+    FilledIconButton(
+        { if (app.playing) app.service?.pause() else app.service?.resume() },
+        Modifier.size(48.dp),
+    ) {
+        if (app.playing)
+            Canvas(Modifier.size(20.dp).semantics { contentDescription = "Pause" }) {
+                for (x in listOf(.32f, .68f)) drawLine(
+                    ink,
+                    Offset(size.width * x, 0f),
+                    Offset(size.width * x, size.height),
+                    4.dp.toPx(),
+                )
+            }
+        else Icon(Icons.Default.PlayArrow, "Play")
+    }
+}
+
+@Composable
+internal fun MiniPlayer(b: Book) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(colors.surfaceVariant)
+            .clickable { app.route = "player" }
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(b.title, fontFamily = display, maxLines = 1)
+            Hint(time(app.at) + " of " + time(b.duration))
+        }
+        Action("−15") { app.service?.seek(app.at - 15) }
+        Toggle()
+        Action("+15") { app.service?.seek(app.at + 15) }
+    }
+}
+
+@Composable
+internal fun PlayerScreen(s: Shelf, b: Book) {
+    val controls: @Composable () -> Unit = {
+        Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Cover(b, Modifier.widthIn(max = 320.dp).fillMaxWidth(.76f))
+            Heading(b.title, 26)
+            Hint(b.author)
+            val chapter = b.chapter(app.at)
+            if (!chapter.isNullOrBlank() && chapter != b.title) Text(chapter)
+            Wave(app.at / b.duration) { app.service?.seek(it * b.duration) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Hint(time(app.at))
+                Hint("−" + time(b.duration - app.at))
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Action("${app.speed}×") {
+                    val rates = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, .75f)
+                    app.service?.speed(rates[(rates.indexOf(app.speed) + 1) % rates.size])
+                }
+                Action("−15") { app.service?.seek(app.at - 15) }
+                Toggle()
+                Action("+15") { app.service?.seek(app.at + 15) }
+                IconButton({ app.edit(b.id, "bookmark", time = app.at) }) {
+                    Icon(Icons.Default.Add, "Bookmark position")
+                }
+            }
+            s.ebook(b)
+                ?.takeIf { s.download }
+                ?.let { e -> Action("Switch to reading") { app.read(e, along = true) } }
+        }
+    }
+    BoxWithConstraints(pad.fillMaxSize()) {
+        val wide = maxWidth >= 720.dp
+        Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+            if (wide) Box(Modifier.weight(1f).verticalScroll(rememberScrollState())) { controls() }
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 12.dp)) {
+                if (!wide) item { controls() }
+                if (b.chapters.isNotEmpty()) item { Heading("Chapters") }
+                items(b.chapters) { chapter ->
+                    val at = chapter.getDouble("Start")
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { app.service?.seek(at) }
+                            .padding(vertical = 16.dp)
+                    ) {
+                        Text(
+                            chapter.getString("Title"),
+                            Modifier.weight(1f),
+                            color =
+                                if (chapter.getString("Title") == b.chapter(app.at)) colors.primary
+                                else colors.onSurface,
+                        )
+                        Hint(time(at))
+                    }
+                }
+            }
+        }
+    }
+}

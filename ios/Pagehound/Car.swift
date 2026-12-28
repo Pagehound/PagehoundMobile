@@ -1,0 +1,85 @@
+import CarPlay
+import Combine
+import SwiftUI
+
+@main
+final class Application: UIResponder, UIApplicationDelegate {}
+
+final class PhoneScene: UIResponder, UIWindowSceneDelegate {
+  var window: UIWindow?
+  private var curtain: UIView?
+  func scene(
+    _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
+  ) {
+    guard let scene = scene as? UIWindowScene else { return }
+    let window = UIWindow(windowScene: scene)
+    window.rootViewController = UIHostingController(
+      rootView: Root().environmentObject(Library.shared))
+    window.makeKeyAndVisible()
+    self.window = window
+  }
+  func sceneWillResignActive(_ scene: UIScene) {
+    guard let window, curtain == nil else { return }
+    let cover = UIView(frame: window.bounds)
+    cover.backgroundColor = .systemBackground
+    cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    window.addSubview(cover)
+    curtain = cover
+  }
+  func sceneDidBecomeActive(_ scene: UIScene) {
+    curtain?.removeFromSuperview()
+    curtain = nil
+  }
+}
+
+final class CarScene: UIResponder, CPTemplateApplicationSceneDelegate {
+  private var controller: CPInterfaceController?
+  private var observer: AnyCancellable?
+  private let list = CPListTemplate(title: "Pagehound", sections: [])
+  func templateApplicationScene(
+    _ scene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController
+  ) {
+    controller = interfaceController
+    interfaceController.setRootTemplate(list, animated: false, completion: nil)
+    observer = Library.shared.$shelf.receive(on: DispatchQueue.main).sink { [weak self] shelf in
+      self?.update(shelf)
+    }
+  }
+  private func update(_ shelf: Shelf?) {
+    guard let shelf else {
+      controller?.popToRootTemplate(animated: false, completion: nil)
+      list.emptyViewTitleVariants = ["Sign in on your phone while parked"]
+      list.updateSections([])
+      return
+    }
+    list.emptyViewTitleVariants = ["No audiobooks"]
+    let books = shelf.recordings
+    let rows = books.prefix(CPListTemplate.maximumItemCount).map { b in
+      let row = CPListItem(text: b.Title, detailText: b.Author)
+      row.playbackProgress = CGFloat(min(1, b.Place.Seconds / b.duration))
+      let id = b.id
+      row.handler = { [weak self] _, done in
+        let app = Library.shared
+        guard let next = app.shelf?.book(id), next.audio, !app.blocked, !app.busy else {
+          done()
+          return
+        }
+        app.listen(next, show: false)
+        if let controller = self?.controller, controller.topTemplate !== CPNowPlayingTemplate.shared
+        {
+          controller.pushTemplate(CPNowPlayingTemplate.shared, animated: true, completion: nil)
+        }
+        done()
+      }
+      return row
+    }
+    list.updateSections([CPListSection(items: rows)])
+  }
+  func templateApplicationScene(
+    _ scene: CPTemplateApplicationScene,
+    didDisconnectInterfaceController interfaceController: CPInterfaceController
+  ) {
+    observer = nil
+    controller = nil
+  }
+}

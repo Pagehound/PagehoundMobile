@@ -1,0 +1,312 @@
+// Package mobile implements the process-local Pagehound v1 session.
+// A Client belongs to one login and is never recycled.
+package mobile
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Android supplies its platform TLS transport. Apple uses Go's system verifier.
+type Transport interface {
+	Fetch(address, body, bearer, span, tag string, limit int64) (*Reply, error)
+	Cancel()
+}
+type Reply struct {
+	Code      int
+	Data      []byte
+	Span, Tag string
+}
+
+type identity struct {
+	Product, Instance, UserID string
+	Generation                int64
+	Version                   int
+}
+type session struct {
+	identity
+	AccessToken, RefreshToken string
+}
+type Client struct {
+	origin    string
+	ctx       context.Context
+	stop      context.CancelFunc
+	transport Transport
+	http      *http.Client
+	auth      sync.Mutex
+	login     session
+	closed    atomic.Bool
+	writes    sync.Mutex
+	mu        sync.RWMutex
+	shelf     library
+	active    *cueMap
+	stale     bool
+}
+
+var (
+	invalid    = errors.New("Pagehound returned unexpected data. Refresh the library.")
+	offline    = errors.New("Couldn’t reach Pagehound. Check the server address and connection.")
+	expired    = errors.New("Your session ended. Sign in again.")
+	conflict   = errors.New("Your library changed. Refresh before trying again.")
+	denied     = errors.New("You no longer have access. Refresh your library.")
+	missing    = errors.New("This edition is unavailable. Refresh your library.")
+	gone       = errors.New("The catalog changed during loading.")
+	keyPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,128}$")
+)
+
+func origin(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" || (u.EscapedPath() != "" && u.EscapedPath() != "/") || strings.ContainsAny(raw, "?#\\%") {
+		return "", errors.New("Enter the HTTPS address of your Pagehound server.")
+	}
+	return "https://" + u.Host, nil
+}
+
+func Connect(address, name, password string, transport Transport) (*Client, error) {
+	base, err := origin(address)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &Client{origin: base, transport: transport, ctx: ctx, stop: cancel, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 5, IdleConnTimeout: 45 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	if err = c.signIn(name, password); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+func (c *Client) signIn(name, password string) error {
+	var id identity
+	if err := c.public("info", nil, &id); err != nil {
+		return err
+	}
+	if id.Version != 1 || id.Product != "Pagehound" || id.Generation <= 0 || id.Instance == "" {
+		return errors.New("This address needs a Pagehound v1 server.")
+	}
+	var s session
+	err := c.public("session", map[string]string{"username": strings.TrimSpace(name), "password": password}, &s)
+	if err == expired {
+		return errors.New("Check your username and password.")
+	}
+	if err != nil {
+		return err
+	}
+	id.UserID = s.UserID
+	if id != s.identity || s.UserID == "" || s.AccessToken == "" || s.RefreshToken == "" {
+		return invalid
+	}
+	c.login = s
+	return nil
+}
+func (c *Client) public(route string, data any, out any) error {
+	var body []byte
+	if data != nil {
+		body, _ = json.Marshal(data)
+	}
+	r, err := c.fetch(c.ctx, "/v1/"+route, string(body), "", "", "", 1<<20)
+	if err != nil {
+		return err
+	}
+	if json.Unmarshal(r.Data, out) != nil {
+		return invalid
+	}
+	return nil
+}
+func (c *Client) Closed() bool { return c.closed.Load() }
+
+// Close cancels byte reads immediately. Logout is best effort and never retains a disk token.
+func (c *Client) Close() {
+	if c.closed.Swap(true) {
+		return
+	}
+	c.stop()
+	if c.transport != nil {
+		c.transport.Cancel()
+	}
+	c.auth.Lock()
+	token := c.login.AccessToken
+	c.login = session{}
+	c.auth.Unlock()
+	c.mu.Lock()
+	c.shelf = library{}
+	c.active = nil
+	c.mu.Unlock()
+	if token != "" {
+		ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
+		defer stop()
+		c.fetch(ctx, "/v1/logout", "{}", token, "", "", 1024)
+	}
+	c.http.CloseIdleConnections()
+}
+func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string, limit int64) (*Reply, error) {
+	if ctx.Err() != nil {
+		return nil, expired
+	}
+	address := c.origin + route
+	var r *Reply
+	if c.transport != nil {
+		var err error
+		r, err = c.transport.Fetch(address, body, token, span, tag, limit)
+		if err != nil || r == nil {
+			return nil, offline
+		}
+	} else {
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewBufferString(body))
+		if err != nil {
+			return nil, invalid
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if span != "" {
+			req.Header.Set("Range", span)
+			req.Header.Set("If-Range", tag)
+		}
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, offline
+		}
+		defer resp.Body.Close()
+		r = &Reply{Code: resp.StatusCode, Span: resp.Header.Get("Content-Range"), Tag: resp.Header.Get("ETag")}
+		if (span == "" && r.Code == 200) || (span != "" && r.Code == 206) {
+			if resp.ContentLength > limit {
+				return nil, invalid
+			}
+			r.Data, err = io.ReadAll(io.LimitReader(resp.Body, limit+1))
+			if err != nil {
+				return nil, offline
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, expired
+	}
+	switch r.Code {
+	case 200, 206:
+		if (r.Code == 206) != (span != "") || int64(len(r.Data)) > limit {
+			return nil, invalid
+		}
+		return r, nil
+	case 401:
+		return nil, expired
+	case 403:
+		return nil, denied
+	case 404:
+		return nil, missing
+	case 409:
+		return nil, conflict
+	case 410:
+		return nil, gone
+	case 429, 500, 502, 503, 504:
+		return nil, offline
+	}
+	return nil, invalid
+}
+func (c *Client) sessionInfo() session { c.auth.Lock(); defer c.auth.Unlock(); return c.login }
+func (c *Client) renew(token string) error {
+	c.auth.Lock()
+	defer c.auth.Unlock()
+	if c.Closed() {
+		return expired
+	}
+	if token != c.login.AccessToken {
+		return nil
+	}
+	var next session
+	err := c.public("refresh", map[string]string{"refreshToken": c.login.RefreshToken}, &next)
+	if err != nil {
+		return err
+	}
+	if next.identity != c.login.identity || next.AccessToken == "" || next.RefreshToken == "" {
+		return expired
+	}
+	c.login = next
+	return nil
+}
+func (c *Client) request(route, body, span, tag string, limit int64) (*Reply, error) {
+	token := c.sessionInfo().AccessToken
+	r, err := c.fetch(c.ctx, route, body, token, span, tag, limit)
+	if err == expired && !c.Closed() {
+		if err = c.renew(token); err == nil {
+			r, err = c.fetch(c.ctx, route, body, c.sessionInfo().AccessToken, span, tag, limit)
+		}
+		if err == expired {
+			c.Close()
+		}
+	}
+	return r, err
+}
+func (c *Client) get(route string, limit int64, out any) error {
+	r, err := c.request(route, "", "", "", limit)
+	if err != nil {
+		return err
+	}
+	if json.Unmarshal(r.Data, out) != nil {
+		return invalid
+	}
+	return nil
+}
+
+func (c *Client) Cover(id string) ([]byte, error) {
+	if _, ok := c.item(id); !ok {
+		return nil, missing
+	}
+	r, err := c.request("/v1/covers/"+id, "", "", "", 8<<20)
+	if err != nil {
+		return nil, err
+	}
+	return r.Data, nil
+}
+
+// Read a bounded window, always addressed using the authorized catalog.
+func (c *Client) Audio(id, generation string, index int, start, size int64) ([]byte, error) {
+	b, ok := c.item(id)
+	if !ok || b.Kind != "audio" || b.Generation != generation || index < 0 || index >= len(b.Tracks) {
+		return nil, missing
+	}
+	return c.window(b, index, start, size)
+}
+func (c *Client) window(b edition, index int, start, size int64) ([]byte, error) {
+	t := b.Tracks[index]
+	if start < 0 || start >= t.Bytes || size < 1 || size > 512<<10 {
+		return nil, invalid
+	}
+	size = min(size, t.Bytes-start)
+	route := "playback"
+	if b.Kind == "epub" {
+		route = "files"
+	}
+	path := fmt.Sprintf("/v1/%s/%s/%d", route, b.ID, index+1)
+	span := fmt.Sprintf("%d-%d", start, start+size-1)
+	tag := "\"" + t.SHA256 + "\""
+	r, err := c.request(path, "", "bytes="+span, tag, size)
+	if err != nil {
+		return nil, err
+	}
+	if r.Span != fmt.Sprintf("bytes %s/%d", span, t.Bytes) || r.Tag != tag || int64(len(r.Data)) != size {
+		return nil, invalid
+	}
+	return r.Data, nil
+}

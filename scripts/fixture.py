@@ -1,0 +1,139 @@
+"""Run a disposable native v1 server for these tests. Supply a Pagehound server binary."""
+import contextlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import Request, urlopen
+from uuid import uuid4
+from zipfile import ZipFile, ZIP_DEFLATED
+
+ADDRESS = '127.0.0.1:29432'
+PASSWORD = 'synthetic-fixture'
+BINARY = Path(sys.argv[1]).resolve()
+
+
+def run(*args, **options):
+    return subprocess.run(args, check=True, **options)
+
+
+def book(folder, title, author, shade, accent, text):
+    # A typography-only test jacket, using Pagehound's bundled type.
+    font = Path(__file__).resolve().parents[1] / 'assets/res/font/source_serif.ttf'
+    cover = run('convert', '-size', '480x720', 'xc:' + shade, '-fill', accent,
+                '-draw', 'circle 240,310 410,310', '-fill', shade,
+                '-draw', 'circle 240,360 382,360', '-fill', 'white', '-font', font,
+                '-gravity', 'North', '-pointsize', '46', '-annotate', '+0+42', title,
+                '-gravity', 'South', '-pointsize', '28', '-annotate', '+0+42', author,
+                'jpeg:-', stdout=subprocess.PIPE).stdout
+    with ZipFile(folder / (title + '.epub'), 'w') as archive:
+        archive.writestr('mimetype', 'application/epub+zip')
+        archive.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="shelf.opf"/></rootfiles></container>')
+        archive.writestr('shelf.opf', f'''<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{title}</dc:title>
+          <dc:creator>{author}</dc:creator><dc:language>en</dc:language></metadata>
+          <manifest><item id="chapter" href="one.xhtml" media-type="application/xhtml+xml"/>
+          <item id="cover" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/></manifest>
+          <spine><itemref idref="chapter"/></spine></package>''')
+        archive.writestr('one.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + text + '</body></html>', ZIP_DEFLATED)
+        archive.writestr('cover.jpg', cover)
+
+
+def populate(state, ca):
+    token = None
+    trust = ssl.create_default_context(cafile=str(ca))
+
+    def request(path, data=None):
+        req = Request('https://' + ADDRESS + '/v1/' + path,
+                      data=None if data is None else json.dumps(data).encode(),
+                      headers={'Content-Type': 'application/json'})
+        if token:
+            req.add_header('Authorization', 'Bearer ' + token)
+        with urlopen(req, context=trust, timeout=5) as response:
+            return json.load(response)
+
+    for _ in range(40):
+        try:
+            request('info')
+            break
+        except OSError:
+            time.sleep(0.25)
+    session = request('session', dict(username='reader', password=PASSWORD))
+    token = session['accessToken']
+    try:
+        for _ in range(90):
+            items = request('catalog')['items']
+            audio = next(b for b in items if b['kind'] == 'audio')
+            ebook = next(b for b in items if b['kind'] == 'epub' and b['title'] == 'Bracken')
+            if 'textProfile' in ebook:
+                break
+            time.sleep(1)
+        common = dict(item=ebook['id'], generation=ebook['generation'], otherGeneration=audio['generation'])
+        if not ebook['pair']:
+            request('change', dict(common, kind='join', id=str(uuid4()), base=ebook['pairRevision'],
+                                    other=audio['id'], otherBase=audio['pairRevision']))
+        ebook = request('items/' + ebook['id'])
+        job = str(uuid4())
+        with contextlib.closing(sqlite3.connect(state / 'library.sqlite')) as db, db:
+            db.execute("""INSERT INTO work(id,owner,item,ebook,kind,state,bitrate,channels,updated,progress)
+                           VALUES(?,?,?,?,'align','ready',0,0,?,100)""",
+                       (job,session['userId'],audio['id'],ebook['id'],int(time.time()*1000)))
+            db.execute('INSERT INTO native_maps VALUES(?,?,?,?,?)',
+                       (job,ebook['generation'],audio['generation'],json.dumps(ebook['textProfile']['spine']),ebook['pairRevision']))
+            db.executemany('INSERT INTO native_cues VALUES(?,?,?,0,?)',
+                           [(job,i*1000,i,0 if i<2 else 1 if i<9 else 2) for i in range(25)])
+        request('change',dict(common,kind='place',id=str(uuid4()),base=0,otherBase=0,spine=0,
+                paragraph=2,pairRevision=ebook['pairRevision'],followRevision=ebook['followRevision'],
+                mapId=job,consent=True,anchor=dict(generation=ebook['generation'],version=1,word=9)))
+    finally:
+        request('logout',{})
+
+
+def start(folder):
+    state, shelf = folder/'state', folder/'shelf'
+    recording = shelf/'Bracken'
+    recording.mkdir(parents=True)
+    book(shelf,'Low Water','Vera Orr','#344364','#e7ba65','<p>At dawn we took the ferry.</p>')
+    book(shelf,'The Crossing','Leo Hall','#744136','#d8a092','<p>The path ran north.</p>')
+    book(shelf,'Bracken','June Lane','#24483e','#b6d1aa','<h1>High tide</h1><p>In the morning the gate was open.</p>'
+         '<p>The sand was still wet and in it we could see the tracks from the house.</p>')
+    run('ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=44100',
+        '-t','34','-metadata','title=Bracken','-metadata','artist=June Lane','-metadata','album=Bracken',
+        '-b:a','64k',recording/'01.mp3')
+    ph = [BINARY,'--state',state]
+    run(*ph,'init')
+    run(*ph,'library-add','Shelf',shelf)
+    run(*ph,'user-add','reader','--library','Shelf','--download',input=PASSWORD.encode())
+    run(*ph,'promote-admin','reader')
+    run(*ph,'scan')
+    raw = folder/'res/raw'
+    raw.mkdir(parents=True)
+    ca = raw/'testca.pem'
+    run('openssl','req','-x509','-nodes','-newkey','rsa:2048','-keyout','ca.key','-out',ca,'-days','1',
+        '-subj','/CN=PagehoundFixture','-addext','basicConstraints=critical,CA:TRUE',stderr=subprocess.DEVNULL)
+    run('openssl','req','-nodes','-newkey','rsa:2048','-keyout','fixture.key','-out','fixture.csr',
+        '-subj','/CN=localhost',stderr=subprocess.DEVNULL)
+    (folder/'test.ext').write_text('subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n')
+    run('openssl','x509','-req','-in','fixture.csr','-CA',ca,'-CAkey','ca.key','-CAserial','fixture.srl','-CAcreateserial',
+        '-out','fixture.pem','-days','1','-extfile','test.ext')
+    with subprocess.Popen([*ph,'serve','--bind',ADDRESS,'--cert','fixture.pem','--key','fixture.key']) as process:
+        try:
+            populate(state,ca)
+            print('Test server ready at https://' + ADDRESS, 'Directory',folder,flush=True)
+            process.wait()
+        finally:
+            process.terminate()
+
+
+with tempfile.TemporaryDirectory(prefix='pagehound-test-') as temporary:
+    root = Path(temporary).resolve()
+    os.chdir(root)
+    try:
+        start(root)
+    except KeyboardInterrupt:
+        pass

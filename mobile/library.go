@@ -1,0 +1,425 @@
+package mobile
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/url"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+type track struct {
+	Bytes           int64
+	MIME, SHA256    string
+	Offset, Seconds float64
+}
+type chapter struct {
+	Start float64
+	Title string
+}
+type place struct {
+	Revision, Updated int64
+	Spine             *int
+	Paragraph         int
+	Seconds           float64
+	Finished          bool
+	Anchor            json.RawMessage
+}
+type mark struct {
+	ID, Label string
+	Spine     *int
+	Paragraph int
+	Seconds   float64
+}
+type job struct {
+	ID, State, Note, Cause string
+	Revision               int64
+	Progress               int
+}
+type section struct {
+	Words  int
+	SHA256 string
+}
+type profile struct {
+	Version int
+	Spine   []section
+}
+type edition struct {
+	ID, Generation, Title, Author, Kind, Pair, Description, Series  string
+	Added                                                           int64
+	Tracks                                                          []track
+	Chapters                                                        []chapter
+	Place                                                           place
+	Rating                                                          int
+	RatingRevision, PairRevision, BookmarksRevision, FollowRevision int64
+	Bookmarks                                                       []mark
+	Follow, MapID                                                   string
+	Tied, MigrationHeld, ListeningHeld                              bool
+	Analysis                                                        *job
+	TextProfile                                                     *profile
+}
+
+func (b edition) duration() float64 {
+	if len(b.Tracks) == 0 {
+		return 0
+	}
+	last := b.Tracks[len(b.Tracks)-1]
+	return last.Offset + last.Seconds
+}
+
+type library struct {
+	Download, Manage, Analyze bool
+	Username                  string
+	Items                     []edition
+	byID                      map[string]int
+}
+
+var hexDigest = regexp.MustCompile("^[a-f0-9]{64}$")
+
+func (s *library) find(id string) *edition {
+	if i, ok := s.byID[id]; ok {
+		return &s.Items[i]
+	}
+	return nil
+}
+func (c *Client) item(id string) (edition, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if b := c.shelf.find(id); b != nil {
+		return *b, true
+	}
+	return edition{}, false
+}
+func encode(v any) string { data, _ := json.Marshal(v); return string(data) }
+func (c *Client) View() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return encode(c.shelf)
+}
+func (c *Client) Reload() error {
+	c.writes.Lock()
+	defer c.writes.Unlock()
+	for range 3 {
+		if err := c.load(); err != gone {
+			return err
+		}
+	}
+	return gone
+}
+func (c *Client) load() error {
+	var s library
+	path := "/v1/catalog"
+	snapshot := ""
+	for n := 0; n < 1000; n++ {
+		var page struct {
+			identity
+			library
+			Snapshot, Cursor string
+		}
+		if err := c.get(path, 8<<20, &page); err != nil {
+			return err
+		}
+		if page.identity != c.sessionInfo().identity {
+			c.Close()
+			return expired
+		}
+		if n == 0 {
+			s = page.library
+			s.Items = []edition{}
+			s.byID = make(map[string]int)
+			snapshot = page.Snapshot
+		}
+		if snapshot == "" || page.Snapshot != snapshot || page.Download != s.Download || page.Manage != s.Manage || page.Analyze != s.Analyze {
+			return gone
+		}
+		for _, b := range page.Items {
+			if !keyPattern.MatchString(b.ID) || s.find(b.ID) != nil || b.Generation == "" || len(b.Tracks) == 0 || (b.Kind != "audio" && b.Kind != "epub") {
+				return invalid
+			}
+			offset := 0.0
+			for _, t := range b.Tracks {
+				if t.Bytes < 1 || !hexDigest.MatchString(t.SHA256) || math.Abs(t.Offset-offset) > .01 || (b.Kind == "audio" && t.Seconds <= 0) {
+					return invalid
+				}
+				offset += t.Seconds
+			}
+			s.byID[b.ID] = len(s.Items)
+			s.Items = append(s.Items, b)
+		}
+		if page.Cursor == "" {
+			for _, b := range s.Items {
+				if b.Pair != "" {
+					p := s.find(b.Pair)
+					if p == nil || p.Pair != b.ID || p.Kind == b.Kind {
+						return invalid
+					}
+				}
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if c.Closed() {
+				return expired
+			}
+			c.shelf = s
+			c.stale = false
+			c.active = nil
+			return nil
+		}
+		path = "/v1/catalog?cursor=" + url.QueryEscape(page.Cursor)
+	}
+	return invalid
+}
+
+func uuid() string {
+	var b [16]byte
+	rand.Read(b[:])
+	b[6] = b[6]&15 | 64
+	b[8] = b[8]&63 | 128
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+// Poll only job state for the displayed pair. Never silently replace the
+// position revisions beneath a player or a reader.
+func (c *Client) Poll(id string) error {
+	c.writes.Lock()
+	defer c.writes.Unlock()
+	b, ok := c.item(id)
+	if !ok {
+		return missing
+	}
+	return c.updateJob(b)
+}
+func (c *Client) updateJob(b edition) error {
+	var fresh edition
+	if err := c.get("/v1/items/"+b.ID, 8<<20, &fresh); err != nil {
+		return err
+	}
+	if fresh.ID != b.ID || fresh.Generation != b.Generation || fresh.Pair != b.Pair || fresh.PairRevision != b.PairRevision {
+		return conflict
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Closed() {
+		return expired
+	}
+	for _, id := range []string{b.ID, b.Pair} {
+		if row := c.shelf.find(id); row != nil {
+			if row.MapID != fresh.MapID {
+				c.active = nil
+				row.Tied = false
+			}
+			row.Analysis = fresh.Analysis
+			row.MapID = fresh.MapID
+			if row.Kind == "epub" && fresh.Kind == "epub" {
+				row.TextProfile = fresh.TextProfile
+			}
+		}
+	}
+	return nil
+}
+
+type fields = map[string]any
+type receipt struct {
+	Revision, OtherRevision int64
+	Place, OtherPlace       *place
+	Tied                    bool
+}
+
+// Change is serialized with reloads and receipts. Position values always
+// describe the direct source, never the other format's projected position.
+func (c *Client) Change(id, kind, value string, seconds float64, spine, paragraph int) error {
+	c.writes.Lock()
+	defer c.writes.Unlock()
+	if c.stale {
+		return conflict
+	}
+	if c.Closed() {
+		return expired
+	}
+	b, ok := c.item(id)
+	if !ok {
+		return missing
+	}
+	mate, _ := c.item(b.Pair)
+	if kind == "join" {
+		mate, ok = c.item(value)
+		if !ok || mate.Pair != "" || b.Pair != "" || mate.Kind == b.Kind {
+			return conflict
+		}
+	}
+	c.mu.RLock()
+	manage, download := c.shelf.Manage, c.shelf.Download
+	c.mu.RUnlock()
+	f := fields{"kind": kind, "item": id, "generation": b.Generation, "pairRevision": b.PairRevision}
+	if mate.ID != "" {
+		f["otherGeneration"] = mate.Generation
+	}
+	switch kind {
+	case "join", "separate":
+		if !manage || mate.ID == "" {
+			return denied
+		}
+		f["base"] = b.PairRevision
+		f["other"] = mate.ID
+		f["otherBase"] = mate.PairRevision
+	case "rating":
+		if seconds < 0 || seconds > 5 || math.Trunc(seconds) != seconds {
+			return invalid
+		}
+		f["base"] = b.RatingRevision
+		f["stars"] = int(seconds)
+		f["otherBase"] = mate.RatingRevision
+	case "analysis":
+		if mate.ID == "" {
+			return conflict
+		}
+		f["base"] = int64(0)
+		f["action"] = value
+		if j := b.Analysis; j != nil {
+			f["base"] = j.Revision
+			f["job"] = j.ID
+		}
+	case "follow":
+		f["base"] = b.FollowRevision
+		f["mode"] = value
+	case "unbookmark":
+		f["base"] = b.BookmarksRevision
+		f["bookmark"] = value
+	case "place", "bookmark":
+		if b.Kind == "audio" {
+			if math.IsNaN(seconds) || seconds < 0 || seconds > b.duration()+1 {
+				return invalid
+			}
+			f["seconds"] = min(seconds, b.duration())
+		} else {
+			if !download || spine < 0 || paragraph < 0 || spine >= 4096 || paragraph > 100000 {
+				return invalid
+			}
+			f["spine"] = spine
+			f["paragraph"] = paragraph
+			if word, ok := c.word(b, spine, paragraph); ok {
+				f["anchor"] = fields{"generation": b.Generation, "version": 1, "word": word}
+			}
+		}
+		if kind == "bookmark" {
+			f["base"] = b.BookmarksRevision
+			f["label"] = value
+			break
+		}
+		f["base"] = b.Place.Revision
+		f["finished"] = value == "finished"
+		if mate.ID != "" {
+			f["otherBase"] = mate.Place.Revision
+			f["followRevision"] = b.FollowRevision
+			f["mapId"] = ""
+			if b.MapID != "" && b.Follow != "apart" && !b.MigrationHeld && !mate.MigrationHeld && !b.ListeningHeld && !mate.ListeningHeld {
+				if b.Kind == "audio" && (b.Follow == "together" || value == "consent") {
+					_ = c.prepare(mate, b)
+				}
+				if c.hasMap(b.MapID) {
+					f["mapId"] = b.MapID
+				}
+			}
+			if value == "consent" {
+				if f["mapId"] == "" || (b.Kind == "epub" && f["anchor"] == nil) || (b.Kind == "audio" && c.Cue(id, seconds) < 0) {
+					return errors.New("There’s no matching passage here. Try another position.")
+				}
+				f["consent"] = true
+			}
+		}
+	default:
+		return invalid
+	}
+	op := uuid()
+	f["id"] = op
+	body := encode(f)
+	var r *Reply
+	var err error
+	for range 2 {
+		r, err = c.request("/v1/change", body, "", "", 128<<10)
+		if err != offline {
+			break
+		}
+	}
+	if err != nil {
+		if err == conflict || err == offline || err == invalid || err == denied || err == missing {
+			c.stale = true
+		}
+		if err == offline {
+			return errors.New("Couldn’t confirm the save. Refresh to check your place.")
+		}
+		return err
+	}
+	var result receipt
+	if json.Unmarshal(r.Data, &result) != nil || (kind == "place" && result.Place == nil) {
+		c.stale = true
+		return invalid
+	}
+	if kind == "join" || kind == "separate" {
+		c.stale = true
+		return c.load()
+	}
+	if kind == "analysis" {
+		return c.updateJob(b)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Closed() {
+		return expired
+	}
+	row := c.shelf.find(id)
+	other := c.shelf.find(b.Pair)
+	switch kind {
+	case "rating":
+		row.Rating = int(seconds)
+		row.RatingRevision = result.Revision
+		if other != nil {
+			other.Rating = row.Rating
+			other.RatingRevision = result.OtherRevision
+		}
+	case "follow":
+		row.Follow = value
+		row.FollowRevision = result.Revision
+		row.Tied = false
+		if other != nil {
+			other.Follow = value
+			other.FollowRevision = result.OtherRevision
+			other.Tied = false
+		}
+	case "place":
+		row.Place = *result.Place
+		row.Tied = result.Tied
+		if other != nil {
+			other.Tied = result.Tied
+			if result.OtherPlace != nil {
+				other.Place = *result.OtherPlace
+			}
+		}
+	case "bookmark":
+		row.BookmarksRevision = result.Revision
+		row.Bookmarks = append(row.Bookmarks, mark{ID: op, Label: strings.TrimSpace(value), Spine: &spine, Paragraph: paragraph, Seconds: seconds})
+	case "unbookmark":
+		row.BookmarksRevision = result.Revision
+		var marks []mark
+		for _, m := range row.Bookmarks {
+			if m.ID != value {
+				marks = append(marks, m)
+			}
+		}
+		row.Bookmarks = marks
+	}
+	return nil
+}
+
+// TrackAt resolves a book position to a zero-based queue index.
+func (c *Client) TrackAt(id string, seconds float64) int {
+	b, ok := c.item(id)
+	if !ok {
+		return -1
+	}
+	return max(0, sort.Search(len(b.Tracks), func(i int) bool { return b.Tracks[i].Offset > seconds })-1)
+}
