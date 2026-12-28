@@ -60,7 +60,7 @@ struct Browser: View {
           Button {
             tab = title
           } label: {
-            VStack(spacing: 5) {
+            VStack(spacing: 4) {
               Image(
                 systemName: [
                   "Home": "house", "Library": "books.vertical", "Collections": "rectangle.stack",
@@ -111,6 +111,7 @@ struct Directory: View {
   @EnvironmentObject var app: Library
   @Environment(\.palette) var palette
   @Environment(\.horizontalSizeClass) var size
+  @Environment(\.dynamicTypeSize) var typeSize
   let s: Shelf
   let group, heading: String
   let home: Bool
@@ -139,14 +140,14 @@ struct Directory: View {
   var columns: [GridItem] {
     [
       GridItem(
-        listMode ? .flexible() : .adaptive(minimum: size == .regular ? 154 : 133), spacing: 18,
+        listMode ? .flexible() : .adaptive(minimum: size == .regular ? 154 : 133), spacing: 20,
         alignment: .topLeading)
     ]
   }
   var collection: CollectionEntry? { s.Collections?.first { $0.ID == group } }
   var body: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 17) {
+      LazyVStack(alignment: .leading, spacing: 16) {
         if heading.isEmpty {
           Masthead()
         } else {
@@ -163,7 +164,7 @@ struct Directory: View {
         if kind == "Authors" && !group.isEmpty { author }
         if kind == "Collections" { CollectionControls(s: s, entry: collection) }
         search
-        if rows == nil || app.busy { ProgressView() }
+        if rows == nil || app.busy { ProgressView().frame(maxWidth: .infinity) }
         if showHome {
           homeShelves
         } else if let rows {
@@ -175,8 +176,14 @@ struct Directory: View {
                 : (rows.count == 1 ? "book" : "books"))
           ).font(.subheadline).foregroundStyle(.secondary)
           if rows.isEmpty {
-            Text("No matches.")
-            Button("Clear filters") { filters = Filters() }
+            if collection != nil && !filters.applied && filters.query.isEmpty {
+              Text("No books in this collection.")
+            } else if s.Items.isEmpty {
+              Text("No books yet. Add a book on Pagehound and refresh.")
+            } else {
+              Text("No matches.")
+              Button("Clear filters") { filters = Filters() }
+            }
           }
           grid(rows)
         }
@@ -309,26 +316,39 @@ struct Directory: View {
   }
   @ViewBuilder var homeShelves: some View {
     if let r = current.first, let b = s.book(r.id) {
-      HStack(spacing: 16) {
+      let recent = s.book(r.RecentID) ?? b
+      let stacked = typeSize.isAccessibilitySize
+      let layout = stacked
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+        : AnyLayout(HStackLayout(spacing: 20))
+      layout {
         Button {
           app.path.append(.detail(b.id))
         } label: {
-          Cover(b: b).frame(width: size == .regular ? 174 : 104)
+          Cover(b: b).frame(width: size == .regular ? 176 : 116)
         }.accessibilityLabel(b.Title)
-        VStack(alignment: .leading, spacing: 6) {
-          Button(b.Title) { app.path.append(.detail(b.id)) }.buttonStyle(.plain).font(
-            .heading(size == .regular ? 36 : 25))
-          Text(b.byline).font(.subheadline).foregroundStyle(.secondary)
-          if let a = s.book(r.RecentID), a.audio {
-            if let ch = a.chapter(a.Place.Seconds), ch != a.Title { Text(ch).font(.subheadline) }
-            Wave(progress: a.Place.Seconds / a.duration).frame(height: 30)
-            Text(clock(a.duration - a.Place.Seconds) + " left").font(.footnote)
-          } else {
-            Text("Section \((b.Place.Spine ?? 0)+1)").font(.footnote)
+        VStack(alignment: .leading, spacing: 12) {
+          Button {
+            app.path.append(.detail(b.id))
+          } label: {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(b.Title).font(.heading(size == .regular ? 36 : 27))
+                .fixedSize(horizontal: false, vertical: true)
+              Text(b.byline).font(.subheadline).foregroundStyle(.secondary)
+            }.multilineTextAlignment(.leading)
+          }.buttonStyle(.plain).accessibilityLabel(b.Title)
+          VStack(alignment: .leading, spacing: 4) {
+            if recent.audio {
+              if let ch = recent.chapter(recent.Place.Seconds), ch != recent.Title {
+                Text(ch).font(.subheadline)
+              }
+              Wave(progress: recent.Place.Seconds / recent.duration).frame(height: 32)
+            }
+            Text(recent.location).font(.subheadline).monospacedDigit().foregroundStyle(palette.spruce)
           }
-          BookButtons(s: s, b: b)
-        }.frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
-      }.padding(16).background(palette.wash, in: .rect(cornerRadius: 16))
+          BookButtons(s: s, b: b, recent: recent)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      }.padding(.vertical, 8)
     }
     if current.count > 1 {
       shelfHeading("In progress", "current", "recent")
@@ -337,7 +357,7 @@ struct Directory: View {
           ForEach(Array(current.dropFirst().prefix(8))) { item in
             if let b = s.book(item.id) {
               BookRow(s: s, item: item, kind: "Books", directory: false, list: true).frame(
-                width: 224
+                width: 232
               ).accessibilityLabel(b.Title)
             }
           }
@@ -361,7 +381,7 @@ struct Directory: View {
     }
   }
   func grid(_ rows: [Tile]) -> some View {
-    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+    LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
       ForEach(rows) { row in
         BookRow(s: s, item: row, kind: kind, directory: directory, list: listMode, filters: filters)
       }
@@ -411,15 +431,17 @@ private struct BookRow: View {
     }
   }
   var info: some View {
-    VStack(alignment: centered ? .center : .leading, spacing: 3) {
+    VStack(alignment: centered ? .center : .leading, spacing: 4) {
       Text((item.Number.isEmpty ? "" : item.Number + ". ") + item.Name).font(.heading(19))
         .lineLimit(2)
       if let b {
         Text(b.byline).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-        Text(
-          item.Status == "Not started"
-            ? (!b.Pair.isEmpty ? "Read and listen" : b.audio ? "Audiobook" : "Ebook") : item.Status
-        ).font(.caption).foregroundStyle(palette.spruce)
+        if let last = s.book(item.RecentID) {
+          Text(last.location).font(.footnote).monospacedDigit().foregroundStyle(palette.spruce)
+        } else if item.Status == "Finished" || !b.Pair.isEmpty {
+          Text(item.Status == "Finished" ? "Finished" : "Read and listen")
+            .font(.footnote).foregroundStyle(.secondary)
+        }
       } else {
         Text(
           (item.Shared ? "Shared, " : "") + "\(item.Count) " + (item.Count == 1 ? "book" : "books")
@@ -449,12 +471,12 @@ private struct BookRow: View {
           Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
         }.contentShape(Rectangle())
       } else {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
           art
           info
         }.contentShape(Rectangle())
       }
     }.buttonStyle(.plain).accessibilityLabel(item.Name).accessibilityValue(
-      directory ? "\(item.Count) books" : item.Status)
+      directory ? "\(item.Count) books" : s.book(item.RecentID)?.location ?? item.Status)
   }
 }

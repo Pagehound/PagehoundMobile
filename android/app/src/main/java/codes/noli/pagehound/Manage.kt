@@ -520,7 +520,7 @@ internal fun Jobs(s: Shelf) {
                     )
                     if (state in listOf("running", "queued", "paused")) {
                         val n = j.getInt("Progress")
-                        Wave(n / 100.0)
+                        LinearProgressIndicator({ n / 100f },Modifier.fillMaxWidth())
                         Hint("$n%")
                     }
                 }
@@ -587,7 +587,7 @@ internal fun Account(s: Shelf) {
         }
         if (d.optBoolean("Tools"))
             item {
-                Heading("Server tools", 22)
+                Heading("Manage Pagehound", 22)
                 Column {
                     Action("Account preferences and sessions") { app.tools("/settings") }
                     if (d.optBoolean("Upload"))

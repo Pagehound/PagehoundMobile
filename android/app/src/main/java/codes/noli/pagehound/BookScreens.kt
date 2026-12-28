@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -28,7 +29,7 @@ internal fun time(t: Double): String {
 }
 
 @Composable
-internal fun Wave(progress: Double, seek: ((Double) -> Unit)? = null) {
+internal fun Wave(progress: Double, book:Book?=null, preview:(Double?)->Unit={}, seek: ((Double) -> Unit)? = null) {
     var drag by remember { mutableStateOf<Float?>(null) }
     val shade = colors.primary
     Box(
@@ -54,17 +55,21 @@ internal fun Wave(progress: Double, seek: ((Double) -> Unit)? = null) {
                     StrokeCap.Round,
                 )
             }
+            if(book!=null)for(chapter in book.chapters){
+                val x=size.width*(chapter.getDouble("Start")/book.duration).toFloat()
+                drawLine(shade,Offset(x,size.height-6.dp.toPx()),Offset(x,size.height),2.dp.toPx())
+            }
         }
         if (seek != null) {
             Slider(
                 drag ?: progress.toFloat(),
-                { drag = it },
+                { drag = it;preview(it.toDouble()) },
                 Modifier.fillMaxWidth()
                     .graphicsLayer { alpha = 0f }
                     .semantics { contentDescription = "Playback position" },
                 onValueChangeFinished = {
                     drag?.let { seek(it.toDouble()) }
-                    drag = null
+                    drag = null; preview(null)
                 },
             )
         }
@@ -107,9 +112,11 @@ internal fun Details(s: Shelf, b: Book) {
                     Heading(b.title, 28)
                     Hint(b.author)
                     if (b.raw.getString("Series").isNotBlank()) Hint(b.raw.getString("Series"))
-                    FlowRow {
-                        if (e != null && s.download) Action("Read", a == null) { app.read(e) }
-                        if (a != null) Action("Listen", true) { app.listen(a) }
+                    val listening=a!=null && (e==null|| !s.download || a.played>e.played)
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        if(listening && a!=null) Action("Listen",true){app.listen(a)}
+                        if(e!=null && s.download) Action("Read",!listening){app.read(e)}
+                        if(!listening && a!=null) Action("Listen"){app.listen(a)}
                     }
                 }
             }
@@ -222,7 +229,7 @@ internal fun Details(s: Shelf, b: Book) {
                 m.getString("Label").ifBlank {
                     if (book.audio) time(sec)
                     else if (spine >= 0) "Section ${spine+1}, paragraph ${p+1}"
-                    else "Available on the web"
+                    else "No matching passage"
                 }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -524,6 +531,17 @@ private fun Toggle() {
 }
 
 @Composable
+private fun Skip(forward:Boolean){
+    val label=if(forward)"Forward 15 seconds" else "Back 15 seconds"
+    IconButton({app.service?.seek(app.at+if(forward)15 else -15)},Modifier.clearAndSetSemantics{contentDescription=label;role=Role.Button;onClick{app.service?.seek(app.at+if(forward)15 else -15);true}}){
+        Box(contentAlignment=Alignment.Center){
+            Icon(painterResource(R.drawable.forward_jump),null,Modifier.size(34.dp).graphicsLayer{scaleX=if(forward)1f else -1f})
+            Text("15",fontSize=11.sp,modifier=Modifier.offset(y=2.dp))
+        }
+    }
+}
+
+@Composable
 internal fun MiniPlayer(b: Book) {
     Row(
         Modifier.fillMaxWidth()
@@ -540,9 +558,9 @@ internal fun MiniPlayer(b: Book) {
             Text(b.title, fontFamily = display, maxLines = 1)
             Hint(time(app.at) + " of " + time(b.duration))
         }
-        Action("−15") { app.service?.seek(app.at - 15) }
+        Skip(false)
         Toggle()
-        Action("+15") { app.service?.seek(app.at + 15) }
+        Skip(true)
     }
 }
 
@@ -557,27 +575,33 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
             Cover(b, Modifier.widthIn(max = 320.dp).fillMaxWidth(.76f))
             Heading(b.title, 26)
             Hint(b.author)
-            val chapter = b.chapter(app.at)
+            var scrub by remember(b.id){mutableStateOf<Double?>(null)}
+            val at=scrub?.times(b.duration)?:app.at
+            val chapter = b.chapter(at)
             if (!chapter.isNullOrBlank() && chapter != b.title) Text(chapter)
-            Wave(app.at / b.duration) { app.service?.seek(it * b.duration) }
+            Wave(app.at / b.duration,b,{scrub=it}) { app.service?.seek(it * b.duration) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Hint(time(app.at))
-                Hint("−" + time(b.duration - app.at))
+                Hint(time(at))
+                Hint("−" + time(b.duration - at))
             }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Action("${app.speed}×") {
-                    val rates = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, .75f)
-                    app.service?.speed(rates[(rates.indexOf(app.speed) + 1) % rates.size])
+                Box{
+                    var menu by remember {mutableStateOf(false)}
+                    Action("${app.speed}×"){menu=true}
+                    DropdownMenu(menu,{menu=false}){
+                        for(rate in listOf(.75f,1f,1.25f,1.5f,1.75f,2f,2.5f,3f))
+                            DropdownMenuItem({Text("$rate×")},{app.service?.speed(rate);menu=false})
+                    }
                 }
-                Action("−15") { app.service?.seek(app.at - 15) }
+                Skip(false)
                 Toggle()
-                Action("+15") { app.service?.seek(app.at + 15) }
+                Skip(true)
                 IconButton({ app.edit(b.id, "bookmark", time = app.at) }) {
-                    Icon(Icons.Default.Add, "Bookmark position")
+                    Icon(painterResource(R.drawable.bookmark), "Bookmark position")
                 }
             }
             s.ebook(b)?.takeIf { s.download }?.let { e -> Narration(e, b, true) }
@@ -607,7 +631,7 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
                             chapter.getString("Title"),
                             Modifier.weight(1f),
                             color =
-                                if (chapter.getString("Title") == b.chapter(app.at)) colors.primary
+                                if (chapter === b.chapters.lastOrNull{it.getDouble("Start")<=app.at}) colors.primary
                                 else colors.onSurface,
                         )
                         Hint(time(at))

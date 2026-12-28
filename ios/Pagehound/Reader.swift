@@ -4,6 +4,8 @@ import SwiftUI
 struct Wave: View {
   @Environment(\.palette) private var palette
   let progress: Double
+  var chapters: [Chapter] = []
+  var duration: Double = 0
   var body: some View {
     Canvas { context, size in
       let count = max(1, Int(size.width / 4))
@@ -20,6 +22,19 @@ struct Wave: View {
           path, with: .color(palette.spruce.opacity(amount)),
           style: StrokeStyle(lineWidth: 2, lineCap: .round))
       }
+      if duration > 0 {
+        var last = -12.0
+        for chapter in chapters where chapter.Start > 0 {
+          let x = chapter.Start / duration * size.width
+          if x - last < 8 || x > size.width - 3 { continue }
+          last = x
+          context.fill(Path(ellipseIn: CGRect(x: x - 1.5, y: 1, width: 3, height: 3)),
+                       with: .color(palette.ink.opacity(0.55)))
+        }
+        let x = min(size.width - 1, max(1, size.width * progress))
+        context.fill(Path(roundedRect: CGRect(x: x - 1, y: 6, width: 2, height: size.height - 12), cornerRadius: 1),
+                     with: .color(palette.spruce))
+      }
     }.accessibilityHidden(true)
   }
 }
@@ -27,6 +42,7 @@ struct Wave: View {
 private struct TransportButtons: View {
   @Environment(\.palette) private var palette
   @ObservedObject var audio: Audio
+  var expanded = false
   var body: some View {
     Button {
       audio.skip(-15)
@@ -36,7 +52,8 @@ private struct TransportButtons: View {
     Button {
       audio.toggle()
     } label: {
-      Image(systemName: audio.playing ? "pause.fill" : "play.fill").frame(width: 48, height: 48)
+      Image(systemName: audio.playing ? "pause.fill" : "play.fill")
+        .font(expanded ? .title2 : .body).frame(width: expanded ? 56 : 48, height: expanded ? 56 : 48)
         .foregroundStyle(palette.paper).background(palette.spruce, in: Circle())
     }.accessibilityLabel(audio.playing ? "Pause" : "Play")
     Button {
@@ -60,8 +77,7 @@ struct MiniPlayer: View {
         } label: {
           VStack(alignment: .leading, spacing: 4) {
             Text(b.Title).font(.heading(17)).lineLimit(1)
-            Text(clock(audio.at) + " of " + clock(b.duration)).font(.footnote).foregroundStyle(
-              .secondary)
+            Text(clock(audio.at) + " of " + clock(b.duration)).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
           }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain)
         TransportButtons(audio: audio)
@@ -81,6 +97,7 @@ struct PlayerScreen: View {
       if let b = s.book(audio.current) {
         ScrollView {
           let wide = geo.size.width >= 740
+          let current = b.chapterAt((drag.map { $0 * b.duration }) ?? audio.at)?.Start
           let layout =
             wide
             ? AnyLayout(HStackLayout(alignment: .top, spacing: 40))
@@ -94,13 +111,17 @@ struct PlayerScreen: View {
                   audio.seek(chapter.Start)
                 } label: {
                   HStack {
+                    if current == chapter.Start {
+                      Image(systemName: "waveform").foregroundStyle(palette.spruce).accessibilityHidden(true)
+                    }
                     Text(chapter.Title).multilineTextAlignment(.leading)
                     Spacer()
-                    Text(clock(chapter.Start)).font(.footnote)
+                    Text(clock(chapter.Start)).font(.footnote).monospacedDigit()
                   }.padding(12).contentShape(Rectangle())
                 }.buttonStyle(.plain).background(
-                  b.chapter(audio.at) == chapter.Title ? palette.wash : Color.clear,
+                  current == chapter.Start ? palette.wash : Color.clear,
                   in: .rect(cornerRadius: 8))
+                  .accessibilityAddTraits(current == chapter.Start ? .isSelected : [])
               }
             }.frame(maxWidth: .infinity)
           }.frame(maxWidth: 1080).padding(20)
@@ -115,14 +136,18 @@ struct PlayerScreen: View {
     }
   }
   func deck(_ b: Book) -> some View {
-    VStack(spacing: 16) {
-      Cover(b: b).frame(maxWidth: 320).padding(.horizontal, 20)
-      Text(b.Title).font(.heading(28)).multilineTextAlignment(.center)
-      Text(b.Author).foregroundStyle(.secondary)
-      if let ch = b.chapter(audio.at), ch != b.Title { Text(ch) }
+    let at = drag.map { $0 * b.duration } ?? audio.at
+    return VStack(spacing: 16) {
+      Cover(b: b).frame(maxWidth: 288).padding(.horizontal, 24)
+      VStack(spacing: 4) {
+        Text(b.Title).font(.heading(28))
+        Text(b.Author).foregroundStyle(.secondary)
+        if let ch = b.chapter(at), ch != b.Title { Text(ch).font(.subheadline).foregroundStyle(palette.spruce) }
+      }.multilineTextAlignment(.center)
       VStack(spacing: 4) {
         GeometryReader { box in
-          Wave(progress: drag ?? audio.at / b.duration).contentShape(Rectangle())
+          Wave(progress: at / b.duration, chapters: b.Chapters ?? [], duration: b.duration)
+            .contentShape(Rectangle())
             .gesture(
               DragGesture(minimumDistance: 0).onChanged {
                 drag = min(1, max(0, $0.location.x / box.size.width))
@@ -133,16 +158,16 @@ struct PlayerScreen: View {
               })
         }.frame(height: 56)
           .accessibilityElement().accessibilityLabel("Playback position").accessibilityValue(
-            clock(audio.at)
+            clock(at)
           )
           .accessibilityAdjustableAction { audio.skip($0 == .increment ? 15 : -15) }
         HStack {
-          Text(clock(audio.at))
+          Text(clock(at))
           Spacer()
-          Text("−" + clock(b.duration - audio.at))
-        }.font(.footnote)
+          Text("−" + clock(b.duration - at))
+        }.font(.footnote).monospacedDigit()
       }
-      HStack(spacing: 8) {
+      HStack(spacing: 4) {
         Menu {
           ForEach([0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { rate in
             Button("\(rate.formatted())×") { audio.rate(Float(rate)) }
@@ -151,7 +176,7 @@ struct PlayerScreen: View {
           Text("\(audio.speed.formatted())×").frame(minWidth: 44, minHeight: 44)
         }.accessibilityLabel("Playback speed")
         Spacer()
-        TransportButtons(audio: audio)
+        TransportButtons(audio: audio, expanded: true)
         Spacer()
         Button {
           app.edit(b, "bookmark", time: audio.at)

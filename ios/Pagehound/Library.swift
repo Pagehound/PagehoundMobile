@@ -91,7 +91,13 @@ struct Book: Decodable, Identifiable {
   var id: String { self.ID }
   var audio: Bool { Kind == "audio" }
   var duration: Double { (Tracks.last?.Offset ?? 0) + (Tracks.last?.Seconds ?? 0) }
-  func chapter(_ at: Double) -> String? { Chapters?.last(where: { $0.Start <= at })?.Title }
+  func chapterAt(_ at: Double) -> Chapter? { Chapters?.last { $0.Start <= at } }
+  func chapter(_ at: Double) -> String? { chapterAt(at)?.Title }
+  var location: String {
+    if audio { return clock(duration - Place.Seconds) + " left" }
+    if let spine = Place.Spine { return "Section \(spine + 1)" }
+    return "In progress"
+  }
 }
 struct Shelf: Decodable {
   let Username: String

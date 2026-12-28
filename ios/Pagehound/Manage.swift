@@ -289,7 +289,7 @@ struct Organize: View {
         }
       }
       ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 18) {
+        HStack(spacing: 16) {
           ForEach(people) { a in
             Button(a.Name) {
               app.path.append(
@@ -427,7 +427,7 @@ struct Account: View {
           }
         }
         if s.Tools {
-          Text("Server tools").font(.heading(22))
+          Text("Manage Pagehound").font(.heading(22))
           Button("Account preferences and sessions") { openServerTools("/settings") }
           if s.Upload { Button("Upload to Pagehound") { openServerTools("/upload") } }
           if s.Convert { Button("Convert to EPUB") { openServerTools("/epub") } }
@@ -480,7 +480,7 @@ struct Activity: View {
                 openServerTools("/activity?job=" + j.ID)
               }
             } label: {
-              HStack(spacing: 18) {
+              HStack(spacing: 16) {
                 Cover(b: cover).frame(width: 80)
                 VStack(alignment: .leading, spacing: 6) {
                   Text(
@@ -489,7 +489,7 @@ struct Activity: View {
                   Text(b.Title).font(.heading(23))
                   Text(j.Expired ? "Expired" : j.State.capitalized)
                   if ["running", "paused", "queued"].contains(j.State) {
-                    Wave(progress: Double(j.Progress) / 100).frame(height: 26)
+                    ProgressView(value: Double(j.Progress), total: 100).accessibilityHidden(true)
                     Text("\(j.Progress)%")
                   }
                 }.frame(maxWidth: .infinity, alignment: .leading)

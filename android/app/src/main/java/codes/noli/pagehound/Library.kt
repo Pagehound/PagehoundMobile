@@ -89,6 +89,7 @@ internal class Book(val raw: JSONObject) {
     val marks = raw.list("Bookmarks")
     val job = raw.optJSONObject("Analysis")
 
+    val location get()=if(audio) time(duration-seconds)+" left" else if(!place.isNull("Spine")) "Section "+(1+place.optInt("Spine")) else "In progress"
     fun chapter(at: Double) =
         chapters.lastOrNull { it.getDouble("Start") <= at }?.getString("Title")
 }

@@ -98,16 +98,16 @@ internal fun Destinations() {
         modifier = Modifier.heightIn(min = 60.dp),
     ) {
         listOf(
-                "Home" to Icons.Default.Home,
-                "Library" to Icons.Default.Menu,
-                "Collections" to Icons.Default.FavoriteBorder,
-                "Activity" to Icons.Default.DateRange,
+                "Home" to R.drawable.house,
+                "Library" to R.drawable.books,
+                "Collections" to R.drawable.shelves,
+                "Activity" to R.drawable.pulse,
             )
             .forEach { (title, icon) ->
                 NavigationBarItem(
                     state.tab == title,
                     { state.select(title) },
-                    { Icon(icon, null) },
+                    { Icon(painterResource(icon), null) },
                     label = { Text(title, fontSize = 11.sp, maxLines = 1) },
                 )
             }
@@ -232,13 +232,14 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
         TextPair(title, info, centered = directory && !list)
         if (book != null) {
             val status = row.optString("Status")
-            val type =
-                if (book.pair != "") "Read and listen" else if (book.audio) "Audiobook" else "Ebook"
-            Text(
-                if (status == "Not started") type else status,
-                fontSize = 12.sp,
-                color = colors.primary,
-            )
+            val caption = when {
+                status=="Finished" -> status
+                status=="In progress" -> (s.books[row.optString("RecentID")] ?: book).location
+                book.pair.isNotEmpty() && s.download -> "Read and listen"
+                list -> if(book.audio)"Audiobook" else "Ebook"
+                else -> ""
+            }
+            if(caption.isNotEmpty()) Text(caption,fontSize=13.sp,color=colors.primary)
         }
     }
     val base =
@@ -282,17 +283,9 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
 @Composable
 private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
     val a = s.audio(b)
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(colors.surfaceVariant)
-            .clickable { app.open(b) }
-            .padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        Cover(b, Modifier.width(if (wide) 174.dp else 108.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    val listening = a!=null && (row.optString("RecentID")==a.id || !s.download || b.audio)
+    val words:@Composable ()->Unit={
+        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
             Heading(b.title, if (wide) 36 else 25)
             Hint(b.author)
             if (a != null && row.optString("RecentID") == a.id) {
@@ -304,11 +297,21 @@ private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
                     "Section " +
                         ((s.books[row.optString("RecentID")] ?: b).place.optInt("Spine") + 1)
                 )
-            FlowRow(verticalArrangement = Arrangement.Center) {
-                if (!b.audio && s.download) Action("Read") { app.read(b) }
-                if (a != null) Action("Listen", true) { app.listen(a) }
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                if(listening && a!=null) Action("Listen",true){app.listen(a)}
+                if(!b.audio && s.download) Action("Read",!listening){app.read(b)}
+                if(!listening && a!=null) Action("Listen"){app.listen(a)}
             }
         }
+    }
+    val open=Modifier.fillMaxWidth().clickable{app.open(b)}
+    if(androidx.compose.ui.platform.LocalDensity.current.fontScale>1.35f && !wide)
+        Column(open,verticalArrangement=Arrangement.spacedBy(16.dp)){
+            Cover(b, Modifier.width(142.dp));words()
+        }
+    else Row(open,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(20.dp)){
+        Cover(b,Modifier.width(if(wide)184.dp else 120.dp))
+        Box(Modifier.weight(1f)){words()}
     }
 }
 
@@ -597,10 +600,8 @@ internal fun Browser(s: Shelf) {
                             filter = true
                         }
                         IconButton({ nav.list = !nav.list }) {
-                            Icon(
-                                if (list) Icons.Default.Menu else Icons.AutoMirrored.Filled.List,
-                                if (list) "Show covers" else "Show list",
-                            )
+                            if(list) Icon(painterResource(R.drawable.covers),"Show covers")
+                            else Icon(Icons.AutoMirrored.Filled.List,"Show list")
                         }
                     }
                 }

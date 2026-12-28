@@ -95,9 +95,9 @@ private struct Shell: View {
     .fullScreenCover(
       item: Binding(get: { app.toolOwner == sceneID ? app.grant : nil }, set: { _ in })
     ) {
-      ticket in
+      destination in
       if let c = app.client {
-        ToolsScreen(grant: ticket, client: c).statusBarPaper(palette.paper)
+        ToolsScreen(grant: destination, client: c).statusBarPaper(palette.paper)
           .interactiveDismissDisabled()
       }
     }
@@ -252,20 +252,35 @@ struct BookButtons: View {
   @EnvironmentObject var app: Library
   let s: Shelf
   let b: Book
+  var recent: Book? = nil
+  private var preferRead: Bool {
+    guard s.Download, let e = s.ebook(b) else { return false }
+    guard let a = s.audio(b) else { return true }
+    if let recent { return !recent.audio }
+    return !e.Place.Finished && e.Place.Updated > 0 &&
+      (a.Place.Finished || e.Place.Updated >= a.Place.Updated)
+  }
   @ViewBuilder var links: some View {
     if let e = s.ebook(b), s.Download {
-      Button("Read") { app.read(e) }.buttonStyle(.bordered)
+      if preferRead {
+        Button("Read") { app.read(e) }.buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
+      } else {
+        Button("Read") { app.read(e) }.buttonStyle(.bordered)
+      }
     }
     if let a = s.audio(b) {
-      Button("Listen") { app.listen(a) }.buttonStyle(.borderedProminent).foregroundStyle(
-        palette.paper)
+      if preferRead {
+        Button("Listen") { app.listen(a) }.buttonStyle(.bordered)
+      } else {
+        Button("Listen") { app.listen(a) }.buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
+      }
     }
   }
   var body: some View {
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 8) { links }.fixedSize()
       VStack(alignment: .leading, spacing: 8) { links }
-    }.buttonBorderShape(.capsule).controlSize(.regular)
+    }.buttonBorderShape(.capsule).controlSize(.regular).frame(minHeight: 44)
   }
 }
 
@@ -274,16 +289,20 @@ struct Details: View {
   @EnvironmentObject var app: Library
   let s: Shelf
   let b: Book
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var joining = false
   @State private var query = ""
   @State private var confirm = false
   var body: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 20) {
-        HStack(spacing: 20) {
+        let layout = typeSize.isAccessibilitySize
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+          : AnyLayout(HStackLayout(spacing: 20))
+        layout {
           Cover(b: b).frame(width: 116)
           VStack(alignment: .leading, spacing: 8) {
-            Text(b.Title).font(.heading(30))
+            Text(b.Title).font(.heading(28)).fixedSize(horizontal: false, vertical: true)
             Text(b.byline).foregroundStyle(.secondary)
             if !b.Series.isEmpty { Text(b.Series).font(.footnote) }
             BookButtons(s: s, b: b)
