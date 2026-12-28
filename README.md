@@ -1,0 +1,92 @@
+# Pagehound Mobile
+
+Android, iPhone and iPad clients for a Pagehound v1 server. Open the app, enter an HTTPS server origin, and sign in with one Pagehound account. A bare host or host and port uses HTTPS. Use a trusted certificate. The server must be at the origin root.
+
+The library groups paired editions. Search by title, author or series, open a cover for details, rate a work, manage bookmarks, or choose **Read** or **Listen**. Managers can join or separate editions. **Read along** shows the server job and the available controls. Narration follows verified server cues, with an optional paragraph marker. The waveform is a time control drawn in the style of the site. It never examines the audio. **Account → Appearance** lists installed themes and synchronizes the five site styles with the same account. A conflicting change needs review before saving.
+
+The Android client uses Kotlin, Compose and a Media3 library service. The Apple client uses SwiftUI, AVPlayer and a CarPlay audio scene. The Go package shares the protocol, range reader and map validation. See [the design decision](PLAN.md) and [server probes](docs/API.md).
+
+## Session and data boundaries
+
+* Authentication, draft settings, active catalog, section text and stream buffers live in memory. There is no saved sign-in. Closing a screen can leave background playback running. Signing out stops playback and closes the session. After process termination sign in again on the phone while parked. Media controls and Now Playing expose the title, author and playback state to the OS.
+* Only Pagehound can supply content, positions, themes and read-along timing. There is no local import, offline queue or media cache. The app requests byte ranges for EPUBs and audio. Reading uses linear EPUB text and needs the server's download grant. Stream-only users can play audio. An unavailable map, missing match or failed text check leaves the text readable without a marker.
+* Updates use revision checks. Conflicts and uncertain writes require a refresh. Unexpected termination or network loss may lose recent unconfirmed progress. A server without the appearance endpoint keeps the system light or dark palette. Device time zone suffices for Day & Night.
+* Android Auto browses the audio library through Media3. CarPlay uses Apple's list and Now Playing templates. A new process has no credentials. Both surfaces direct the driver to sign in on the phone while parked.
+
+## Build
+
+Use Go 1.27 and the tools pinned in the module on each build host. From the project root run
+
+```sh
+export GOBIN="$PWD/build/bin"
+export PATH="$GOBIN:$PATH"
+go install golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+go test -race ./mobile
+```
+
+Regenerate bindings after changing the shared package. Artifacts and generated bindings are ignored by git.
+
+### Android
+
+Requires JDK 21, Android SDK platform and build tools 37 and the NDK (tested with 27.1.12297006). Set ANDROID_HOME to the SDK. Supports API 26 and later on arm64-v8a and x86_64.
+
+```sh
+scripts/bind android
+(cd android && ./gradlew :app:assembleDebug :app:assembleRelease :app:lintDebug)
+```
+
+The debug APK is under android/app/build/outputs/apk/debug. Release output is unsigned. The exported media service admits the same UID and trusted media controllers. The public search activity displays a match for confirmation.
+
+### iPhone and iPad
+
+Use a Mac with Xcode and the iOS SDK (tested on Xcode 27). Deployment starts at iOS 17. Open the Xcode project after binding, or build from the project root.
+
+```sh
+scripts/bind ios
+xcodebuild -project ios/Pagehound.xcodeproj -scheme Pagehound -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath build/sim build
+xcodebuild -project ios/Pagehound.xcodeproj -scheme Pagehound -configuration Release \
+  -destination 'generic/platform=iOS' -derivedDataPath build/device CODE_SIGNING_ALLOWED=NO build
+```
+
+For a device, use your development team and a matching bundle ID and profile. CarPlay requires [Apple's audio entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.carplay-audio). When enabled for the app ID and profile, set CODE_SIGN_ENTITLEMENTS to Pagehound/CarPlay.entitlements on the app target. An unsigned build cannot verify this grant.
+
+## Isolated tests
+
+Use only disposable test devices and a disposable server. The fixture script takes a compiled Pagehound server binary and needs Python 3, OpenSSL, ImageMagick with convert, and FFmpeg. It starts a loopback TLS server on port 29432 with fresh temporary state, three short books, silent MP3 audio, synthetic server cues and a single-variant Autumn palette. The synthetic user is reader with password synthetic-fixture. Interrupt the script to shut down and remove the temporary state.
+
+```sh
+python3 scripts/fixture.py /absolute/path/to/pagehound-server
+```
+
+In a separate terminal set FIXTURE to the directory printed at startup. Run the suites one at a time since they update the same test account.
+
+```sh
+PAGEHOUND_FIXTURE=1 SSL_CERT_FILE="$FIXTURE/res/raw/testca.pem" go test -race -count=1 ./mobile
+python3 scripts/fixture_appearance.py "$FIXTURE" light autumn same
+python3 scripts/fixture_appearance.py "$FIXTURE"
+```
+
+The second command saves through the website form. The last command reads the website's saved choice. The appearance tests need a server with GET and PUT /v1/appearance.
+
+Choose a dedicated Android emulator serial in SERIAL. The optional Gradle property allows the fixture CA for loopback in debug builds only. Build again without the property for normal use.
+
+```sh
+adb -s "$SERIAL" reverse tcp:29432 tcp:29432
+(cd android && ./gradlew -PfixtureResources="$FIXTURE/res" :app:assembleDebug :app:assembleDebugAndroidTest)
+adb -s "$SERIAL" install -r android/app/build/outputs/apk/debug/app-debug.apk
+adb -s "$SERIAL" install -r android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$SERIAL" shell am instrument -w codes.noli.pagehound.debug.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$SERIAL" reverse --remove tcp:29432
+```
+
+On a dedicated booted Apple simulator set SIM to its UDID. Forward loopback port 29432 if the server is on another host. Copy only the fixture public CA to the Mac. Before each appearance run use the web command above to set Light, Autumn and Same as main. The UI test saves Dark. Delete the test simulator when finished.
+
+```sh
+xcrun simctl keychain "$SIM" add-root-cert "$FIXTURE/res/raw/testca.pem"
+xcodebuild -project ios/Pagehound.xcodeproj -scheme Pagehound \
+  -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build/sim \
+  -parallel-testing-enabled NO -collect-test-diagnostics never test
+```
+
+See [artwork, typography and data credits](assets/NOTICE).

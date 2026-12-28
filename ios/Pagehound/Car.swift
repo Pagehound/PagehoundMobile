@@ -18,7 +18,11 @@ final class PhoneScene: UIResponder, UIWindowSceneDelegate {
     window.makeKeyAndVisible()
     self.window = window
   }
+  func sceneDidDisconnect(_ scene: UIScene) {
+    Library.shared.setActive(scene.session.persistentIdentifier, false)
+  }
   func sceneWillResignActive(_ scene: UIScene) {
+    Library.shared.setActive(scene.session.persistentIdentifier, false)
     guard let window, curtain == nil else { return }
     let cover = UIView(frame: window.bounds)
     cover.backgroundColor = .systemBackground
@@ -27,6 +31,7 @@ final class PhoneScene: UIResponder, UIWindowSceneDelegate {
     curtain = cover
   }
   func sceneDidBecomeActive(_ scene: UIScene) {
+    Library.shared.setActive(scene.session.persistentIdentifier, true)
     curtain?.removeFromSuperview()
     curtain = nil
   }

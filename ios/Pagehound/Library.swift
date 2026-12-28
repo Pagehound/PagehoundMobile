@@ -60,6 +60,7 @@ struct Shelf: Decodable {
 enum Route: Hashable {
   case detail(String)
   case reader(String, Int, Int)
+  case appearance
   case player
 }
 struct Page: Decodable {
@@ -77,7 +78,27 @@ final class Library: ObservableObject {
   @Published var blocked = false
   @Published var path: [Route] = []
   @Published var marker = true
+  @Published var appearance = Appearance()
+  private var activeScenes = Set<String>()
+  private var appearanceTimer: Timer?
   let audio = Audio()
+
+  // UIKit owns the window scenes, including a separate CarPlay scene. Poll
+  // only while at least one reader window is active, once per process.
+  func setActive(_ id: String, _ active: Bool) {
+    if active { activeScenes.insert(id) } else { activeScenes.remove(id) }
+    syncAppearance()
+  }
+
+  private func syncAppearance() {
+    appearanceTimer?.invalidate()
+    appearanceTimer = nil
+    guard !activeScenes.isEmpty, client != nil else { return }
+    appearance.refresh()
+    appearanceTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+      self?.appearance.refresh()
+    }
+  }
   private let serial = DispatchQueue(label: "codes.noli.pagehound.changes")
   private var epoch = UUID()
 
@@ -108,6 +129,7 @@ final class Library: ObservableObject {
           }
           self.client = c
           self.shelf = listing
+          self.syncAppearance()
           self.busy = false
         }
       } catch {
@@ -126,6 +148,8 @@ final class Library: ObservableObject {
     let old = client
     epoch = UUID()
     client = nil
+    syncAppearance()
+    appearance = Appearance()
     audio.clear()
     path = []
     shelf = nil
@@ -146,6 +170,7 @@ final class Library: ObservableObject {
   }
 
   func reload() {
+    audio.pause()
     audio.clear()
     path = []
     run(reload: true) { try $0.reload() }
@@ -190,7 +215,7 @@ final class Library: ObservableObject {
         DispatchQueue.main.async {
           guard self.client === c else { return }
           if reload { self.busy = false }
-          if write {
+          if write && c.needsReload() {
             self.blocked = true
             self.audio.pause()
           }

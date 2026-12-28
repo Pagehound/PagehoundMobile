@@ -2,21 +2,6 @@ import ImageIO
 import Mobile
 import SwiftUI
 
-extension Color {
-  static let paper = themed(0xfcfbf8, 0x211f1c)
-  static let ink = themed(0x272722, 0xf6f2e9)
-  static let spruce = themed(0x23594a, 0xa8d9c4)
-  static let wash = themed(0xe6ece7, 0x303730)
-  private static func themed(_ day: Int, _ night: Int) -> Color {
-    Color(
-      uiColor: UIColor { trait in
-        let value = trait.userInterfaceStyle == .dark ? night : day
-        return UIColor(
-          red: CGFloat(value >> 16) / 255, green: CGFloat((value >> 8) & 255) / 255,
-          blue: CGFloat(value & 255) / 255, alpha: 1)
-      })
-  }
-}
 extension Font {
   static func heading(_ size: CGFloat) -> Font {
     .custom("SourceSerif4Roman-Regular", size: size, relativeTo: .title2)
@@ -24,6 +9,13 @@ extension Font {
 }
 
 struct Root: View {
+  @EnvironmentObject var app: Library
+  var body: some View { Shell(appearance: app.appearance) }
+}
+private struct Shell: View {
+  @ObservedObject var appearance: Appearance
+  @Environment(\.colorScheme) private var system
+  var palette: Paint { appearance.palette(appearance.dark(system)) }
   @EnvironmentObject var app: Library
   var body: some View {
     NavigationStack(path: $app.path) {
@@ -38,6 +30,7 @@ struct Root: View {
       .navigationDestination(for: Route.self) { destination in
         if let shelf = app.shelf {
           switch destination {
+          case .appearance: AppearanceScreen(appearance: appearance)
           case .detail(let id):
             if let b = shelf.book(id) { Details(s: shelf, b: b) }
           case .player:
@@ -60,18 +53,22 @@ struct Root: View {
           } else {
             Button("Dismiss") { app.error = "" }
           }
-        }.padding().background(Color.paper)
+        }.padding().background(palette.paper)
       }
     }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if let shelf = app.shelf, app.path.last != .player { MiniPlayer(s: shelf, audio: app.audio) }
     }
-    .foregroundStyle(Color.ink)
-    .tint(.spruce)
+    .foregroundStyle(palette.ink)
+    .tint(palette.spruce)
+    .environment(\.palette, palette)
+    .environment(\.colorScheme, appearance.dark(system) ? .dark : .light)
+    .preferredColorScheme(appearance.override)
   }
 }
 
 private struct SignIn: View {
+  @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
   @State private var server = ""
   @State private var user = ""
@@ -99,16 +96,19 @@ private struct SignIn: View {
           } label: {
             Text(app.busy ? "Signing in…" : "Sign in").frame(maxWidth: .infinity)
           }
-          .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+          .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).buttonBorderShape(
+            .capsule
+          ).controlSize(.large)
           .disabled(app.busy || server.isEmpty || user.isEmpty || password.isEmpty)
         }.frame(maxWidth: 380).padding(24).frame(maxWidth: .infinity, minHeight: box.size.height)
-      }.background(Color.paper)
+      }.background(palette.paper)
     }
   }
   private struct Field: TextFieldStyle {
+    @Environment(\.palette) private var palette
     func _body(configuration: TextField<Self._Label>) -> some View {
       configuration.padding(12).overlay(
-        RoundedRectangle(cornerRadius: 10).stroke(Color.ink.opacity(0.35)))
+        RoundedRectangle(cornerRadius: 10).stroke(palette.ink.opacity(0.35)))
     }
   }
 }
@@ -154,6 +154,7 @@ struct Cover: View {
 }
 
 struct BookButtons: View {
+  @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
   let s: Shelf
   let b: Book
@@ -162,7 +163,8 @@ struct BookButtons: View {
       Button("Read") { app.read(e) }.buttonStyle(.bordered)
     }
     if let a = s.audio(b) {
-      Button("Listen") { app.listen(a) }.buttonStyle(.borderedProminent)
+      Button("Listen") { app.listen(a) }.buttonStyle(.borderedProminent).foregroundStyle(
+        palette.paper)
     }
   }
   var body: some View {
@@ -174,6 +176,8 @@ struct BookButtons: View {
 }
 
 private struct Home: View {
+  @Environment(\.palette) private var palette
+  @Environment(\.horizontalSizeClass) var width
   @EnvironmentObject var app: Library
   let s: Shelf
   @State private var query = ""
@@ -202,35 +206,36 @@ private struct Home: View {
             Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
           }.accessibilityLabel("Refresh library")
           Menu {
+            Button("Appearance") { app.path.append(.appearance) }
             Button("Sign out") { app.logout() }
           } label: {
             Image(systemName: "person.crop.circle").font(.title2).frame(width: 44, height: 44)
-          }.accessibilityLabel("Account")
+          }.accessibilityLabel("Account").accessibilityValue(app.appearance.themeName)
         }
         HStack {
           Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
           TextField("Search books and authors", text: $query).autocorrectionDisabled()
           if !query.isEmpty { Button("Clear") { query = "" } }
-        }.padding(12).background(Color.ink.opacity(0.05), in: .rect(cornerRadius: 12))
+        }.padding(12).background(palette.ink.opacity(0.05), in: .rect(cornerRadius: 12))
         if app.busy { ProgressView() }
         if let b = recent, query.isEmpty {
           HStack(spacing: 16) {
             Button {
               app.path.append(.detail(b.id))
             } label: {
-              Cover(b: b).frame(width: 108)
+              Cover(b: b).frame(width: width == .regular ? 192 : 108)
             }
             .accessibilityLabel(b.Title)
             VStack(alignment: .leading, spacing: 8) {
               Button(b.Title) { app.path.append(.detail(b.id)) }.buttonStyle(.plain).font(
-                .heading(25))
+                .heading(width == .regular ? 38 : 25))
               Text(b.Author).font(.subheadline).foregroundStyle(.secondary)
               if let a = s.audio(b) {
                 Wave(progress: a.Place.Seconds / a.duration).frame(height: 32)
               }
               BookButtons(s: s, b: b)
             }.frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
-          }.padding(16).background(Color.wash, in: .rect(cornerRadius: 16))
+          }.padding(16).background(palette.wash, in: .rect(cornerRadius: 16))
         }
         if matches.isEmpty && !app.busy {
           Text(
@@ -260,11 +265,12 @@ private struct Home: View {
           }
         }
       }.frame(maxWidth: 1200).padding(20)
-    }.frame(maxWidth: .infinity).background(Color.paper)
+    }.frame(maxWidth: .infinity).background(palette.paper)
   }
 }
 
 struct Details: View {
+  @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
   let s: Shelf
   let b: Book
@@ -305,7 +311,7 @@ struct Details: View {
         bookmarks
         if s.Manage { pairing }
       }.padding(20).frame(maxWidth: 820)
-    }.frame(maxWidth: .infinity).background(Color.paper)
+    }.frame(maxWidth: .infinity).background(palette.paper)
   }
   @ViewBuilder var bookmarks: some View {
     let books = [s.ebook(b), s.audio(b)].compactMap { $0 }
@@ -360,6 +366,7 @@ struct Details: View {
 }
 
 private struct Analysis: View {
+  @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
   let s: Shelf
   let e: Book
@@ -397,7 +404,7 @@ private struct Analysis: View {
           app.read(e, along: true)
           app.listen(a, show: false)
         }
-        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+        .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).buttonBorderShape(.capsule)
       }
       HStack(spacing: 16) {
         ForEach(actions.filter { s.Analyze || ["start", "again"].contains($0) }, id: \.self) { op in

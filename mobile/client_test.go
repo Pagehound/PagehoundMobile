@@ -15,7 +15,7 @@ import (
 
 type fixture func(path, body, token, span, tag string) (*Reply, error)
 
-func (f fixture) Fetch(address, body, token, span, tag string, limit int64) (*Reply, error) {
+func (f fixture) Fetch(method, address, body, token, span, tag string, limit int64) (*Reply, error) {
 	if !strings.HasPrefix(address, "https://test.invalid/v1/") {
 		return nil, errors.New("wrong origin")
 	}
@@ -179,7 +179,7 @@ func TestReceiptsAndConflicts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(calls) != 3 {
+	if len(calls) != 3 || !c.NeedsReload() {
 		t.Fatal("resent conflict")
 	}
 }
@@ -221,7 +221,7 @@ func TestMarkers(t *testing.T) {
 	if err := c.Change("e", "place", "", 0, 0, 1); err != nil || changes[1]["anchor"] != nil || changes[1]["otherBase"] != float64(2) {
 		t.Fatal(changes, err)
 	}
-	if c.Change("e", "place", "consent", 0, 0, 1) == nil {
+	if c.Change("e", "place", "consent", 0, 0, 1) == nil || c.NeedsReload() {
 		t.Fatal("invented a match")
 	}
 	m.Anchors[1][1] = 0
@@ -241,5 +241,35 @@ func TestParagraphs(t *testing.T) {
 	}
 	if _, err = paragraphs(bytes.Repeat([]byte("<div>"), 90)); err == nil {
 		t.Fatal("depth")
+	}
+}
+
+func TestJobControlsRetainReadingProgress(t *testing.T) {
+	var calls int
+	c := testClient(t, func(path, body, _, _, _ string) (*Reply, error) {
+		switch path {
+		case "items/e":
+			return ok(`{"id":"e","generation":"genE","pair":"a","pairRevision":4,"place":{"revision":44,"paragraph":6},"analysis":{"revision":12,"id":"job","state":"paused","progress":45}}`)
+		case "change":
+			calls++
+			var f fields
+			if json.Unmarshal([]byte(body), &f) != nil || f["kind"] != "analysis" || f["item"] != "e" || f["action"] != "pause" || f["job"] != "job" || f["base"] != float64(11) || f["pairRevision"] != float64(4) || f["otherGeneration"] != "genA" {
+				t.Fatal("unexpected server job action")
+			}
+			return ok(`{"revision":12,"otherRevision":12}`)
+		}
+		t.Fatal(path)
+		return nil, invalid
+	})
+	testShelf(c)
+	c.shelf.Analyze = true
+	e := c.shelf.find("e")
+	e.Analysis = &job{ID: "job", Revision: 11, State: "running"}
+	e.Place.Revision = 3
+	if err := c.Change("e", "analysis", "pause", 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || e.Analysis.State != "paused" || c.shelf.find("a").Analysis.Progress != 45 || e.Place.Revision != 3 || e.MapID != "" {
+		t.Fatal("stale job, map, or overwritten position")
 	}
 }

@@ -20,7 +20,7 @@ import (
 
 // Android supplies its platform TLS transport. Apple uses Go's system verifier.
 type Transport interface {
-	Fetch(address, body, bearer, span, tag string, limit int64) (*Reply, error)
+	Fetch(method, address, body, bearer, span, tag string, limit int64) (*Reply, error)
 	Cancel()
 }
 type Reply struct {
@@ -51,7 +51,7 @@ type Client struct {
 	mu        sync.RWMutex
 	shelf     library
 	active    *cueMap
-	stale     bool
+	stale     atomic.Bool
 }
 
 var (
@@ -129,6 +129,10 @@ func (c *Client) public(route string, data any, out any) error {
 }
 func (c *Client) Closed() bool { return c.closed.Load() }
 
+// NeedsReload separates a stale or uncertain save from a local refusal such
+// as asking for a matching passage inside a gap.
+func (c *Client) NeedsReload() bool { return c.stale.Load() }
+
 // Close cancels byte reads immediately. Logout is best effort and never retains a disk token.
 func (c *Client) Close() {
 	if c.closed.Swap(true) {
@@ -157,19 +161,22 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 	if ctx.Err() != nil {
 		return nil, expired
 	}
+	method := http.MethodGet
+	if body != "" {
+		method = http.MethodPost
+		if route == "/v1/appearance" {
+			method = http.MethodPut
+		}
+	}
 	address := c.origin + route
 	var r *Reply
 	if c.transport != nil {
 		var err error
-		r, err = c.transport.Fetch(address, body, token, span, tag, limit)
+		r, err = c.transport.Fetch(method, address, body, token, span, tag, limit)
 		if err != nil || r == nil {
 			return nil, offline
 		}
 	} else {
-		method := "GET"
-		if body != "" {
-			method = "POST"
-		}
 		req, err := http.NewRequestWithContext(ctx, method, address, bytes.NewBufferString(body))
 		if err != nil {
 			return nil, invalid
@@ -213,7 +220,7 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 		return nil, expired
 	case 403:
 		return nil, denied
-	case 404:
+	case 404, 405, 501:
 		return nil, missing
 	case 409:
 		return nil, conflict
@@ -270,10 +277,14 @@ func (c *Client) get(route string, limit int64, out any) error {
 }
 
 func (c *Client) Cover(id string) ([]byte, error) {
-	if _, ok := c.item(id); !ok {
+	b, ok := c.item(id)
+	if !ok {
 		return nil, missing
 	}
 	r, err := c.request("/v1/covers/"+id, "", "", "", 8<<20)
+	if err == missing && b.Kind == "audio" && b.Pair != "" {
+		r, err = c.request("/v1/covers/"+b.Pair, "", "", "", 8<<20)
+	}
 	if err != nil {
 		return nil, err
 	}

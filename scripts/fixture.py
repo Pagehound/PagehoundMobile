@@ -80,6 +80,8 @@ def populate(state, ca):
         ebook = request('items/' + ebook['id'])
         job = str(uuid4())
         with contextlib.closing(sqlite3.connect(state / 'library.sqlite')) as db, db:
+            db.execute("INSERT INTO palettes(id,name,light,dark,source) VALUES(?,?,?,?,?)",
+                       ('autumn', 'Autumn', '#fdf2df #351e0b #87460c', '', 'Synthetic fixture'))
             db.execute("""INSERT INTO work(id,owner,item,ebook,kind,state,bitrate,channels,updated,progress)
                            VALUES(?,?,?,?,'align','ready',0,0,?,100)""",
                        (job,session['userId'],audio['id'],ebook['id'],int(time.time()*1000)))

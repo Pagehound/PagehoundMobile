@@ -55,6 +55,12 @@ class AudioBrowserTest {
             assertTrue(browse(root.mediaId).any { it.mediaId == "all" })
             val b = browse("all").first { it.mediaMetadata.title == "Bracken" }
             assertNull(b.localConfiguration)
+            main { browser.search("June Lane", null) }.get(5, TimeUnit.SECONDS)
+            val matches =
+                main { browser.getSearchResult("June Lane", 0, 25, null) }
+                    .get(5, TimeUnit.SECONDS)
+                    .value!!
+            assertEquals(b.mediaId, matches.single().mediaId)
             main {
                 browser.setMediaItem(MediaItem.Builder().setMediaId(b.mediaId).build())
                 browser.prepare()

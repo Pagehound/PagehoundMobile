@@ -1,7 +1,7 @@
 import XCTest
 
 final class FlowTests: XCTestCase {
-  @MainActor func testLibrary() throws {
+  @MainActor func signIn() -> XCUIApplication {
     continueAfterFailure = false
     let app = XCUIApplication()
     app.launch()
@@ -17,6 +17,41 @@ final class FlowTests: XCTestCase {
     password.typeText("synthetic-fixture")
     app.buttons["Sign in"].tap()
     XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 12))
+    return app
+  }
+
+  @MainActor func testAppearance() throws {
+    // Seed the isolated web account with Light / Autumn / Same as main first.
+    let app = signIn()
+    let synced = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "value == %@", "Autumn"), object: app.buttons["Account"])
+    wait(for: [synced], timeout: 8)
+    capture("Website style")
+    app.buttons["Account"].tap()
+    app.buttons["Appearance"].tap()
+    let save = app.buttons["Save appearance"]
+    XCTAssertTrue(save.waitForExistence(timeout: 8))
+    let style = app.descendants(matching: .any).matching(identifier: "appearance-style").firstMatch
+    XCTAssertTrue(style.exists)
+    XCTAssertFalse(save.isEnabled)
+    style.tap()
+    app.buttons["Dark"].firstMatch.tap()
+    XCTAssertTrue(save.isEnabled)
+    save.tap()
+    let saved = XCTNSPredicateExpectation(
+      predicate: NSPredicate(format: "exists == true AND enabled == false"), object: save)
+    wait(for: [saved], timeout: 8)
+    capture("Saved dark variant")
+    app.navigationBars.buttons.firstMatch.tap()
+    capture("Saved library")
+    app.buttons["Account"].tap()
+    app.buttons["Sign out"].tap()
+    XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 5))
+  }
+
+  @MainActor func testLibrary() throws {
+    let app = signIn()
+    let server = app.textFields["Server"]
     capture("Shelf")
     app.buttons["Listen"].tap()
     XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 15))

@@ -165,7 +165,7 @@ func (c *Client) load() error {
 				return expired
 			}
 			c.shelf = s
-			c.stale = false
+			c.stale.Store(false)
 			c.active = nil
 			return nil
 		}
@@ -234,7 +234,7 @@ type receipt struct {
 func (c *Client) Change(id, kind, value string, seconds float64, spine, paragraph int) error {
 	c.writes.Lock()
 	defer c.writes.Unlock()
-	if c.stale {
+	if c.stale.Load() {
 		return conflict
 	}
 	if c.Closed() {
@@ -346,8 +346,8 @@ func (c *Client) Change(id, kind, value string, seconds float64, spine, paragrap
 		}
 	}
 	if err != nil {
-		if err == conflict || err == offline || err == invalid || err == denied || err == missing {
-			c.stale = true
+		if err != expired {
+			c.stale.Store(true)
 		}
 		if err == offline {
 			return errors.New("Couldn’t confirm the save. Refresh to check your place.")
@@ -356,15 +356,19 @@ func (c *Client) Change(id, kind, value string, seconds float64, spine, paragrap
 	}
 	var result receipt
 	if json.Unmarshal(r.Data, &result) != nil || (kind == "place" && result.Place == nil) {
-		c.stale = true
+		c.stale.Store(true)
 		return invalid
 	}
 	if kind == "join" || kind == "separate" {
-		c.stale = true
+		c.stale.Store(true)
 		return c.load()
 	}
 	if kind == "analysis" {
-		return c.updateJob(b)
+		if err := c.updateJob(b); err != nil {
+			c.stale.Store(true)
+			return err
+		}
+		return nil
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

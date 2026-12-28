@@ -25,6 +25,7 @@ private fun time(t: Double): String {
 
 @Composable
 internal fun Wave(progress: Double, seek: ((Double) -> Unit)? = null) {
+    var drag by remember { mutableStateOf<Float?>(null) }
     val shade = colors.primary
     Box(
         Modifier.fillMaxWidth().height(if (seek == null) 32.dp else 56.dp),
@@ -41,7 +42,8 @@ internal fun Wave(progress: Double, seek: ((Double) -> Unit)? = null) {
                                 (.6 + .4 * abs(sin(i * .76))))
                         .toFloat() * size.height / 2
                 drawLine(
-                    if (i < progress * count) shade else shade.copy(alpha = .25f),
+                    if (i < (drag?.toDouble() ?: progress) * count) shade
+                    else shade.copy(alpha = .25f),
                     Offset(x, center.y - height),
                     Offset(x, center.y + height),
                     2.dp.toPx(),
@@ -50,7 +52,6 @@ internal fun Wave(progress: Double, seek: ((Double) -> Unit)? = null) {
             }
         }
         if (seek != null) {
-            var drag by remember { mutableStateOf<Float?>(null) }
             Slider(
                 drag ?: progress.toFloat(),
                 { drag = it },

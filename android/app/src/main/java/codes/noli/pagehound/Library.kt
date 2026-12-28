@@ -27,6 +27,7 @@ internal class Network : Transport {
     override fun cancel() = http.dispatcher.cancelAll()
 
     override fun fetch(
+        method: String,
         address: String,
         body: String,
         bearer: String,
@@ -40,7 +41,7 @@ internal class Network : Transport {
                 .apply {
                     header("Accept-Encoding", "identity")
                     if (body.isNotEmpty())
-                        post(body.toRequestBody("application/json".toMediaType()))
+                        method(method, body.toRequestBody("application/json".toMediaType()))
                     if (bearer.isNotEmpty()) header("Authorization", "Bearer $bearer")
                     if (span.isNotEmpty()) {
                         header("Range", span)
@@ -112,6 +113,7 @@ internal object Library {
     var client by mutableStateOf<Client?>(null)
         private set
 
+    var appearance by mutableStateOf(Appearance())
     var shelf by mutableStateOf<Shelf?>(null)
     var error by mutableStateOf("")
     var busy by mutableStateOf(false)
@@ -122,6 +124,7 @@ internal object Library {
     var playing by mutableStateOf(false)
     var speed by mutableFloatStateOf(1f)
     var route by mutableStateOf("home")
+    var search by mutableStateOf("")
     var selected by mutableStateOf("")
     var section by mutableIntStateOf(0)
     var para by mutableIntStateOf(0)
@@ -161,6 +164,7 @@ internal object Library {
         epoch++
         val old = client
         client = null
+        appearance = Appearance()
         service?.clear()
         shelf = null
         current = ""
@@ -168,6 +172,7 @@ internal object Library {
         playing = false
         marker = true
         speed = 1f
+        search = ""
         selected = ""
         section = 0
         para = 0
@@ -194,6 +199,7 @@ internal object Library {
         val c = client ?: return
         if (busy || blocked && !reload) return
         if (reload) {
+            service?.pause()
             service?.clear()
             current = ""
             route = "home"
@@ -227,7 +233,7 @@ internal object Library {
                     }
                     if (reload || write) service?.changed()
                 } catch (e: Exception) {
-                    if (client === c && write) {
+                    if (client === c && write && c.needsReload()) {
                         blocked = true
                         service?.pause()
                     }

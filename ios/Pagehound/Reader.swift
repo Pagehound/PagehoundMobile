@@ -2,6 +2,7 @@ import Mobile
 import SwiftUI
 
 struct Wave: View {
+  @Environment(\.palette) private var palette
   let progress: Double
   var body: some View {
     Canvas { context, size in
@@ -16,7 +17,7 @@ struct Wave: View {
         path.addLine(to: CGPoint(x: x, y: size.height / 2 + height))
         let amount = Double(i) < progress * Double(count) ? 1.0 : 0.25
         context.stroke(
-          path, with: .color(Color.spruce.opacity(amount)),
+          path, with: .color(palette.spruce.opacity(amount)),
           style: StrokeStyle(lineWidth: 2, lineCap: .round))
       }
     }.accessibilityHidden(true)
@@ -24,6 +25,7 @@ struct Wave: View {
 }
 
 private struct TransportButtons: View {
+  @Environment(\.palette) private var palette
   @ObservedObject var audio: Audio
   var body: some View {
     Button {
@@ -35,7 +37,7 @@ private struct TransportButtons: View {
       audio.toggle()
     } label: {
       Image(systemName: audio.playing ? "pause.fill" : "play.fill").frame(width: 48, height: 48)
-        .foregroundStyle(Color.paper).background(Color.spruce, in: Circle())
+        .foregroundStyle(palette.paper).background(palette.spruce, in: Circle())
     }.accessibilityLabel(audio.playing ? "Pause" : "Play")
     Button {
       audio.skip(15)
@@ -46,6 +48,7 @@ private struct TransportButtons: View {
 }
 
 struct MiniPlayer: View {
+  @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
   let s: Shelf
   @ObservedObject var audio: Audio
@@ -62,12 +65,13 @@ struct MiniPlayer: View {
           }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain)
         TransportButtons(audio: audio)
-      }.padding(.horizontal, 20).padding(.vertical, 8).background(Color.wash)
+      }.padding(.horizontal, 20).padding(.vertical, 8).background(palette.wash)
     }
   }
 }
 
 struct PlayerScreen: View {
+  @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
   let s: Shelf
   @ObservedObject var audio: Audio
@@ -95,14 +99,14 @@ struct PlayerScreen: View {
                     Text(clock(chapter.Start)).font(.footnote)
                   }.padding(12).contentShape(Rectangle())
                 }.buttonStyle(.plain).background(
-                  b.chapter(audio.at) == chapter.Title ? Color.wash : Color.clear,
+                  b.chapter(audio.at) == chapter.Title ? palette.wash : Color.clear,
                   in: .rect(cornerRadius: 8))
               }
             }.frame(maxWidth: .infinity)
           }.frame(maxWidth: 1080).padding(20)
         }.frame(maxWidth: .infinity)
       }
-    }.background(Color.paper)
+    }.background(palette.paper)
   }
   func deck(_ b: Book) -> some View {
     VStack(spacing: 16) {
@@ -158,6 +162,7 @@ struct PlayerScreen: View {
 }
 
 struct Reader: View {
+  @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
   let b: Book
   @ObservedObject var audio: Audio
@@ -185,7 +190,7 @@ struct Reader: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
                 .overlay(alignment: .leading) {
                   if page.Ready && cue == index * 100001 + i {
-                    Rectangle().fill(Color.spruce).frame(width: 3)
+                    Rectangle().fill(palette.spruce).frame(width: 3)
                   }
                 }.id(i)
             }
@@ -218,7 +223,7 @@ struct Reader: View {
         ProgressView()
       }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.paper)
+    .frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.paper)
     .toolbar {
       if !b.MapID.isEmpty {
         Button(app.marker ? "Hide marker" : "Show marker") { app.marker.toggle() }

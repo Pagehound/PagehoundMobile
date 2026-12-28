@@ -1,8 +1,11 @@
 package codes.noli.pagehound
 
+import android.app.SearchManager
 import android.content.ComponentName
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -46,7 +49,21 @@ class MainActivity : ComponentActivity() {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0)
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         controller
+        if (savedInstanceState == null) handleSearch(intent)
         setContent { Pagehound() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleSearch(intent)
+    }
+
+    // The public activity shows a match for confirmation. Trusted media controllers
+    // can play from a voice query directly through AudioService.
+    private fun handleSearch(intent: Intent) {
+        if (intent.action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return
+        app.search = intent.getStringExtra(SearchManager.QUERY).orEmpty().take(256)
+        app.route = "home"
     }
 
     override fun onDestroy() {
@@ -57,7 +74,7 @@ class MainActivity : ComponentActivity() {
 
 internal val display = FontFamily(Font(R.font.source_serif))
 internal val reading = FontFamily(Font(R.font.literata))
-private val day =
+internal val day =
     lightColorScheme(
         primary = Color(0xff23594a),
         onPrimary = Color(0xfffcfbf8),
@@ -69,7 +86,7 @@ private val day =
         surfaceVariant = Color(0xffe6ece7),
         outline = Color(0xff747a73),
     )
-private val night =
+internal val night =
     darkColorScheme(
         primary = Color(0xffa8d9c4),
         onPrimary = Color(0xff211f1c),
@@ -148,7 +165,18 @@ internal fun Cover(b: Book, modifier: Modifier) {
 @Composable
 private fun Pagehound() {
     val dark = isSystemInDarkTheme()
-    MaterialTheme(colorScheme = if (dark) night else day) {
+    WatchAppearance()
+    val scheme = app.appearance.scheme(dark)
+    val activity = androidx.activity.compose.LocalActivity.current
+    SideEffect {
+        activity?.let {
+            val controller =
+                androidx.core.view.WindowCompat.getInsetsController(it.window, it.window.decorView)
+            controller.isAppearanceLightStatusBars = scheme.surface.luminance() > .5f
+            controller.isAppearanceLightNavigationBars = scheme.surface.luminance() > .5f
+        }
+    }
+    MaterialTheme(colorScheme = scheme) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding()) {
                 val s = app.shelf
@@ -174,7 +202,7 @@ private fun Pagehound() {
                                 else "home"
                         }
                         BackHandler(app.route != "home", back)
-                        if (app.route != "home")
+                        if (app.route != "home" && app.route != "account")
                             Row(
                                 pad.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -198,8 +226,12 @@ private fun Pagehound() {
                                     }
                                 }
                             }
-                        Box(Modifier.weight(1f)) {
+                        Box(
+                            Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
                             when {
+                                app.route == "appearance" -> app.appearance.Screen()
                                 app.route == "book" && b != null -> Details(s, b)
                                 app.route == "read" && b != null -> Reader(s, b)
                                 app.route == "player" && active != null -> PlayerScreen(s, active)
@@ -275,7 +307,12 @@ private fun SignIn() {
 
 @Composable
 private fun Home(s: Shelf) {
-    var q by remember { mutableStateOf("") }
+    val wide =
+        with(androidx.compose.ui.platform.LocalDensity.current) {
+            androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() >=
+                720.dp
+        }
+    val q = app.search
     val list =
         remember(s, q) {
             s.works
@@ -295,7 +332,8 @@ private fun Home(s: Shelf) {
         app.route = "book"
     }
     LazyVerticalGrid(
-        GridCells.Adaptive(144.dp),
+        GridCells.Adaptive(if (wide) 180.dp else 144.dp),
+        modifier = Modifier.widthIn(max = 1200.dp),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -323,13 +361,14 @@ private fun Home(s: Shelf) {
                 }
                 if (app.route == "account") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        Action("Appearance") { app.route = "appearance" }
                         Action("Sign out") { app.logout() }
                         Action("Close") { app.route = "home" }
                     }
                 }
                 OutlinedTextField(
                     q,
-                    { q = it },
+                    { app.search = it },
                     Modifier.fillMaxWidth(),
                     label = { Text("Search books and authors") },
                     singleLine = true,
@@ -351,9 +390,9 @@ private fun Home(s: Shelf) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    Cover(recent, Modifier.width(104.dp))
+                    Cover(recent, Modifier.width(if (wide) 192.dp else 104.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Heading(recent.title, 23)
+                        Heading(recent.title, if (wide) 38 else 23)
                         Hint(recent.author)
                         if (audio != null) Wave(audio.seconds / audio.duration)
                         FlowRow {
