@@ -75,6 +75,7 @@ internal class Book(val raw: JSONObject) {
     val id = raw.getString("ID")
     val pair = raw.getString("Pair")
     val generation = raw.getString("Generation")
+    val timeline = raw.getLong("Timeline")
     val title = raw.getString("Title")
     val author = raw.getString("Author")
     val audio = raw.getString("Kind") == "audio"
@@ -223,13 +224,12 @@ internal object Library {
                     val prior = shelf?.books?.get(current)
                     val result = next.books[current]
                     shelf = next
-                    // A server follow must also relocate an already-paused player.
+                    // Adopt a confirmed companion move even during active playback.
                     if (
                         prior != null &&
                             result != null &&
                             source == result.pair &&
-                            prior.seconds != result.seconds &&
-                            !playing
+                            prior.timeline != result.timeline
                     )
                         service?.adopt(result)
                     if (reload) {
@@ -262,8 +262,11 @@ internal object Library {
         // revisions, then stop it before installing anyone else's newer places.
         val pairing = kind == "join" || kind == "separate"
         if (blocked || busy) return
+        // Capture on the main thread before waiting for earlier saves.
+        val audio = shelf?.books?.get(id)?.takeIf { kind == "place" && it.audio }
         perform(reload = pairing, write = true, source = if (kind == "place") id else null) {
-            it.change(id, kind, value, time, spine.toLong(), paragraph.toLong())
+            if (audio != null) it.playback(id, audio.timeline, time, value)
+            else it.change(id, kind, value, time, spine.toLong(), paragraph.toLong())
         }
     }
 

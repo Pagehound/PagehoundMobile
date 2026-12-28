@@ -97,6 +97,10 @@ def populate(state, ca):
                            [(job,i*1000,i,0 if i<2 else 1 if i<9 else 2) for i in range(25)])
             db.executemany('INSERT INTO native_cues VALUES(?,?,?,1,?)',
                            [(job, i*1000, i, 0 if i < 27 else 1) for i in range(25, 32)])
+            # Long gap followed by a mapped manual scroll into track two.
+            db.executemany('INSERT INTO native_cues VALUES(?,?,?,1,?)',
+                           [(job, 39000 + (p-2)*650 + half*325, 27 + (p-1)*18 + half*9, p)
+                            for p in range(2, 21) for half in range(2)])
         request('change',dict(common,kind='place',id=str(uuid4()),base=0,otherBase=0,spine=0,
                 paragraph=2,pairRevision=ebook['pairRevision'],followRevision=ebook['followRevision'],
                 mapId=job,consent=True,anchor=dict(generation=ebook['generation'],version=1,word=9)))

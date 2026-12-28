@@ -212,9 +212,10 @@ final class Audio: NSObject, ObservableObject {
   }
   // A server-derived move must not be sent back as a direct observation.
   func adopt(_ b: Book, client: MobileClient) {
-    guard !wantsPlay, current == b.id else { return }
+    guard current == b.id, loader?.client === client else { return }
+    let resume = wantsPlay && !b.Place.Finished
     lastPosition = b.Place.Seconds
-    load(b, client, b.Place.Seconds, play: false)
+    load(b, client, b.Place.Seconds, play: resume)
   }
   func resume() {
     guard let l = loader, !lib.blocked else { return }

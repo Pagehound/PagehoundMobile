@@ -72,6 +72,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
     private lateinit var player: ExoPlayer
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private var savedAt = 0L
+    private var adopting = false
     private var last: Pair<String, Double>? = null
     private val lib = Library
     private val audio
@@ -276,12 +277,19 @@ class AudioService : MediaLibraryService(), Player.Listener {
     // The receipt already saved this position. Changing the queue without
     // seeking avoids turning it into a second direct listening observation.
     internal fun adopt(b: Book) {
-        if (player.playWhenReady) return
         val q = queue(b, b.seconds) ?: return
-        last = b.id to b.seconds
-        player.setMediaItems(q.mediaItems, q.startIndex, q.startPositionMs)
-        player.prepare()
-        tick()
+        val resume = player.playWhenReady && !b.place.optBoolean("Finished")
+        adopting = true
+        try {
+            last = b.id to b.seconds
+            savedAt = android.os.SystemClock.elapsedRealtime()
+            player.setMediaItems(q.mediaItems, q.startIndex, q.startPositionMs)
+            player.playWhenReady = resume
+            player.prepare()
+            tick()
+        } finally {
+            adopting = false
+        }
     }
 
     internal fun pause() {
@@ -317,7 +325,14 @@ class AudioService : MediaLibraryService(), Player.Listener {
     }
 
     private fun save(finish: Boolean = false) {
-        if (player.currentMediaItem == null || lib.client == null || lib.blocked || lib.busy) return
+        if (
+            adopting ||
+                player.currentMediaItem == null ||
+                lib.client == null ||
+                lib.blocked ||
+                lib.busy
+        )
+            return
         tick()
         val b = lib.shelf?.books?.get(lib.current) ?: return
         val now = b.id to if (finish) b.duration else lib.at

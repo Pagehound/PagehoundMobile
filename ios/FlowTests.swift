@@ -53,6 +53,11 @@ final class FlowTests: XCTestCase {
     let app = signIn()
     let server = app.textFields["Server"]
     capture("Shelf")
+    app.buttons["Bracken"].firstMatch.tap()
+    let together = app.buttons["Together"].firstMatch
+    XCTAssertTrue(together.waitForExistence(timeout: 8))
+    if !together.isSelected { together.tap() }
+    app.navigationBars.buttons.firstMatch.tap()
     app.buttons["Listen"].tap()
     XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 15))
     capture("Player")
@@ -63,14 +68,26 @@ final class FlowTests: XCTestCase {
     capture("Narration")
     app.buttons["Hide marker"].tap()
     app.buttons["Pause"].tap()
+    app.buttons["Use this reading position"].tap()
     app.buttons["Next section"].tap()
     XCTAssertTrue(app.staticTexts["Low tide"].firstMatch.waitForExistence(timeout: 8))
     app.buttons["Bookmark page"].tap()
     app.buttons["Play"].tap()
     XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 8))
     app.swipeUp()
+    // The second section starts at 25s. A real scroll maps to track two
+    // around 42s, then a periodic observation runs before the final pause.
+    let moved = app.buttons.matching(
+      NSPredicate(format: "label CONTAINS ' of ' AND label CONTAINS '0:4'")
+    ).firstMatch
+    XCTAssertTrue(moved.waitForExistence(timeout: 8))
     capture("Manual reading while listening")
+    let advanced = app.buttons.matching(
+      NSPredicate(format: "label CONTAINS ' of ' AND label CONTAINS '1:0'")
+    ).firstMatch
+    XCTAssertTrue(advanced.waitForExistence(timeout: 23))
     app.buttons["Pause"].tap()
+    capture("After autosave and pause")
     app.navigationBars.buttons.firstMatch.tap()
     app.navigationBars.buttons.firstMatch.tap()
     app.buttons["Account"].tap()

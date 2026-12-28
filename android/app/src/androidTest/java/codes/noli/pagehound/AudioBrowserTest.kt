@@ -24,8 +24,8 @@ class AudioBrowserTest {
         return result!!.getOrThrow()
     }
 
-    private fun until(check: () -> Boolean) {
-        val end = SystemClock.elapsedRealtime() + 15000
+    private fun until(timeout: Long = 15000, check: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + timeout
         while (SystemClock.elapsedRealtime() < end) {
             if (main(check)) return
             SystemClock.sleep(100)
@@ -96,6 +96,36 @@ class AudioBrowserTest {
                     (Library.shelf?.books?.get(b.mediaId)?.seconds ?: -1.0) in 1.9..5.0
             }
             assertTrue(before >= 0)
+            // Establish a tie at 25s. A mapped manual scroll moves the active
+            // recording into track two. Also queue a stale save behind the edit.
+            val reader = main { Library.shelf!!.books[b.mediaId]!!.pair }
+            val client = main { Library.client!! }
+            client.section(reader, 1)
+            main {
+                Library.edit(reader, "follow", "together")
+                Library.edit(reader, "place", "consent", spine = 1)
+            }
+            until {
+                Library.at in 24.99..25.01 && Library.shelf!!.books[reader]!!.raw.getBoolean("Tied")
+            }
+            main { browser.play() }
+            until { browser.isPlaying }
+            main {
+                Library.edit(reader, "place", spine = 1, paragraph = 6)
+                Library.edit(b.mediaId, "place", time = 26.5)
+            }
+            until {
+                browser.isPlaying && browser.currentMediaItemIndex == 1 && Library.at in 41.5..45.0
+            }
+            fun saved() = Library.shelf!!.books[b.mediaId]!!.seconds
+            until(24000) { saved() in 56.0..61.0 }
+            val automatic = main { saved() }
+            until { Library.at > automatic + 0.4 }
+            main { browser.pause() }
+            until { !Library.playing && saved() > automatic }
+            assertEquals(6, main { Library.shelf!!.books[reader]!!.place.getInt("Paragraph") })
+            main { Library.edit(reader, "follow", "ask") }
+            until { Library.shelf!!.books[reader]!!.raw.getString("Follow") == "ask" }
             // Exercise absolute time across tracks and drain a live player before
             // replacing the catalog for an unrelated pair.
             main { Library.service!!.seek(40.0) }

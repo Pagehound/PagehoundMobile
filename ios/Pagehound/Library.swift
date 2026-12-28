@@ -38,7 +38,7 @@ struct Book: Decodable, Identifiable {
   let Bookmarks: [Mark]?
   let Place: Place
   let Rating: Int
-  let Added: Int64
+  let Added, Timeline: Int64
   let Tied: Bool
   let Analysis: Job?
   var id: String { self.ID }
@@ -194,8 +194,13 @@ final class Library: ObservableObject {
       path = []
     }
     run(reload: pairing, write: true, source: kind == "place" ? b.id : nil) {
-      try $0.change(
-        b.id, kind: kind, value: value, seconds: time, spine: spine, paragraph: paragraph)
+      if b.audio && kind == "place" {
+        // Use the timeline of the observed item, never a newer shelf revision.
+        try $0.playback(b.id, timeline: b.Timeline, seconds: time, value: value)
+      } else {
+        try $0.change(
+          b.id, kind: kind, value: value, seconds: time, spine: spine, paragraph: paragraph)
+      }
     }
   }
   private func run(
@@ -213,7 +218,7 @@ final class Library: ObservableObject {
           let previous = self.shelf?.book(self.audio.current)
           self.shelf = next
           if let previous, let b = next.book(self.audio.current), source == b.Pair,
-            previous.Place.Seconds != b.Place.Seconds
+            previous.Timeline != b.Timeline
           {
             self.audio.adopt(b, client: c)
           }

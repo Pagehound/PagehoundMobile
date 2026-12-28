@@ -49,6 +49,9 @@ type profile struct {
 	Spine   []section
 }
 type edition struct {
+	// Local queue identity, changed only when playback must adopt a new
+	// position. Never sent to Pagehound or used as a server revision.
+	Timeline                                                        int64
 	ID, Generation, Title, Author, Kind, Pair, Description, Series  string
 	Added                                                           int64
 	Tracks                                                          []track
@@ -164,6 +167,10 @@ func (c *Client) load() error {
 			if c.Closed() {
 				return expired
 			}
+			c.timeline++
+			for i := range s.Items {
+				s.Items[i].Timeline = c.timeline
+			}
 			c.shelf = s
 			c.stale.Store(false)
 			c.active = nil
@@ -234,6 +241,29 @@ type receipt struct {
 func (c *Client) Change(id, kind, value string, seconds float64, spine, paragraph int) error {
 	c.writes.Lock()
 	defer c.writes.Unlock()
+	return c.change(id, kind, value, seconds, spine, paragraph)
+}
+
+// Playback serializes native playhead observations with reading receipts.
+// An observation queued before a companion move belongs to the old timeline,
+// even if its native callback runs after the new server revision is installed.
+func (c *Client) Playback(id string, timeline int64, seconds float64, value string) error {
+	c.writes.Lock()
+	defer c.writes.Unlock()
+	if c.Closed() {
+		return expired
+	}
+	b, ok := c.item(id)
+	if !ok || b.Kind != "audio" {
+		return missing
+	}
+	if b.Timeline != timeline {
+		return nil
+	}
+	return c.change(id, "place", value, seconds, 0, 0)
+}
+
+func (c *Client) change(id, kind, value string, seconds float64, spine, paragraph int) error {
 	if c.stale.Load() {
 		return conflict
 	}
@@ -401,6 +431,10 @@ func (c *Client) Change(id, kind, value string, seconds float64, spine, paragrap
 			other.Tied = result.Tied
 			if result.OtherPlace != nil {
 				other.Place = *result.OtherPlace
+				if other.Kind == "audio" {
+					c.timeline++
+					other.Timeline = c.timeline
+				}
 			}
 		}
 	case "bookmark":

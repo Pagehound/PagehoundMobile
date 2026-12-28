@@ -48,6 +48,7 @@ type Client struct {
 	login     session
 	closed    atomic.Bool
 	writes    sync.Mutex
+	timeline  int64 // assigned while holding writes, scoped to this login
 	mu        sync.RWMutex
 	shelf     library
 	active    *cueMap

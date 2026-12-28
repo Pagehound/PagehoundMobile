@@ -273,3 +273,55 @@ func TestJobControlsRetainReadingProgress(t *testing.T) {
 		t.Fatal("stale job, map, or overwritten position")
 	}
 }
+
+// A main-thread save queued behind a slow reading receipt must not overwrite
+// its newly synchronized companion. Normal saves on the new timeline continue.
+func TestPlaybackAfterReadingMove(t *testing.T) {
+	var observations []float64
+	inFlight, release := make(chan struct{}), make(chan struct{})
+	c := testClient(t, func(path, body, _, _, _ string) (*Reply, error) {
+		var f fields
+		if path != "change" || json.Unmarshal([]byte(body), &f) != nil {
+			return nil, invalid
+		}
+		if f["item"] == "e" {
+			close(inFlight)
+			<-release
+			return ok(`{"place":{"revision":1,"spine":1,"paragraph":6},"otherPlace":{"seconds":41.6,"revision":2},"tied":true}`)
+		}
+		if f["base"] != float64(2+len(observations)) {
+			t.Error("wrong observation revision", f["base"])
+		}
+		at := f["seconds"].(float64)
+		observations = append(observations, at)
+		return ok(fmt.Sprintf(`{"place":{"revision":%d,"seconds":%v}}`, 2+len(observations), at))
+	})
+	testShelf(c)
+	old, _ := c.item("a")
+	reading, queued := make(chan error, 1), make(chan error, 1)
+	go func() { reading <- c.Change("e", "place", "", 0, 1, 6) }()
+	<-inFlight
+	go func() { queued <- c.Playback("a", old.Timeline, 27, "") }()
+	close(release)
+	if err := <-reading; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-queued; err != nil {
+		t.Fatal(err)
+	}
+	moved, _ := c.item("a")
+	if moved.Timeline == old.Timeline || moved.Place.Seconds != 41.6 || len(observations) != 0 {
+		t.Fatal("old observation reached the server")
+	}
+	for _, at := range []float64{56.6, 57} {
+		if err := c.Playback("a", moved.Timeline, at, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.Playback("a", old.Timeline, 70, "finished"); err != nil {
+		t.Fatal(err)
+	}
+	if len(observations) != 2 || observations[0] != 56.6 || observations[1] != 57 {
+		t.Fatal("autosave or pause reversed movement", observations)
+	}
+}
