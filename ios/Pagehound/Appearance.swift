@@ -63,7 +63,7 @@ final class Appearance: ObservableObject {
   @Published var error = ""
   @Published var now = Date()
   private let queue = DispatchQueue(label: "codes.noli.pagehound.appearance")
-  private var refreshing = false
+  private var refreshCount = 0
 
   func dark(_ system: ColorScheme) -> Bool {
     switch current?.Mode {
@@ -97,9 +97,9 @@ final class Appearance: ObservableObject {
     let app = Library.shared
     now = Date()
     guard let c = app.client, self === app.appearance, !saving,
-      explicit || save != nil || (current?.Unsupported != true && !refreshing)
+      explicit || save != nil || (current?.Unsupported != true && refreshCount == 0)
     else { return }
-    if save != nil { saving = true } else { refreshing = true }
+    if save != nil { saving = true } else { refreshCount += 1 }
     queue.async {
       let result = Result { () throws -> Look in
         var issue: NSError?
@@ -111,7 +111,7 @@ final class Appearance: ObservableObject {
       }
       DispatchQueue.main.async {
         guard app.client === c else { return }
-        if save != nil { self.saving = false } else { self.refreshing = false }
+        if save != nil { self.saving = false } else { self.refreshCount -= 1 }
         switch result {
         case .success(let next):
           self.current = next

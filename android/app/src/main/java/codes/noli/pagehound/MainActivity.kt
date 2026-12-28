@@ -1,15 +1,20 @@
 package codes.noli.pagehound
 
+import android.Manifest
 import android.app.SearchManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
@@ -24,11 +29,13 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.*
+import androidx.core.content.ContextCompat
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import codes.noli.pagehound.Library as app
@@ -250,6 +257,44 @@ private fun SignIn() {
     var address by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    fun submit() {
+        checking = false
+        if (address.isBlank() || name.isBlank() || pass.isEmpty()) return
+        app.login(address, name, pass)
+        pass = ""
+    }
+    val localPermission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) submit()
+            else {
+                checking = false
+                pass = ""
+                app.error =
+                    "Allow nearby devices in Android settings to connect to your local Pagehound server."
+            }
+        }
+    fun connect() {
+        if (
+            Build.VERSION.SDK_INT < 37 ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_LOCAL_NETWORK,
+                ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            submit()
+            return
+        }
+        val origin = address
+        checking = true
+        scope.launch {
+            if (withContext(Dispatchers.IO) { localServer(origin) })
+                localPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+            else submit()
+        }
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.Center,
@@ -267,6 +312,7 @@ private fun SignIn() {
                 address,
                 { address = it },
                 field,
+                enabled = !checking && !app.busy,
                 label = { Text("Server") },
                 placeholder = { Text("https://books.example.org") },
                 singleLine = true,
@@ -277,6 +323,7 @@ private fun SignIn() {
                 name,
                 { name = it },
                 field,
+                enabled = !checking && !app.busy,
                 label = { Text("Username") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
@@ -285,21 +332,23 @@ private fun SignIn() {
                 pass,
                 { pass = it },
                 field,
+                enabled = !checking && !app.busy,
                 label = { Text("Password") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             )
             Button(
-                {
-                    app.login(address, name, pass)
-                    pass = ""
-                },
+                { connect() },
                 field.heightIn(min = 48.dp),
                 enabled =
-                    !app.busy && address.isNotBlank() && name.isNotBlank() && pass.isNotEmpty(),
+                    !checking &&
+                        !app.busy &&
+                        address.isNotBlank() &&
+                        name.isNotBlank() &&
+                        pass.isNotEmpty(),
             ) {
-                Text(if (app.busy) "Signing in…" else "Sign in")
+                Text(if (app.busy || checking) "Signing in…" else "Sign in")
             }
         }
     }
@@ -323,10 +372,7 @@ private fun Home(s: Shelf) {
                 }
                 .sortedByDescending { it.raw.getLong("Added") }
         }
-    val recent =
-        s.works
-            .filter { s.recent(it) > 0 && !it.place.optBoolean("Finished") }
-            .maxByOrNull(s::recent)
+    val recent = s.works.filter { s.recent(it) > 0 }.maxByOrNull(s::recent)
     fun open(b: Book) {
         app.selected = b.id
         app.route = "book"

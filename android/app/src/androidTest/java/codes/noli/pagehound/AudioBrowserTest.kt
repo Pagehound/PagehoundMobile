@@ -34,6 +34,26 @@ class AudioBrowserTest {
     }
 
     @Test
+    fun permissionIsScopedToLocalServers() {
+        assertTrue(
+            localServer("https://books.local:8080") {
+                error("multicast resolution before permission")
+            }
+        )
+        assertTrue(localServer("192.168.1.10:443"))
+        assertTrue(localServer("https://[fd01::2]"))
+        assertTrue(
+            localServer("books.example.org") { arrayOf(java.net.InetAddress.getByName("10.0.0.8")) }
+        )
+        assertFalse(localServer("https://127.0.0.1:29432"))
+        assertFalse(
+            localServer("books.example.org") {
+                arrayOf(java.net.InetAddress.getByName("203.0.113.1"))
+            }
+        )
+    }
+
+    @Test
     fun browseAndPlayById() {
         val context = instrumentation.targetContext
         val future = main {
@@ -76,6 +96,31 @@ class AudioBrowserTest {
                     (Library.shelf?.books?.get(b.mediaId)?.seconds ?: -1.0) in 1.9..5.0
             }
             assertTrue(before >= 0)
+            // Exercise absolute time across tracks and drain a live player before
+            // replacing the catalog for an unrelated pair.
+            main { Library.service!!.seek(40.0) }
+            until { browser.currentMediaItemIndex == 1 && Library.at in 39.9..40.1 }
+            main {
+                Library.service!!.seek(2.0)
+                browser.play()
+            }
+            until { browser.isPlaying && browser.currentMediaItemIndex == 0 }
+            val e = main { Library.shelf!!.works.first { it.title == "Low Water" } }
+            val a = main { Library.shelf!!.recordings.first { it.title == "Signals" } }
+            main { Library.edit(e.id, "join", a.id) }
+            until { !Library.busy && browser.mediaItemCount == 0 }
+            assertFalse(main { Library.playing })
+            assertEquals(a.id, main { Library.shelf!!.books[e.id]!!.pair })
+            main { Library.edit(e.id, "separate") }
+            until { !Library.busy }
+            assertEquals("", main { Library.shelf!!.books[e.id]!!.pair })
+            assertEquals("", main { Library.error })
+            // The Go catalog can close before the main thread sees expiry.
+            val expired = main { Library.client!! }
+            val stale = main { Library.shelf!!.books[b.mediaId]!! }
+            expired.close()
+            main { Library.service!!.start(stale, 0.0) }
+            assertEquals(0, main { browser.mediaItemCount })
             main { Library.logout() }
             until { browser.mediaItemCount == 0 }
             assertTrue(browse("all").isEmpty())

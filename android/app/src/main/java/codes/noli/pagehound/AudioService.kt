@@ -145,10 +145,13 @@ class AudioService : MediaLibraryService(), Player.Listener {
         return builder.build()
     }
 
-    private fun queue(b: Book, at: Double?): MediaItemsWithStartPosition {
+    private fun queue(b: Book, at: Double?): MediaItemsWithStartPosition? {
+        val client = lib.client ?: return null
+        if (lib.busy || lib.blocked || client.closed()) return null
         val seconds =
             (at ?: if (b.place.optBoolean("Finished")) 0.0 else b.seconds).coerceIn(0.0, b.duration)
-        val index = lib.client!!.trackAt(b.id, seconds).toInt()
+        val index = client.trackAt(b.id, seconds).toInt()
+        if (index !in b.tracks.indices || client.closed()) return null
         val ms = ((seconds - b.tracks[index].getDouble("Offset")) * 1000).toLong().coerceAtLeast(0)
         return MediaItemsWithStartPosition(b.tracks.indices.map { item(b, it) }, index, ms)
     }
@@ -254,13 +257,16 @@ class AudioService : MediaLibraryService(), Player.Listener {
             if (b == null || lib.blocked || lib.busy)
                 return Futures.immediateFailedFuture(IllegalArgumentException())
             save()
-            return Futures.immediateFuture(queue(b, if (lib.current == b.id) lib.at else null))
+            val requested =
+                queue(b, if (lib.current == b.id) lib.at else null)
+                    ?: return Futures.immediateFailedFuture(IllegalStateException("Session ended"))
+            return Futures.immediateFuture(requested)
         }
     }
 
     internal fun start(b: Book, position: Double?) {
         save()
-        val q = queue(b, position)
+        val q = queue(b, position) ?: return
         player.setMediaItems(q.mediaItems, q.startIndex, q.startPositionMs)
         player.prepare()
         player.play()
@@ -271,7 +277,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
     // seeking avoids turning it into a second direct listening observation.
     internal fun adopt(b: Book) {
         if (player.playWhenReady) return
-        val q = queue(b, b.seconds)
+        val q = queue(b, b.seconds) ?: return
         last = b.id to b.seconds
         player.setMediaItems(q.mediaItems, q.startIndex, q.startPositionMs)
         player.prepare()
@@ -284,7 +290,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
     }
 
     internal fun resume() {
-        if (lib.blocked) return
+        if (lib.blocked || lib.busy || lib.client?.closed() != false) return
         if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
@@ -297,7 +303,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
 
     internal fun seek(seconds: Double) {
         val b = lib.shelf?.books?.get(lib.current) ?: return
-        val q = queue(b, seconds)
+        val q = queue(b, seconds) ?: return
         player.seekTo(q.startIndex, q.startPositionMs)
         tick()
         save()

@@ -92,6 +92,7 @@ final class Audio: NSObject, ObservableObject {
   private var seekID = UUID()
   private var lib: Library { .shared }
   private let session = AVAudioSession.sharedInstance()
+  private let sessionQueue = DispatchQueue(label: "codes.noli.pagehound.audio-session")
 
   override init() {
     super.init()
@@ -188,12 +189,26 @@ final class Audio: NSObject, ObservableObject {
     }
   }
   private func activate() {
-    do {
-      try session.setCategory(.playback, mode: .spokenAudio)
-      try session.setActive(true)
-      player.rate = speed
-      lastSave = Date()
-    } catch { failure() }
+    // Activation can block while iOS negotiates the route. Order it with
+    // deactivation, and never start an obsolete item after a seek or logout.
+    let request = seekID
+    sessionQueue.async { [weak self, session] in
+      let result = Result {
+        try session.setCategory(.playback, mode: .spokenAudio)
+        try session.setActive(true)
+      }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.seekID == request, self.wantsPlay,
+          self.loader?.client === self.lib.client, self.loader?.client.closed() == false
+        else { return }
+        guard case .success = result else {
+          self.failure()
+          return
+        }
+        self.player.rate = self.speed
+        self.lastSave = Date()
+      }
+    }
   }
   // A server-derived move must not be sent back as a direct observation.
   func adopt(_ b: Book, client: MobileClient) {
@@ -233,7 +248,7 @@ final class Audio: NSObject, ObservableObject {
   }
   func rate(_ value: Float) {
     speed = value
-    if wantsPlay && !seeking { player.rate = value }
+    if wantsPlay && !seeking && player.rate != 0 { player.rate = value }
     publish()
   }
   private func tick() {
@@ -329,6 +344,8 @@ final class Audio: NSObject, ObservableObject {
     speed = 1
     lastPosition = nil
     MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
-    try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    sessionQueue.async { [session] in
+      try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    }
   }
 }

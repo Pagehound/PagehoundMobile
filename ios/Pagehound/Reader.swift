@@ -169,6 +169,7 @@ struct Reader: View {
   let c: MobileClient
   @State var index: Int
   @State var paragraph: Int
+  @State var saveJump: Bool
   @State private var page: Page?
   @State private var visible: Int?
   @State private var manual = false
@@ -200,7 +201,7 @@ struct Reader: View {
         .scrollPosition(id: $visible, anchor: .top)
         .simultaneousGesture(DragGesture().onChanged { _ in manual = true })
         .onChange(of: visible) { _, next in
-          guard manual, let next, !audio.playing, page.Rows.indices.contains(next) else { return }
+          guard manual, let next, page.Rows.indices.contains(next) else { return }
           paragraph = next
           scheduleSave()
         }
@@ -249,8 +250,15 @@ struct Reader: View {
           return try JSONDecoder().decode(Page.self, from: Data(json.utf8))
         }.value
         guard !Task.isCancelled, app.client === c else { return }
+        paragraph = min(max(0, paragraph), max(0, data.Rows.count - 1))
         visible = paragraph
         page = data
+        // Wait for the destination fingerprint and exact server word cue.
+        // Narration and passive opens never own this flag.
+        if saveJump {
+          saveJump = false
+          app.edit(b, "place", spine: target, paragraph: paragraph)
+        }
       } catch {
         guard !Task.isCancelled else { return }
         failed = true
@@ -299,6 +307,6 @@ struct Reader: View {
     page = nil
     index = next
     paragraph = 0
-    app.edit(b, "place", spine: next)
+    saveJump = true
   }
 }

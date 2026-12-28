@@ -53,6 +53,30 @@ func TestIsolatedServer(t *testing.T) {
 	if !saved.Tied || saved.Place.Seconds != 9 {
 		t.Fatalf("cue did not tie companion at 9s (%v, %v)", saved.Tied, saved.Place.Seconds)
 	}
+	if len(a.Tracks) != 2 || c.TrackAt(a.ID, 40) != 1 {
+		t.Fatal("track boundary")
+	}
+	if _, err = c.Audio(a.ID, a.Generation, 1, 0, 100); err != nil {
+		t.Fatal("second track", err)
+	}
+	if c.Cue(a.ID, 25) != 100001 {
+		t.Fatal("missing second section cue")
+	}
+	if _, ok := c.word(e, 1, 0); ok {
+		t.Fatal("trusted destination before checking text")
+	}
+	if _, err = c.Section(e.ID, 1); err != nil {
+		t.Fatal("second section", err)
+	}
+	if word, ok := c.word(e, 1, 0); !ok || word != 25 {
+		t.Fatal("missing destination word", word)
+	}
+	if err = c.Change(e.ID, "place", "consent", 0, 1, 0); err != nil {
+		t.Fatal("section jump", err)
+	}
+	if companion, _ := c.item(a.ID); !companion.Tied || companion.Place.Seconds != 25 {
+		t.Fatal("second section did not move recording")
+	}
 	if err = c.Poll(e.ID); err != nil {
 		t.Fatal("job state", err)
 	}

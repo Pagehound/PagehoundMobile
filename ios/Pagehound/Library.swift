@@ -54,12 +54,15 @@ struct Shelf: Decodable {
   func book(_ id: String) -> Book? { Items.first { $0.id == id } }
   func audio(_ b: Book) -> Book? { b.audio ? b : book(b.Pair) }
   func ebook(_ b: Book) -> Book? { b.audio ? book(b.Pair) : b }
-  func recent(_ b: Book) -> Int64 { max(b.Place.Updated, book(b.Pair)?.Place.Updated ?? 0) }
+  func recent(_ b: Book) -> Int64 {
+    [b, book(b.Pair)].compactMap { $0 }.filter { !$0.Place.Finished }.map { $0.Place.Updated }.max()
+      ?? 0
+  }
 }
 
 enum Route: Hashable {
   case detail(String)
-  case reader(String, Int, Int)
+  case reader(String, Int, Int, Bool)
   case appearance
   case player
 }
@@ -181,7 +184,16 @@ final class Library: ObservableObject {
     _ b: Book, _ kind: String, _ value: String = "", time: Double = 0,
     spine: Int = 0, paragraph: Int = 0
   ) {
-    run(write: true, source: kind == "place" ? b.id : nil) {
+    let pairing = kind == "join" || kind == "separate"
+    if pairing {
+      guard !busy, !blocked else { return }
+      // Order the final player save ahead of catalog replacement. Playback
+      // must never resume automatically against the replacement's revisions.
+      audio.pause()
+      audio.clear()
+      path = []
+    }
+    run(reload: pairing, write: true, source: kind == "place" ? b.id : nil) {
       try $0.change(
         b.id, kind: kind, value: value, seconds: time, spine: spine, paragraph: paragraph)
     }
@@ -234,8 +246,7 @@ final class Library: ObservableObject {
     if !along { audio.pause() }
     let s = mark?.Spine ?? b.Place.Spine ?? 0
     let p = mark?.Paragraph ?? b.Place.Paragraph
-    path.append(.reader(b.id, s, p))
-    if mark != nil { edit(b, "place", spine: s, paragraph: p) }
+    path.append(.reader(b.id, s, p, mark != nil))
   }
 }
 

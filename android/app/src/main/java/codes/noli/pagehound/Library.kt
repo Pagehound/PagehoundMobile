@@ -103,7 +103,10 @@ internal class Shelf(data: JSONObject) {
 
     fun ebook(b: Book) = if (b.audio) books[b.pair] else b
 
-    fun recent(b: Book) = maxOf(b.played, books[b.pair]?.played ?: 0L)
+    fun recent(b: Book) =
+        listOfNotNull(b, books[b.pair])
+            .filterNot { it.place.optBoolean("Finished") }
+            .maxOfOrNull { it.played } ?: 0L
 }
 
 // Main-thread state survives activity changes for the life of this login.
@@ -128,6 +131,7 @@ internal object Library {
     var selected by mutableStateOf("")
     var section by mutableIntStateOf(0)
     var para by mutableIntStateOf(0)
+    var saveJump = false
     var marker by mutableStateOf(true)
     private var epoch = 0
 
@@ -176,6 +180,7 @@ internal object Library {
         selected = ""
         section = 0
         para = 0
+        saveJump = false
         busy = false
         blocked = false
         error = reason
@@ -253,7 +258,11 @@ internal object Library {
         spine: Int = 0,
         paragraph: Int = 0,
     ) {
-        perform(write = true, source = if (kind == "place") id else null) {
+        // Pair changes replace the catalog. Drain playback against its original
+        // revisions, then stop it before installing anyone else's newer places.
+        val pairing = kind == "join" || kind == "separate"
+        if (blocked || busy) return
+        perform(reload = pairing, write = true, source = if (kind == "place") id else null) {
             it.change(id, kind, value, time, spine.toLong(), paragraph.toLong())
         }
     }
@@ -261,13 +270,14 @@ internal object Library {
     fun read(b: Book, spine: Int? = null, paragraph: Int? = null, along: Boolean = false) {
         if (!along) service?.pause()
         selected = b.id
+        saveJump = spine != null
         section = spine ?: b.place.optInt("Spine", 0)
         para = paragraph ?: b.place.getInt("Paragraph")
         route = "read"
     }
 
     fun listen(b: Book, position: Double? = null, stay: Boolean = false) {
-        if (blocked) return
+        if (blocked || busy) return
         val owner =
             service
                 ?: run {

@@ -10,6 +10,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
@@ -234,7 +237,6 @@ internal fun Details(s: Shelf, b: Book) {
                             if (book.audio) app.listen(book, sec)
                             else {
                                 app.read(book, spine, p)
-                                app.edit(book.id, "place", spine = spine, paragraph = p)
                             }
                         }
                         .padding(vertical = 12.dp),
@@ -303,7 +305,17 @@ internal fun Reader(s: Shelf, b: Book) {
     LaunchedEffect(index, retry, b.raw.getString("MapID")) {
         failed = false
         try {
-            page = withContext(Dispatchers.IO) { JSONObject(c.section(b.id, index.toLong())) }
+            val result = withContext(Dispatchers.IO) { JSONObject(c.section(b.id, index.toLong())) }
+            if (c !== app.client || index != app.section || b.id != app.selected)
+                return@LaunchedEffect
+            page = result
+            // Section() verifies the destination map before a bookmark or
+            // section jump is sent. Passive narration never sets saveJump.
+            if (app.saveJump) {
+                app.saveJump = false
+                app.para = app.para.coerceIn(0, maxOf(0, result.getJSONArray("Rows").length() - 1))
+                app.edit(b.id, "place", spine = index, paragraph = app.para)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -321,7 +333,9 @@ internal fun Reader(s: Shelf, b: Book) {
     val rows = data.getJSONArray("Rows")
     val ready = data.getBoolean("Ready")
     val state = key(index) { remember { LazyListState(app.para.coerceIn(0, rows.length())) } }
+    var manual by remember(state) { mutableStateOf(false) }
     LaunchedEffect(ready, target, line, index) {
+        if (manual || state.isScrollInProgress) return@LaunchedEffect
         if (ready && target >= 0) {
             if (target != index) {
                 app.para = line
@@ -339,26 +353,33 @@ internal fun Reader(s: Shelf, b: Book) {
             }
         }
     }
-    LaunchedEffect(state, following) {
-        var userScrolled = false
-        if (!following)
-            snapshotFlow { state.isScrollInProgress }
-                .collect { moving ->
-                    if (moving) userScrolled = true
-                    if (
-                        !moving &&
-                            userScrolled &&
-                            state.firstVisibleItemIndex != app.para &&
-                            state.firstVisibleItemIndex < rows.length()
-                    ) {
-                        app.para = state.firstVisibleItemIndex
-                        app.edit(b.id, "place", spine = index, paragraph = app.para)
+    // Only a real drag or wheel event owns a direct reading observation.
+    // Automated cue positioning uses scrollToItem and never sets this flag.
+    val input =
+        remember(state) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (source == NestedScrollSource.UserInput) manual = true
+                    return Offset.Zero
+                }
+            }
+        }
+    LaunchedEffect(state) {
+        snapshotFlow { manual && !state.isScrollInProgress }
+            .collect { finished ->
+                if (finished) {
+                    manual = false
+                    val row = state.firstVisibleItemIndex
+                    if (row != app.para && row < rows.length()) {
+                        app.para = row
+                        app.edit(b.id, "place", spine = index, paragraph = row)
                     }
                 }
+            }
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
-            Modifier.widthIn(max = 720.dp).fillMaxWidth(),
+            Modifier.widthIn(max = 720.dp).fillMaxWidth().nestedScroll(input),
             state,
             contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -395,7 +416,7 @@ internal fun Reader(s: Shelf, b: Book) {
                             app.service?.pause()
                             app.section = n
                             app.para = 0
-                            app.edit(b.id, "place", spine = n)
+                            app.saveJump = true
                         }
                         if (index > 0) Action("Previous section") { move(index - 1) }
                         if (index + 1 < data.getInt("Count"))

@@ -34,12 +34,18 @@ def book(folder, title, author, shade, accent, text):
     with ZipFile(folder / (title + '.epub'), 'w') as archive:
         archive.writestr('mimetype', 'application/epub+zip')
         archive.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="shelf.opf"/></rootfiles></container>')
+        extra_item = extra_ref = ''
+        if title == 'Bracken':
+            extra_item = '<item id="next" href="two.xhtml" media-type="application/xhtml+xml"/>'
+            extra_ref = '<itemref idref="next"/>'
+            paragraphs = ''.join(f'<p>At marker {i}, the path curved towards the cliffs. A small boat waited for the tide to turn.</p>' for i in range(1, 25))
+            archive.writestr('two.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Low tide</h1>' + paragraphs + '</body></html>', ZIP_DEFLATED)
         archive.writestr('shelf.opf', f'''<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
           <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{title}</dc:title>
           <dc:creator>{author}</dc:creator><dc:language>en</dc:language></metadata>
           <manifest><item id="chapter" href="one.xhtml" media-type="application/xhtml+xml"/>
-          <item id="cover" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/></manifest>
-          <spine><itemref idref="chapter"/></spine></package>''')
+          {extra_item}<item id="cover" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/></manifest>
+          <spine><itemref idref="chapter"/>{extra_ref}</spine></package>''')
         archive.writestr('one.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + text + '</body></html>', ZIP_DEFLATED)
         archive.writestr('cover.jpg', cover)
 
@@ -68,7 +74,7 @@ def populate(state, ca):
     try:
         for _ in range(90):
             items = request('catalog')['items']
-            audio = next(b for b in items if b['kind'] == 'audio')
+            audio = next(b for b in items if b['kind'] == 'audio' and b['title'] == 'Bracken')
             ebook = next(b for b in items if b['kind'] == 'epub' and b['title'] == 'Bracken')
             if 'textProfile' in ebook:
                 break
@@ -89,6 +95,8 @@ def populate(state, ca):
                        (job,ebook['generation'],audio['generation'],json.dumps(ebook['textProfile']['spine']),ebook['pairRevision']))
             db.executemany('INSERT INTO native_cues VALUES(?,?,?,0,?)',
                            [(job,i*1000,i,0 if i<2 else 1 if i<9 else 2) for i in range(25)])
+            db.executemany('INSERT INTO native_cues VALUES(?,?,?,1,?)',
+                           [(job, i*1000, i, 0 if i < 27 else 1) for i in range(25, 32)])
         request('change',dict(common,kind='place',id=str(uuid4()),base=0,otherBase=0,spine=0,
                 paragraph=2,pairRevision=ebook['pairRevision'],followRevision=ebook['followRevision'],
                 mapId=job,consent=True,anchor=dict(generation=ebook['generation'],version=1,word=9)))
@@ -107,6 +115,15 @@ def start(folder):
     run('ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=44100',
         '-t','34','-metadata','title=Bracken','-metadata','artist=June Lane','-metadata','album=Bracken',
         '-b:a','64k',recording/'01.mp3')
+    # Keep the second section's 25s cue outside Pagehound's final 15s guard.
+    run('ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=channel_layout=mono:sample_rate=44100',
+        '-t', '36', '-metadata', 'title=Low tide', '-metadata', 'artist=June Lane', '-metadata', 'album=Bracken',
+        '-b:a', '64k', recording/'02.mp3')
+    other = shelf/'Signals'
+    other.mkdir()
+    run('ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=channel_layout=mono:sample_rate=44100',
+        '-t', '18', '-metadata', 'title=Signals', '-metadata', 'artist=Test Author', '-metadata', 'album=Signals',
+        '-b:a', '64k', other/'01.mp3')
     ph = [BINARY,'--state',state]
     run(*ph,'init')
     run(*ph,'library-add','Shelf',shelf)
@@ -120,7 +137,7 @@ def start(folder):
         '-subj','/CN=PagehoundFixture','-addext','basicConstraints=critical,CA:TRUE',stderr=subprocess.DEVNULL)
     run('openssl','req','-nodes','-newkey','rsa:2048','-keyout','fixture.key','-out','fixture.csr',
         '-subj','/CN=localhost',stderr=subprocess.DEVNULL)
-    (folder/'test.ext').write_text('subjectAltName=DNS:localhost,IP:127.0.0.1\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n')
+    (folder/'test.ext').write_text('subjectAltName=DNS:localhost,IP:127.0.0.1,IP:10.0.2.2\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n')
     run('openssl','x509','-req','-in','fixture.csr','-CA',ca,'-CAkey','ca.key','-CAserial','fixture.srl','-CAcreateserial',
         '-out','fixture.pem','-days','1','-extfile','test.ext')
     with subprocess.Popen([*ph,'serve','--bind',ADDRESS,'--cert','fixture.pem','--key','fixture.key']) as process:

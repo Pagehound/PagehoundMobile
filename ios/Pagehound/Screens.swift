@@ -35,9 +35,10 @@ private struct Shell: View {
             if let b = shelf.book(id) { Details(s: shelf, b: b) }
           case .player:
             PlayerScreen(s: shelf, audio: app.audio)
-          case .reader(let id, let spine, let paragraph):
+          case .reader(let id, let spine, let paragraph, let jump):
             if let b = shelf.book(id), let c = app.client {
-              Reader(b: b, audio: app.audio, c: c, index: spine, paragraph: paragraph)
+              Reader(
+                b: b, audio: app.audio, c: c, index: spine, paragraph: paragraph, saveJump: jump)
             }
           }
         }
@@ -190,7 +191,7 @@ private struct Home: View {
     .sorted { $0.Added > $1.Added }
   }
   var recent: Book? {
-    s.works.filter { s.recent($0) > 0 && !$0.Place.Finished }.max { s.recent($0) < s.recent($1) }
+    s.works.filter { s.recent($0) > 0 }.max { s.recent($0) < s.recent($1) }
   }
   var body: some View {
     ScrollView {

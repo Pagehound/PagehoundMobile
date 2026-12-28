@@ -1,6 +1,6 @@
 # Pagehound Mobile
 
-Android, iPhone and iPad clients for a Pagehound v1 server. Open the app, enter an HTTPS server origin, and sign in with one Pagehound account. A bare host or host and port uses HTTPS. Use a trusted certificate. The server must be at the origin root.
+Android, iPhone and iPad clients for a Pagehound v1 server. Open the app, enter an HTTPS server origin, and sign in with one Pagehound account. A bare host or host and port uses HTTPS. Use a trusted certificate. On Android 17 and later the app asks for nearby device access when you connect to a local server. The server must be at the origin root.
 
 The library groups paired editions. Search by title, author or series, open a cover for details, rate a work, manage bookmarks, or choose **Read** or **Listen**. Managers can join or separate editions. **Read along** shows the server job and the available controls. Narration follows verified server cues, with an optional paragraph marker. The waveform is a time control drawn in the style of the site. It never examines the audio. **Account → Appearance** lists installed themes and synchronizes the five site styles with the same account. A conflicting change needs review before saving.
 
@@ -53,7 +53,7 @@ For a device, use your development team and a matching bundle ID and profile. Ca
 
 ## Isolated tests
 
-Use only disposable test devices and a disposable server. The fixture script takes a compiled Pagehound server binary and needs Python 3, OpenSSL, ImageMagick with convert, and FFmpeg. It starts a loopback TLS server on port 29432 with fresh temporary state, three short books, silent MP3 audio, synthetic server cues and a single-variant Autumn palette. The synthetic user is reader with password synthetic-fixture. Interrupt the script to shut down and remove the temporary state.
+Use only disposable test devices and a disposable server. The fixture script takes a compiled Pagehound server binary and needs Python 3, OpenSSL, ImageMagick with convert, and FFmpeg. It starts a loopback TLS server on port 29432 with fresh temporary state, three short books, two silent MP3 recordings including a two-track audiobook, synthetic server cues and a single-variant Autumn palette. The synthetic user is reader with password synthetic-fixture. Interrupt the script to shut down and remove the temporary state.
 
 ```sh
 python3 scripts/fixture.py /absolute/path/to/pagehound-server
@@ -69,7 +69,7 @@ python3 scripts/fixture_appearance.py "$FIXTURE"
 
 The second command saves through the website form. The last command reads the website's saved choice. The appearance tests need a server with GET and PUT /v1/appearance.
 
-Choose a dedicated Android emulator serial in SERIAL. The optional Gradle property allows the fixture CA for loopback in debug builds only. Build again without the property for normal use.
+Choose a dedicated Android emulator serial in SERIAL. The optional Gradle property allows the fixture CA only for loopback and the Android emulator host alias 10.0.2.2 in debug builds. Use 10.0.2.2:29432 on Android 17 to exercise both permission outcomes. Build again without the property for normal use.
 
 ```sh
 adb -s "$SERIAL" reverse tcp:29432 tcp:29432
@@ -80,7 +80,7 @@ adb -s "$SERIAL" shell am instrument -w codes.noli.pagehound.debug.test/androidx
 adb -s "$SERIAL" reverse --remove tcp:29432
 ```
 
-On a dedicated booted Apple simulator set SIM to its UDID. Forward loopback port 29432 if the server is on another host. Copy only the fixture public CA to the Mac. Before each appearance run use the web command above to set Light, Autumn and Same as main. The UI test saves Dark. Delete the test simulator when finished.
+On a dedicated booted Apple simulator set SIM to its UDID. Forward loopback port 29432 if the server is on another host. Copy only the fixture public CA to the Mac. Before each Apple run use the Go fixture command to return to the first chapter and the web command to set Light, Autumn and Same as main. The UI test saves Dark. Delete the test simulator when finished.
 
 ```sh
 xcrun simctl keychain "$SIM" add-root-cert "$FIXTURE/res/raw/testca.pem"
