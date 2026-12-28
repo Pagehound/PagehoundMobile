@@ -88,7 +88,8 @@ class AudioBrowserTest {
             }
             until { browser.isPlaying }
             val before = main { Library.at }
-            main { browser.seekTo(2000) }
+            // Resume may start on track two. Seek to the first track explicitly.
+            main { browser.seekTo(0, 2000) }
             until { Library.at in 1.9..5.0 }
             main { browser.pause() }
             until {
