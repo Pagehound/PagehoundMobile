@@ -287,7 +287,19 @@ func TestIsolatedLibrary(t *testing.T) {
 		return p
 	}
 	p := getPref()
+	other := open("reader")
+	beforeConflict, _ := other.item(a.ID)
 	check(c.SaveReading(p.Revision, "apart", !p.Highlight))
+	if err := other.SaveReading(p.Revision, "together", p.Highlight); err == nil || other.NeedsReload() {
+		t.Fatal("missing preference reconciliation", err)
+	}
+	current, _ := c.item(a.ID)
+	fresh, _ := other.item(a.ID)
+	if fresh.FollowRevision == beforeConflict.FollowRevision || fresh.FollowRevision != current.FollowRevision || fresh.Follow != current.Follow {
+		t.Fatal("stale follow revision")
+	}
+	check(other.Playback(a.ID, fresh.Timeline, 8, ""))
+	check(c.Reload())
 	p2 := getPref()
 	if p.Highlight == p2.Highlight || p2.Follow != "apart" {
 		t.Fatal("preference receipt")
@@ -307,6 +319,44 @@ func TestIsolatedLibrary(t *testing.T) {
 				t.Fatal("pair", v)
 			}
 		}
+	}
+	check(c.Change(a.ID, "follow", "ask", 0, 0, 0))
+	check(c.Manage("finishPreference", "", "true", "", c.shelf.FinishRevision))
+	for _, manual := range []bool{true, false} {
+		check(c.Manage("resetBoth", a.ID, "", "", 0))
+		check(c.Change(a.ID, "place", "", 9, 0, 0))
+		check(c.StartAlong(a.Pair, false))
+		check(c.StartAlong(a.Pair, true))
+		check(c.Reload()) // no cached cue map at EOF
+		playing, _ := c.item(a.ID)
+		if !playing.Tied || playing.Place.Seconds != 9 {
+			t.Fatal("no tie at selected passage")
+		}
+		if manual {
+			check(c.Manage("finish", a.ID, "", "", 0))
+		} else {
+			check(c.Playback(a.ID, playing.Timeline, playing.duration(), "finished"))
+		}
+		paired, _ := c.item(a.Pair)
+		if !paired.Place.Finished {
+			t.Fatal("aligned audio finish missed paired text", manual)
+		}
+	}
+	check(c.Manage("finishPreference", "", "false", "", c.shelf.FinishRevision))
+	check(c.Manage("resetBoth", a.ID, "", "", 0))
+	check(c.Change(a.ID, "follow", "apart", 0, 0, 0))
+	if c.CanFollow(a.Pair) || c.StartAlong(a.Pair, false) == nil {
+		t.Fatal("separate positions")
+	}
+	check(c.Change(a.ID, "follow", "ask", 0, 0, 0))
+	check(c.Change(a.ID, "place", "", 70, 0, 0))
+	before, _ := c.item(a.Pair)
+	if c.StartAlong(a.Pair, false) == nil {
+		t.Fatal("unexpected gap match")
+	}
+	after, _ := c.item(a.Pair)
+	if before.Place.Revision != after.Place.Revision {
+		t.Fatal("moved text in gap")
 	}
 	check(c.Change(a.ID, "place", "consent", 9, 0, 0))
 }

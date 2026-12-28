@@ -144,7 +144,7 @@ struct PlayerScreen: View {
       }
       HStack(spacing: 8) {
         Menu {
-          ForEach([0.75, 1, 1.25, 1.5, 1.75, 2], id: \.self) { rate in
+          ForEach([0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3], id: \.self) { rate in
             Button("\(rate.formatted())×") { audio.rate(Float(rate)) }
           }
         } label: {
@@ -161,9 +161,40 @@ struct PlayerScreen: View {
         .accessibilityLabel("Bookmark position")
       }.font(.title3)
       if let e = s.ebook(b), s.Download {
-        Button("Switch to reading") { app.read(e, along: true) }
+        Narration(e: e, a: b, switching: true)
       }
     }.frame(maxWidth: .infinity)
+  }
+}
+
+struct Narration: View {
+  @EnvironmentObject var app: Library
+  let e: Book, a: Book, switching: Bool
+  @State private var choosing = false
+  var body: some View {
+    Button(switching ? "Switch to reading" : "Read with narration") {
+      guard app.client?.canFollow(e.id) == true else {
+        app.read(e)
+        return
+      }
+      if !e.Tied || (app.audio.current == a.id && abs(app.audio.at - a.Place.Seconds) > 1) {
+        choosing = true
+      } else {
+        app.read(e, along: true)
+        if !switching { app.listen(a, show: false) }
+      }
+    }.confirmationDialog(
+      "Where should narration start?", isPresented: $choosing, titleVisibility: .visible
+    ) {
+      Button("Start at reading position") {
+        app.startAlong(e.id, fromText: true, switching: switching)
+      }
+      Button("Start at listening position") {
+        app.startAlong(e.id, fromText: false, switching: switching)
+      }
+    } message: {
+      Text("Pagehound will move the other edition to the matching passage.")
+    }
   }
 }
 
@@ -184,7 +215,7 @@ struct Reader: View {
   @State private var options = false
   @State private var pending: Task<Void, Never>?
   private var cue: Int {
-    guard audio.playing, app.marker, audio.current == b.Pair else { return -1 }
+    guard audio.playing, c.canFollow(b.id), audio.current == b.Pair else { return -1 }
     return Int(c.cue(b.Pair, seconds: audio.at))
   }
   private var requestID: String { "\(b.MapID)-\(index)-\(retry)" }
@@ -199,7 +230,7 @@ struct Reader: View {
               )
               .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
               .overlay(alignment: .leading) {
-                if page.Ready && cue == index * 100001 + i {
+                if app.marker && page.Ready && cue == index * 100001 + i {
                   Rectangle().fill(palette.spruce).frame(width: 3)
                 }
               }.id(i)
@@ -258,7 +289,7 @@ struct Reader: View {
       } label: {
         Image(systemName: "textformat.size")
       }.accessibilityLabel("Reading options").disabled(page == nil)
-      if !b.MapID.isEmpty {
+      if c.canFollow(b.id) {
         Button(app.marker ? "Hide marker" : "Show marker") { app.marker.toggle() }
       }
       Button {
@@ -310,7 +341,7 @@ struct Reader: View {
   func footer(_ page: Page) -> some View {
     VStack(spacing: 16) {
       Text("Section \(index+1) of \(page.Count)").font(.footnote)
-      if page.Ready && b.Follow != "apart" {
+      if page.Ready && c.canFollow(b.id) {
         Button("Use this reading position") {
           pending?.cancel()
           audio.pause()

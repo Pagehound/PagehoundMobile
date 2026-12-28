@@ -155,11 +155,7 @@ internal fun Details(s: Shelf, b: Book) {
                         j.optString("Note").takeIf { it.isNotBlank() }?.let { Hint(it) }
                     }
                     val mapped = b.raw.getString("MapID").isNotEmpty()
-                    if (mapped)
-                        Action("Read with narration", true) {
-                            app.read(e, along = true)
-                            app.listen(a, stay = true)
-                        }
+                    if (app.client?.canFollow(e.id) == true) Narration(e, a, false)
                     FlowRow {
                         val actions =
                             when (state) {
@@ -209,16 +205,6 @@ internal fun Details(s: Shelf, b: Book) {
                                     )
                                     Spacer(Modifier.width(8.dp))
                                 }
-                        }
-                        if (mode != "apart" && !b.raw.getBoolean("Tied")) {
-                            Action("Read from listening position") {
-                                app.edit(
-                                    a.id,
-                                    "place",
-                                    "consent",
-                                    if (app.current == a.id) app.at else a.seconds,
-                                )
-                            }
                         }
                     }
                 }
@@ -297,11 +283,44 @@ internal fun Details(s: Shelf, b: Book) {
 }
 
 @Composable
+private fun Narration(e: Book, a: Book, switching: Boolean) {
+    var choosing by remember(e.id) { mutableStateOf(false) }
+    Action(if (switching) "Switch to reading" else "Read with narration", !switching) {
+        if (app.client?.canFollow(e.id) != true) app.read(e)
+        else if (!e.raw.getBoolean("Tied") || (app.current == a.id && abs(app.at - a.seconds) > 1))
+            choosing = true
+        else {
+            app.read(e, along = true)
+            if (!switching) app.listen(a, stay = true)
+        }
+    }
+    if (choosing)
+        AlertDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text("Where should narration start?") },
+            text = {
+                Column {
+                    Text("Pagehound will move the other edition to the matching passage.")
+                    Action("Start at reading position") {
+                        choosing = false
+                        app.startAlong(e.id, true)
+                    }
+                    Action("Start at listening position") {
+                        choosing = false
+                        app.startAlong(e.id, false)
+                    }
+                }
+            },
+            confirmButton = { Action("Cancel") { choosing = false } },
+        )
+}
+
+@Composable
 internal fun Reader(s: Shelf, b: Book) {
     val c = app.client ?: return
     val index = app.section
     val audio = s.audio(b)
-    val following = audio != null && audio.id == app.current && app.marker && app.playing
+    val following = audio != null && audio.id == app.current && app.playing && c.canFollow(b.id)
     val cue = if (following) c.cue(app.current, app.at) else -1L
     val target = if (cue >= 0) (cue / 100001).toInt() else -1
     val line = if (cue >= 0) (cue % 100001).toInt() else -1
@@ -428,7 +447,8 @@ internal fun Reader(s: Shelf, b: Book) {
                         Modifier.width(3.dp)
                             .fillMaxHeight()
                             .background(
-                                if (ready && target == index && i == line) colors.primary
+                                if (app.marker && ready && target == index && i == line)
+                                    colors.primary
                                 else Color.Transparent
                             )
                     )
@@ -444,7 +464,7 @@ internal fun Reader(s: Shelf, b: Book) {
             item {
                 Column {
                     Hint("Section ${index+1} of ${data.getInt("Count")}")
-                    if (ready && audio != null && b.raw.getString("Follow") != "apart")
+                    if (ready && c.canFollow(b.id))
                         Action("Use this reading position") {
                             app.service?.pause()
                             app.edit(b.id, "place", "consent", spine = index, paragraph = app.para)
@@ -544,7 +564,7 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Action("${app.speed}×") {
-                    val rates = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, .75f)
+                    val rates = listOf(1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, .75f)
                     app.service?.speed(rates[(rates.indexOf(app.speed) + 1) % rates.size])
                 }
                 Action("−15") { app.service?.seek(app.at - 15) }
@@ -554,9 +574,7 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
                     Icon(Icons.Default.Add, "Bookmark position")
                 }
             }
-            s.ebook(b)
-                ?.takeIf { s.download }
-                ?.let { e -> Action("Switch to reading") { app.read(e, along = true) } }
+            s.ebook(b)?.takeIf { s.download }?.let { e -> Narration(e, b, true) }
             Action("Close player") {
                 app.service?.pause()
                 app.service?.clear()

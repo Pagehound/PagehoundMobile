@@ -293,7 +293,7 @@ struct Organize: View {
           ForEach(people) { a in
             Button(a.Name) {
               app.path.append(
-                .group("Authors", a.ID.isEmpty ? "name:" + a.Name : a.ID, a.Name, "", ""))
+                .group("Authors", a.ID.isEmpty ? "name:" + a.Name : a.ID, a.Name, Filters()))
             }
           }
           ForEach(series.indices, id: \.self) { i in
@@ -301,11 +301,11 @@ struct Organize: View {
             Button(r.Name + " " + r.Number) {
               app.path.append(
                 .group(
-                  "Series", r.ID.isEmpty ? "name:" + r.Name.lowercased() : r.ID, r.Name, "", ""))
+                  "Series", r.ID.isEmpty ? "name:" + r.Name : r.ID, r.Name, Filters()))
             }
           }
           ForEach(Set(editions.flatMap { $0.Genres ?? [] }).sorted(), id: \.self) { g in
-            Button(g) { app.path.append(.group("Genres", g.lowercased(), g, "", "")) }
+            Button(g) { app.path.append(.group("Genres", g, g, Filters())) }
           }
         }.frame(minHeight: 44)
       }
@@ -313,6 +313,7 @@ struct Organize: View {
   }
 }
 private struct EditionActions: View {
+  @Environment(\.openServerTools) private var openServerTools
   @EnvironmentObject var app: Library
   let s: Shelf, b: Book, paired: Bool
   @State private var editing = false
@@ -358,12 +359,12 @@ private struct EditionActions: View {
       if s.Metadata {
         Button("Edit metadata") { editing = true }
         if s.Tools {
-          Button("Change cover") { app.tools("/covers/" + b.ID) }
-          Button("Match or restore metadata") { app.tools("/edit/" + b.ID) }
+          Button("Change cover") { openServerTools("/covers/" + b.ID) }
+          Button("Match or restore metadata") { openServerTools("/edit/" + b.ID) }
         }
       }
       if b.audio && s.Tools && s.Convert {
-        Button("Convert audio") { app.tools("/convert/" + b.ID) }
+        Button("Convert audio") { openServerTools("/convert/" + b.ID) }
       }
     }.frame(maxWidth: .infinity, alignment: .leading).sheet(isPresented: $editing) {
       MetadataEditor(b: b)
@@ -379,6 +380,7 @@ private struct EditionActions: View {
   }
 }
 struct Account: View {
+  @Environment(\.openServerTools) private var openServerTools
   @EnvironmentObject var app: Library
   @Environment(\.palette) var palette
   let s: Shelf
@@ -426,14 +428,14 @@ struct Account: View {
         }
         if s.Tools {
           Text("Server tools").font(.heading(22))
-          Button("Account preferences and sessions") { app.tools("/settings") }
-          if s.Upload { Button("Upload to Pagehound") { app.tools("/upload") } }
-          if s.Convert { Button("Convert to EPUB") { app.tools("/epub") } }
-          if s.Install { Button("Install a theme") { app.tools("/themes") } }
+          Button("Account preferences and sessions") { openServerTools("/settings") }
+          if s.Upload { Button("Upload to Pagehound") { openServerTools("/upload") } }
+          if s.Convert { Button("Convert to EPUB") { openServerTools("/epub") } }
+          if s.Install { Button("Install a theme") { openServerTools("/themes") } }
           if s.Admin {
-            Button("Administration") { app.tools("/admin") }
+            Button("Administration") { openServerTools("/admin") }
           } else if s.Invite {
-            Button("Add reader") { app.tools("/add-reader") }
+            Button("Add reader") { openServerTools("/add-reader") }
           }
         }
       }.padding(20).frame(maxWidth: 700, alignment: .leading)
@@ -447,8 +449,10 @@ struct ActivityJob: Decodable, Identifiable {
   var id: String { self.ID }
 }
 struct Activity: View {
+  @Environment(\.openServerTools) private var openServerTools
   @EnvironmentObject var app: Library
   let s: Shelf
+  @State private var visible = false
   @State var jobs: [ActivityJob]?
   @State private var counter = 0
   var body: some View {
@@ -466,10 +470,14 @@ struct Activity: View {
           if let b = s.book(j.Item) {
             let cover = s.ebook(b) ?? b
             Button {
-              if j.Kind == "align" || !s.Tools {
+              if j.Kind == "align" {
+                app.poll(cover.ID) {
+                  if visible && app.path.isEmpty { app.path.append(.detail(cover.ID)) }
+                }
+              } else if !s.Tools {
                 app.path.append(.detail(cover.ID))
               } else {
-                app.tools("/activity?job=" + j.ID)
+                openServerTools("/activity?job=" + j.ID)
               }
             } label: {
               HStack(spacing: 18) {
@@ -490,7 +498,7 @@ struct Activity: View {
           }
         }
       }.padding(20).frame(maxWidth: 960)
-    }.task(id: counter) {
+    }.onAppear { visible = true }.onDisappear { visible = false }.task(id: counter) {
       guard let c = app.client else { return }
       while !Task.isCancelled {
         do {

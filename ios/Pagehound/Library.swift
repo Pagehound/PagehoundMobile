@@ -117,7 +117,7 @@ enum Route: Hashable {
   case detail(String)
   case reader(String, Int, Int, Bool)
   case account
-  case group(String, String, String, String, String)
+  case group(String, String, String, Filters)
   case appearance
   case player
 }
@@ -143,6 +143,7 @@ final class Library: ObservableObject {
   @Published var preferences: ReadingSettings?
   var upload: MobileUpload?
   @Published var grant: ToolGrant?
+  private(set) var toolOwner: String?
   @Published var type = TextOptions()
   @Published var unconfirmed = ""
   @Published var appearance = Appearance()
@@ -220,6 +221,7 @@ final class Library: ObservableObject {
     epoch = UUID()
     client = nil
     grant = nil
+    toolOwner = nil
     preferences = nil
     type = TextOptions()
     unconfirmed = ""
@@ -294,13 +296,25 @@ final class Library: ObservableObject {
       try $0.manage(action, id_: id, value: value, extra: extra, base: base)
     }
   }
-  func tools(_ target: String) {
+  func disconnect(_ scene: String) {
+    guard scene == toolOwner else { return }
+    toolOwner = nil
+    finishTools()
+  }
+  private func present(_ ticket: ToolGrant?) {
+    grant = ticket
+    if toolOwner == nil { finishTools() }
+  }
+  func tools(_ target: String, owner: String) {
+    guard !busy, !blocked, grant == nil, client != nil else { return }
+    toolOwner = owner
     if target == "/upload" {
       files(target)
       return
     }
     var ticket: ToolGrant?
-    run(reload: true, write: true, done: { self.grant = ticket }) {
+    run(reload: true, write: true, done: { self.present(ticket) }, failed: { self.toolOwner = nil })
+    {
       var e: NSError?
       let text = $0.openTools(target, error: &e)
       if let e { throw e }
@@ -314,8 +328,12 @@ final class Library: ObservableObject {
     run(
       reload: true, discard: switching,
       done: {
-        self.grant = ToolGrant(url: "", ticket: "", file: target)
-      }, failed: { if switching { self.blocked = true } }
+        self.present(ToolGrant(url: "", ticket: "", file: target))
+      },
+      failed: {
+        self.toolOwner = nil
+        if switching { self.blocked = true }
+      }
     ) {
       if switching {
         try $0.closeTools()
@@ -328,6 +346,7 @@ final class Library: ObservableObject {
   }
   func finishTools(_ message: String = "") {
     guard grant != nil else { return }
+    toolOwner = nil
     let transfer = upload
     upload = nil
     transfer?.stop()
@@ -346,7 +365,7 @@ final class Library: ObservableObject {
       try $0.reload()
     }
   }
-  func poll(_ id: String) { run { try $0.poll(id) } }
+  func poll(_ id: String, done: @escaping () -> Void = {}) { run(done: done) { try $0.poll(id) } }
   func edit(
     _ b: Book, _ kind: String, _ value: String = "", time: Double = 0,
     spine: Int = 0, paragraph: Int = 0
@@ -412,8 +431,10 @@ final class Library: ObservableObject {
           done()
         }
       } catch {
+        let reconciled = reload && !c.needsReload() && !c.closed() ? try? Self.listing(c) : nil
         DispatchQueue.main.async {
           guard self.client === c else { return }
+          if let reconciled { self.shelf = reconciled }
           if reload { self.busy = false }
           if c.needsReload() {
             self.blocked = true
@@ -426,6 +447,16 @@ final class Library: ObservableObject {
     }
   }
 
+  func startAlong(_ id: String, fromText: Bool, switching: Bool) {
+    run(
+      reload: true, write: true,
+      done: {
+        guard let s = self.shelf, let e = s.book(id), let a = s.audio(e) else { return }
+        self.listen(a, show: switching)
+        self.read(e, along: true)
+      }
+    ) { try $0.start(along: id, fromText: fromText) }
+  }
   func listen(_ b: Book, at: Double? = nil, show: Bool = true) {
     guard !blocked, !busy, grant == nil, let c = client else { return }
     audio.start(b, client: c, at: at)

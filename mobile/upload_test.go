@@ -8,9 +8,13 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 const cookies = "__Host-pagehound=t-value; Path=/; Secure; HttpOnly; SameSite=Lax\n__Host-pagehound-open=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax"
@@ -182,4 +186,35 @@ func TestIsolatedUploads(t *testing.T) {
 	shell("/portraits/"+b.Contributors[0].ID, "photo.png", buf.Bytes(), true)
 	shell("/themes", "light.json", []byte(fmt.Sprintf(`{"name":"%s","colors":{"editor.background":"#212830","editor.foreground":"#ffeecc","textLink.foreground":"#aaddff"}}`, uuid())), true)
 	shell("/upload", "bad.epub", []byte("incomplete fixture"), false)
+}
+
+// Opt in to the wall-clock regression test for slow server-side inspection.
+func TestSlowInspection(t *testing.T) {
+	if os.Getenv("PAGEHOUND_SLOW_CHECK") != "1" {
+		t.Skip("takes 92 seconds")
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/web/uploads/slow/check" || r.Method != "POST" {
+			t.Error("wrong check route")
+			w.WriteHeader(400)
+			return
+		}
+		select {
+		case <-time.After(92 * time.Second):
+			io.WriteString(w, "{}")
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	c := testClient(t, nil)
+	testShelf(c)
+	c.shelf.Tools = true
+	c.shelf.Upload = true
+	u := c.Uploader("/upload", "", nil)
+	c.origin = srv.URL
+	u.http.Transport = srv.Client().Transport
+	defer u.Close()
+	if _, err := u.send("/web/uploads/slow/check", "application/octet-stream", nil, 200); err != nil {
+		t.Fatal(err)
+	}
 }

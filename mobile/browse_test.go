@@ -18,7 +18,7 @@ func TestGroupedSnapshot(t *testing.T) {
 		}
 		first := desc("a", "e", "audio", "Voices", "two", "10", "y")
 		first.Place = place{Seconds: 22, Updated: 5}
-		first.Genres = []string{"Nature", "Drama"}
+		first.Genres = []string{"Nature", "Drama", " Straße "}
 		first.Tags = []string{"shore"}
 		first.SeriesList = append(first.SeriesList, series{"voice", "Cycle", "1"})
 		second := desc("e", "a", "epub", "Bracken", "one", "10", "x")
@@ -40,7 +40,7 @@ func TestGroupedSnapshot(t *testing.T) {
 		{"Books", "", "shore", "both", "", "", "e"}, {"Books", "", "voices", "", "new", "", ""},
 		{"Series", "series", "", "", "", "", "cbe"}, {"Series", "voice", "", "", "", "", "e"},
 		{"Authors", "y", "", "", "", "", "bec"}, {"Authors", "x", "", "", "", "two", "e"},
-		{"Collections", "two", "", "", "", "", "eb"}, {"Collections", "z", "", "", "", "", "e"}, {"Genres", "nature", "", "", "", "", "e"},
+		{"Collections", "two", "", "", "", "", "eb"}, {"Collections", "z", "", "", "", "", "e"}, {"Genres", "nature", "", "", "", "", "e"}, {"Genres", " Straße ", "", "", "", "", "e"},
 	} {
 		v := c.shelf.browse(test.kind, test.id, test.q, test.format, test.state, "", test.lib)
 		ids := ""
@@ -52,15 +52,39 @@ func TestGroupedSnapshot(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"Genres", "Authors", "Series", "Collections"} {
+		groups := c.shelf.browse(kind, "", "shore", "audio", "current", "", "two")
+		if len(groups) == 0 {
+			t.Fatal("missing filtered directory", kind)
+		}
+		for _, group := range groups {
+			members := c.shelf.browse(kind, group.ID, "shore", "audio", "current", "", "two")
+			if len(members) != group.Count || group.Count != 1 || members[0].ID != "e" {
+				t.Fatal("filtered stack", group)
+			}
+		}
 		list := c.shelf.browse(kind, "", "", "", "", "", "")
 		if kind == "Collections" && len(list) != 3 {
 			t.Fatal(list)
 		}
 		for _, g := range list {
-			if g.Count != len(c.shelf.browse(kind, g.ID, "", "", "", "", "")) || len(g.Covers) != min(3, g.Count) {
+			members := c.shelf.browse(kind, g.ID, "", "", "", "", "")
+			for i, id := range g.Covers {
+				if id != members[i].ID {
+					t.Fatalf("stack %v != %v", g, members)
+				}
+			}
+			if g.Count != len(members) || len(g.Covers) != min(3, g.Count) {
 				t.Fatal(g)
 			}
 		}
+	}
+	if got := c.shelf.browse("Books", "", "", "", "current", "", "")[0].RecentID; got != "a" {
+		t.Fatal(got)
+	}
+	c.shelf.find("a").Place.Finished = true
+	c.shelf.find("e").Place = place{Paragraph: 2, Updated: 1}
+	if got := c.shelf.browse("Books", "", "", "", "current", "", "")[0].RecentID; got != "e" {
+		t.Fatal(got)
 	}
 }
 func TestIndependentConflictsAndRemoval(t *testing.T) {
@@ -131,5 +155,30 @@ func TestPrivateTools(t *testing.T) {
 	c.Close()
 	if !closed {
 		t.Fatal("unrevoked session")
+	}
+}
+
+func TestFollowEligibility(t *testing.T) {
+	c := testClient(t, func(path, body, token, span, tag string) (*Reply, error) {
+		t.Fatalf("unexpected request for held pair: %s", path)
+		return nil, invalid
+	})
+	testShelf(c)
+	if !c.CanFollow("e") {
+		t.Fatal("missing eligible pair")
+	}
+	for _, id := range []string{"a", "e"} {
+		for _, hold := range []func(*edition){
+			func(b *edition) { b.MigrationHeld = true },
+			func(b *edition) { b.ListeningHeld = true },
+			func(b *edition) { b.Held = []hold{{ID: "pending"}} },
+			func(b *edition) { b.Follow = "apart" },
+		} {
+			testShelf(c)
+			hold(c.shelf.find(id))
+			if c.CanFollow("e") || c.StartAlong("e", false) == nil || c.StartAlong("e", true) == nil {
+				t.Fatal("accepted a blocked pair", id)
+			}
+		}
 	}
 }

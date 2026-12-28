@@ -84,7 +84,7 @@ func (c *Client) Uploader(target, ticket string, transport FileTransport) *Uploa
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
 	return &Upload{owner: c, ctx: ctx, stop: cancel, target: target, ticket: ticket, transport: transport,
-		http: &http.Client{Timeout: 90 * time.Second, Transport: &http.Transport{DisableCompression: true, IdleConnTimeout: 15 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+		http: &http.Client{Timeout: 15 * time.Minute, Transport: &http.Transport{DisableCompression: true, IdleConnTimeout: 15 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (u *Upload) exchange(ctx context.Context, route, content string, data []byte, limit int64) (*FileResponse, error) {
@@ -139,7 +139,15 @@ func (u *Upload) exchange(ctx context.Context, route, content string, data []byt
 }
 
 func (u *Upload) send(route, content string, data []byte, expected int) (*FileResponse, error) {
-	r, err := u.exchange(u.ctx, route, content, data, 2<<20)
+	// A NAS may take minutes to inspect a multi-gigabyte recording. Keep
+	// control requests short, but allow slow links and long server work.
+	ctx := u.ctx
+	if !strings.HasPrefix(route, "/web/uploads/") {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+	}
+	r, err := u.exchange(ctx, route, content, data, 2<<20)
 	if err != nil {
 		return nil, err
 	}

@@ -397,7 +397,10 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			f["otherBase"] = mate.Place.Revision
 			f["followRevision"] = b.FollowRevision
 			f["mapId"] = ""
-			if b.MapID != "" && b.Follow != "apart" && !b.MigrationHeld && !mate.MigrationHeld && !b.ListeningHeld && !mate.ListeningHeld {
+			if value == "finished" && b.Kind == "audio" && b.unheld(mate) {
+				// Mark-read is a server preference independent of follow mode.
+				f["mapId"] = b.MapID
+			} else if b.MapID != "" && b.Follow != "apart" && b.unheld(mate) {
 				if b.Kind == "audio" && (b.Follow == "together" || value == "consent") {
 					_ = c.prepare(mate, b)
 				}

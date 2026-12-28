@@ -9,7 +9,7 @@ struct ToolsScreen: View {
   @Environment(\.palette) private var palette
   @State private var failure = ""
   @State private var target = ""
-  @State private var confirm = false
+  @State private var pending = ""
   var body: some View {
     NavigationStack {
       VStack {
@@ -21,19 +21,23 @@ struct ToolsScreen: View {
             Button(
               target == "/themes"
                 ? "Choose theme file" : target == "/upload" ? "Upload book" : "Choose image"
-            ) { confirm = true }
+            ) { pending = target }
           }
           PrivateBrowser(
-            grant: grant, client: client, failure: $failure, target: $target, confirm: $confirm)
+            grant: grant, client: client, failure: $failure, target: $target, pending: $pending)
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.paper).foregroundStyle(
         palette.ink
       ).tint(palette.spruce).navigationTitle("Server tools").navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(palette.paper, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar { Button("Done") { app.finishTools() } }
         .confirmationDialog(
-          "Leave this page and choose a file?", isPresented: $confirm, titleVisibility: .visible
+          "Leave this page and choose a file?",
+          isPresented: Binding(get: { !pending.isEmpty }, set: { if !$0 { pending = "" } }),
+          titleVisibility: .visible, presenting: pending
         ) {
-          Button("Choose file") { app.files(target) }
+          destination in Button("Choose file") { app.files(destination) }
         }
     }
   }
@@ -55,33 +59,33 @@ private struct PrivateBrowser: UIViewRepresentable {
   let grant: ToolGrant, client: MobileClient
   @Binding var failure: String
   @Binding var target: String
-  @Binding var confirm: Bool
+  @Binding var pending: String
   func makeCoordinator() -> Delegate {
     Delegate(
-      client: client, initial: grant.url, failure: $failure, target: $target, confirm: $confirm)
+      client: client, initial: grant.url, failure: $failure, target: $target, pending: $pending)
   }
   final class Delegate: NSObject, WKNavigationDelegate, WKUIDelegate {
     let client: MobileClient, initial: String
     var first = true
     @Binding var failure: String
     @Binding var target: String
-    @Binding var confirm: Bool
+    @Binding var pending: String
     init(
       client: MobileClient, initial: String, failure: Binding<String>, target: Binding<String>,
-      confirm: Binding<Bool>
+      pending: Binding<String>
     ) {
       self.client = client
       self.initial = initial
       _failure = failure
       _target = target
-      _confirm = confirm
+      _pending = pending
     }
     func webView(
       _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
       initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor ([URL]?) -> Void
     ) {
       completionHandler(nil)
-      if frame.isMainFrame && !target.isEmpty { confirm = true }
+      if frame.isMainFrame && !target.isEmpty { pending = target }
     }
     func webView(
       _ view: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -93,8 +97,7 @@ private struct PrivateBrowser: UIViewRepresentable {
       let allowed = main && (first && url == initial || client.toolPage(url))
       first = false
       if main && client.fileTarget(url) == "/upload" {
-        target = "/upload"
-        confirm = true
+        pending = "/upload"
       } else if !allowed {
         failure = "This page is outside server tools."
       }
@@ -259,6 +262,7 @@ private func transferFiles(
 }
 
 private struct FileScreen: View {
+  @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
   @Environment(\.scenePhase) var phase
   let client: MobileClient, s: Shelf, target: String
@@ -309,8 +313,9 @@ private struct FileScreen: View {
           if !urls.isEmpty {
             Text(urls.count == 1 ? "1 file selected" : "\(urls.count) files selected")
             if theme { Toggle("I have permission to use and share these colors.", isOn: $licensed) }
-            Button("Upload for review") { submit(false) }.buttonStyle(.borderedProminent).disabled(
-              (book && library.isEmpty) || (theme && !licensed))
+            Button("Upload for review") { submit(false) }.buttonStyle(.borderedProminent)
+              .foregroundStyle(palette.paper).disabled(
+                (book && library.isEmpty) || (theme && !licensed))
           }
         }
         Button("Cancel") { app.finishTools() }
@@ -357,7 +362,7 @@ private struct FileScreen: View {
       book
         ? (value.Restoring ? "Restore book" : "Add to library")
         : theme ? "Install theme" : "Use image"
-    ) { submit(true) }.buttonStyle(.borderedProminent).disabled(
+    ) { submit(true) }.buttonStyle(.borderedProminent).foregroundStyle(palette.paper).disabled(
       book && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
   @MainActor func submit(_ publish: Bool) {

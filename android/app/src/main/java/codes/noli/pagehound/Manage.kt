@@ -286,7 +286,7 @@ internal fun Organize(s: Shelf, b: Book) {
                         app.browser.push(
                             Section(
                                 "Series",
-                                a.getString("ID").ifEmpty { "name:" + name.lowercase() },
+                                a.getString("ID").ifEmpty { "name:" + name },
                                 name,
                             )
                         )
@@ -296,7 +296,7 @@ internal fun Organize(s: Shelf, b: Book) {
                 .flatMap { it.raw.strings("Genres") }
                 .distinctBy { it.lowercase() }
                 .forEach { g ->
-                    Action(g) { app.browser.push(Section("Genres", g.lowercase(), g)) }
+                    Action(g) { app.browser.push(Section("Genres", g, g)) }
                 }
         }
         s.audio(b)
@@ -488,7 +488,21 @@ internal fun Jobs(s: Shelf) {
             val state = j.getString("State")
             Row(
                 Modifier.fillMaxWidth().clickable {
-                    if (a || !s.data.optBoolean("Tools")) app.open(s.ebook(b) ?: b)
+                    if (a) {
+                        val id = (s.ebook(b) ?: b).id
+                        app.perform(
+                            done = {
+                                if (
+                                    app.browser.tab == "Activity" &&
+                                        app.route == "home" &&
+                                        app.browser.stack.isEmpty()
+                                )
+                                    app.shelf?.books?.get(id)?.let { app.open(it) }
+                            }
+                        ) {
+                            it.poll(id)
+                        }
+                    } else if (!s.data.optBoolean("Tools")) app.open(s.ebook(b) ?: b)
                     else app.tools("/activity?job=" + j.getString("ID"))
                 },
                 horizontalArrangement = Arrangement.spacedBy(16.dp),

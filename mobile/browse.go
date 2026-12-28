@@ -50,9 +50,16 @@ func (c *Client) Browse(kind, group, search, format, state, order, branch string
 }
 func (s *library) browse(kind, group, search, format, state, order, branch string) []tile {
 	needle := fold(search)
+	if kind == "Genres" {
+		group = fold(group)
+	}
+	if name, ok := strings.CutPrefix(group, "name:"); ok && kind == "Series" {
+		group = "name:" + fold(name)
+	}
+	covers := map[string][]tile{}
 	groups := map[string]*tile{}
 	members := map[string][]*collection{}
-	ranks := map[string]int{}
+	ranks := map[[2]string]int{}
 	authors := map[string][]string{}
 	seen := map[string]bool{}
 	directory := group != "" || kind != "Books"
@@ -63,8 +70,8 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 		}
 		for index, id := range v.Items {
 			members[id] = append(members[id], v)
-			if group == v.ID && v.Shared {
-				ranks[id] = index + 1
+			if v.Shared {
+				ranks[[2]string{v.ID, id}] = index + 1
 			}
 		}
 	}
@@ -92,19 +99,16 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 			continue
 		}
 		row := tile{ID: b.ID, Name: b.Title, title: fold(b.Title), author: fold(b.Author), Status: "Not started"}
-		matched := map[string]bool{}
+		matched := map[string]tile{}
 		match := needle == ""
 		current, finished := false, false
 		add := func(id, name, number string) {
-			if name == "" || matched[id] {
+			if _, ok := matched[id]; name == "" || ok {
 				return
 			}
-			matched[id] = true
+			matched[id] = tile{Number: number}
 			if groups[id] == nil {
 				groups[id] = &tile{ID: id, Name: name}
-			}
-			if group == id {
-				row.Number = number
 			}
 		}
 		for _, ed := range []*edition{b, pair} {
@@ -160,8 +164,10 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 				test(v.Name)
 				if kind == "Collections" {
 					add(v.ID, v.Name, "")
-					if n := ranks[ed.ID]; n > 0 && (row.rank == 0 || n < row.rank) {
-						row.rank = n
+					entry := matched[v.ID]
+					if n := ranks[[2]string{v.ID, ed.ID}]; n > 0 && (entry.rank == 0 || n < entry.rank) {
+						entry.rank = n
+						matched[v.ID] = entry
 					}
 				}
 			}
@@ -174,18 +180,24 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 		if !match || state == "current" && !current || state == "finished" && !finished || state == "new" && (current || finished) {
 			continue
 		}
-		if group != "" && !matched[group] {
+		member, ok := matched[group]
+		if group != "" && !ok {
 			continue
 		}
 		if directory && group == "" {
-			for k := range matched {
-				g := groups[k]
-				g.Count++
-				if len(g.Covers) < 3 {
-					g.Covers = append(g.Covers, b.ID)
+			for k, entry := range matched {
+				groups[k].Count++
+				// Keep only the first three in the destination's default order.
+				entry.ID, entry.title = b.ID, row.title
+				front := covers[k]
+				i := sort.Search(len(front), func(i int) bool { return before(entry, front[i], kind, "") })
+				if i < 3 {
+					front = slices.Insert(front, i, entry)
+					covers[k] = front[:min(3, len(front))]
 				}
 			}
 		} else {
+			row.Number, row.rank = member.Number, member.rank
 			out = append(out, row)
 		}
 	}
@@ -193,39 +205,44 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 		for _, g := range groups {
 			if g.Count > 0 || kind == "Collections" && format == "" && state == "" && branch == "" && strings.Contains(fold(g.Name), needle) {
 				g.title = fold(g.Name)
+				for _, entry := range covers[g.ID] {
+					g.Covers = append(g.Covers, entry.ID)
+				}
 				out = append(out, *g)
 			}
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		switch order {
-		case "author":
-			if a.author != b.author {
-				return a.author < b.author
-			}
-		case "recent":
-			if a.recent != b.recent {
-				return a.recent > b.recent
-			}
-		case "added":
-			if a.added != b.added {
-				return a.added > b.added
-			}
-		case "":
-			if kind == "Series" && sequence(a.Number) != sequence(b.Number) {
-				return sequence(a.Number) < sequence(b.Number)
-			}
-			if a.rank != b.rank {
-				return a.rank < b.rank
-			}
-		}
-		if a.title != b.title {
-			return a.title < b.title
-		}
-		return a.ID < b.ID
+		return before(out[i], out[j], kind, order)
 	})
 	return out
+}
+func before(a, b tile, kind, order string) bool {
+	switch order {
+	case "author":
+		if a.author != b.author {
+			return a.author < b.author
+		}
+	case "recent":
+		if a.recent != b.recent {
+			return a.recent > b.recent
+		}
+	case "added":
+		if a.added != b.added {
+			return a.added > b.added
+		}
+	case "":
+		if kind == "Series" && sequence(a.Number) != sequence(b.Number) {
+			return sequence(a.Number) < sequence(b.Number)
+		}
+		if a.rank != b.rank {
+			return a.rank < b.rank
+		}
+	}
+	if a.title != b.title {
+		return a.title < b.title
+	}
+	return a.ID < b.ID
 }
 
 func (c *Client) isAuthor(id string) bool {

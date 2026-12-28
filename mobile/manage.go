@@ -252,6 +252,9 @@ func (c *Client) Manage(action, id, value, extra string, base int64) error {
 				f["seconds"] = b.Place.Seconds
 				if finish {
 					f["seconds"] = b.duration()
+					if action == "finish" && mate.ID != "" && b.unheld(mate) {
+						f["mapId"] = b.MapID
+					}
 				} else if reset {
 					f["seconds"] = 0
 				}

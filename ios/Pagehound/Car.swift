@@ -14,11 +14,12 @@ final class PhoneScene: UIResponder, UIWindowSceneDelegate {
     guard let scene = scene as? UIWindowScene else { return }
     let window = UIWindow(windowScene: scene)
     window.rootViewController = UIHostingController(
-      rootView: Root().environmentObject(Library.shared))
+      rootView: Root(sceneID: session.persistentIdentifier).environmentObject(Library.shared))
     window.makeKeyAndVisible()
     self.window = window
   }
   func sceneDidDisconnect(_ scene: UIScene) {
+    Library.shared.disconnect(scene.session.persistentIdentifier)
     Library.shared.setActive(scene.session.persistentIdentifier, false)
   }
   func sceneWillResignActive(_ scene: UIScene) {

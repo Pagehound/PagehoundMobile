@@ -8,11 +8,17 @@ extension Font {
   }
 }
 
+extension EnvironmentValues {
+  @Entry var openServerTools: (String) -> Void = { _ in }
+}
+
 struct Root: View {
+  let sceneID: String
   @EnvironmentObject var app: Library
-  var body: some View { Shell(appearance: app.appearance) }
+  var body: some View { Shell(sceneID: sceneID, appearance: app.appearance) }
 }
 private struct Shell: View {
+  let sceneID: String
   @ObservedObject var appearance: Appearance
   @Environment(\.colorScheme) private var system
   var palette: Paint { appearance.palette(appearance.dark(system)) }
@@ -31,10 +37,9 @@ private struct Shell: View {
         if let shelf = app.shelf {
           switch destination {
           case .account: Account(s: shelf)
-          case .group(let kind, let id, let title, let state, let order):
+          case .group(let kind, let id, let title, let filters):
             Directory(
-              s: shelf, kind: kind, group: id, heading: title, initialState: state,
-              initialOrder: order)
+              s: shelf, kind: kind, group: id, heading: title, initial: filters)
           case .appearance: AppearanceScreen(appearance: appearance)
           case .detail(let id):
             if let b = shelf.book(id) { Details(s: shelf, b: b) }
@@ -68,13 +73,17 @@ private struct Shell: View {
     }
     .foregroundStyle(palette.ink)
     .tint(palette.spruce)
-    .environment(\.palette, palette)
-    .environment(\.colorScheme, appearance.dark(system) ? .dark : .light)
-    .preferredColorScheme(appearance.override)
-    .fullScreenCover(item: Binding(get: { app.grant }, set: { _ in })) {
+    .environment(\.openServerTools, { app.tools($0, owner: sceneID) })
+    .disabled(app.grant != nil && app.toolOwner != sceneID)
+    .fullScreenCover(
+      item: Binding(get: { app.toolOwner == sceneID ? app.grant : nil }, set: { _ in })
+    ) {
       ticket in
       if let c = app.client { ToolsScreen(grant: ticket, client: c).interactiveDismissDisabled() }
     }
+    .environment(\.palette, palette)
+    .environment(\.colorScheme, appearance.dark(system) ? .dark : .light)
+    .preferredColorScheme(appearance.override)
   }
 }
 
@@ -315,12 +324,10 @@ private struct Analysis: View {
         }
         if !j.Note.isEmpty { Text(j.Note).foregroundStyle(.secondary) }
       }
-      if !e.MapID.isEmpty {
-        Button("Read with narration") {
-          app.read(e, along: true)
-          app.listen(a, show: false)
-        }
-        .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).buttonBorderShape(.capsule)
+      if app.client?.canFollow(e.id) == true {
+        Narration(e: e, a: a, switching: false)
+          .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).buttonBorderShape(
+            .capsule)
       }
       HStack(spacing: 16) {
         ForEach(actions.filter { s.Analyze || ["start", "again"].contains($0) }, id: \.self) { op in
@@ -344,13 +351,7 @@ private struct Analysis: View {
           Text("Separate").tag("apart")
           Text("Together").tag("together")
         }.pickerStyle(.segmented)
-        if e.Follow != "apart" && !e.Tied {
-          Button("Read from listening position") {
-            app.edit(
-              a, "place", "consent",
-              time: app.audio.current == a.id ? app.audio.at : a.Place.Seconds)
-          }
-        }
+
       }
     }.confirmationDialog(
       "Cancel analysis for everyone?", isPresented: $cancelJob, titleVisibility: .visible

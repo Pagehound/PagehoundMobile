@@ -228,7 +228,16 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
     }
     val base =
         Modifier.fillMaxWidth().clickable {
-            if (book != null) app.open(book) else app.browser.push(Section(p.kind, id, title))
+            if (book != null) app.open(book)
+            else
+                app.browser.push(
+                    Section(p.kind, id, title).also {
+                        it.query = p.query
+                        it.format = p.format
+                        it.status = p.status
+                        it.branch = p.branch
+                    }
+                )
         }
     if (list)
         Row(
@@ -271,7 +280,7 @@ private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Heading(b.title, if (wide) 36 else 25)
             Hint(b.author)
-            if (a != null && a.seconds > 0) {
+            if (a != null && row.optString("RecentID") == a.id) {
                 a.chapter(a.seconds)?.takeIf { it != a.title }?.let { Hint(it) }
                 Wave((a.seconds / a.duration).coerceIn(0.0, 1.0))
                 Hint(time(a.duration - a.seconds) + " left")
@@ -414,41 +423,56 @@ internal fun Browser(s: Shelf) {
     var filter by remember(p) { mutableStateOf(false) }
     if (filter) Filters(s, p, directory) { filter = false }
     val query = p.query
-    val rows by
-        produceState<List<JSONObject>?>(null, s, p, query, p.format, p.status, p.order, p.branch) {
-            value =
-                withContext(Dispatchers.Default) {
-                    JSONArray(
-                            c.browse(p.kind, p.group, query, p.format, p.status, p.order, p.branch)
-                        )
-                        .objects()
-                }
-        }
     val showHome = home && query.isBlank()
     val list = nav.list && !showHome
-    val active =
-        remember(s, showHome) {
-            if (showHome)
-                JSONArray(c.browse("Books", "", "", "", "current", "recent", "")).objects()
-            else emptyList()
+    val format = p.format
+    val status = p.status
+    val order = p.order
+    val branch = p.branch
+    val content by
+        produceState<Pair<List<JSONObject>, List<JSONObject>>?>(
+            null,
+            s,
+            p,
+            query,
+            format,
+            status,
+            order,
+            branch,
+            showHome,
+        ) {
+            value = null
+            value =
+                withContext(Dispatchers.Default) {
+                    if (showHome) {
+                        val active =
+                            JSONArray(c.browse("Books", "", "", "", "current", "recent", ""))
+                                .objects()
+                        val newest =
+                            JSONArray(
+                                    c.browse(
+                                        "Books",
+                                        "",
+                                        "",
+                                        "",
+                                        if (active.isEmpty()) "" else "new",
+                                        "added",
+                                        "",
+                                    )
+                                )
+                                .objects()
+                        active to newest
+                    } else
+                        emptyList<JSONObject>() to
+                            JSONArray(
+                                    c.browse(p.kind, p.group, query, format, status, order, branch)
+                                )
+                                .objects()
+                }
         }
-    val newest =
-        remember(s, showHome) {
-            if (showHome)
-                JSONArray(
-                        c.browse(
-                            "Books",
-                            "",
-                            "",
-                            "",
-                            if (active.isEmpty()) "" else "new",
-                            "added",
-                            "",
-                        )
-                    )
-                    .objects()
-            else emptyList()
-        }
+    val active = content?.first.orEmpty()
+    val rows = content?.second
+    val newest = rows.orEmpty()
     val data = if (showHome) newest.take(8) else rows.orEmpty()
     LaunchedEffect(p, query, p.format, p.status, p.order, p.branch) {
         val current = listOf(query, p.format, p.status, p.order, p.branch)
@@ -589,7 +613,12 @@ internal fun Browser(s: Shelf) {
                                 Cover(b, Modifier.width(64.dp))
                                 Column {
                                     TextPair(b.title, b.author)
-                                    Hint("Section " + (b.place.optInt("Spine") + 1))
+                                    val edition = s.books[r.optString("RecentID")] ?: b
+                                    Hint(
+                                        if (edition.audio)
+                                            time(edition.duration - edition.seconds) + " left"
+                                        else "Section " + (edition.place.optInt("Spine") + 1)
+                                    )
                                 }
                             }
                         }

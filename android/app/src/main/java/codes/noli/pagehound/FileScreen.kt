@@ -31,7 +31,9 @@ internal class FileHTTP : FileTransport {
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
-            .callTimeout(90, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.MINUTES)
+            .writeTimeout(15, TimeUnit.MINUTES)
+            .callTimeout(15, TimeUnit.MINUTES)
             .build()
 
     override fun cancel() {
@@ -54,19 +56,26 @@ internal class FileHTTP : FileTransport {
                 .header("Origin", origin)
             if (csrf.isNotEmpty()) req.header("X-Pagehound-Csrf", csrf)
         }
-        return http.newCall(req.build()).execute().use { r ->
-            require(
-                r.headers("Location").size <= 1 &&
-                    r.body.contentLength() <= limit &&
-                    !r.body.source().request(limit + 1)
-            )
-            FileResponse().apply {
-                code = r.code.toLong()
-                location = r.header("Location").orEmpty()
-                cookies = r.headers("Set-Cookie").joinToString("\n")
-                this.data = r.body.source().readByteArray()
+        return http
+            .newCall(req.build())
+            .apply {
+                if (address.endsWith("/cancel")) timeout().timeout(4, TimeUnit.SECONDS)
+                else if (!address.contains("/web/uploads/")) timeout().timeout(90, TimeUnit.SECONDS)
             }
-        }
+            .execute()
+            .use { r ->
+                require(
+                    r.headers("Location").size <= 1 &&
+                        r.body.contentLength() <= limit &&
+                        !r.body.source().request(limit + 1)
+                )
+                FileResponse().apply {
+                    code = r.code.toLong()
+                    location = r.header("Location").orEmpty()
+                    cookies = r.headers("Set-Cookie").joinToString("\n")
+                    this.data = r.body.source().readByteArray()
+                }
+            }
     }
 }
 
@@ -145,6 +154,10 @@ internal fun FileScreen(target: String) {
     val choose =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
             if (app.grant === grant) uris = it
+        }
+    val single =
+        rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+            if (app.grant === grant) uris = listOfNotNull(it)
         }
     val view = LocalView.current
     DisposableEffect(view, busy) {
@@ -255,7 +268,9 @@ internal fun FileScreen(target: String) {
                     else -> "JPEG, PNG or WebP, up to 8 MiB"
                 }
             )
-            Action("Choose files") { choose.launch(arrayOf("*/*")) }
+            Action("Choose files") {
+                if (isBook) choose.launch(arrayOf("*/*")) else single.launch(arrayOf("*/*"))
+            }
             if (uris.isNotEmpty()) {
                 Text(if (uris.size == 1) "1 file selected" else "${uris.size} files selected")
                 if (theme)

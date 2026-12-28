@@ -35,6 +35,10 @@ func (c *Client) SaveReading(revision, follow string, highlight bool) error {
 	}
 	_, err := c.request("/v1/reading", encode(fields{"revision": revision, "follow": follow, "highlight": highlight}), "", "", 8192)
 	if err == conflict {
+		c.stale.Store(true)
+		if loadErr := c.load(); loadErr != nil {
+			return loadErr
+		}
 		return errors.New("Preferences changed elsewhere. Review the latest choices before saving.")
 	}
 	if err != nil {

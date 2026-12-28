@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (app.grant != null) app.finishTools()
         MediaController.releaseFuture(controller)
         super.onDestroy()
     }
@@ -230,7 +231,7 @@ private fun Pagehound() {
                                     IconButton({ app.type.menu = true }) {
                                         Icon(Icons.Default.Menu, "Reading options")
                                     }
-                                    if (s.audio(b) != null && b.raw.getString("MapID").isNotEmpty())
+                                    if (app.client?.canFollow(b.id) == true)
                                         Action(if (app.marker) "Hide marker" else "Show marker") {
                                             app.marker = !app.marker
                                         }

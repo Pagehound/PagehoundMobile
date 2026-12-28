@@ -409,8 +409,13 @@ internal object Library {
                     }
                     if (reload || write) service?.changed()
                     if (reload) unconfirmed = ""
+                    if (reload) busy = false
                     done()
                 } catch (e: Exception) {
+                    if (reload && client === c && !c.needsReload() && !c.closed()) {
+                        val reconciled = withContext(Dispatchers.IO) { Shelf(JSONObject(c.view())) }
+                        if (client === c) shelf = reconciled
+                    }
                     if (client === c && c.needsReload()) {
                         blocked = true
                         service?.pause()
@@ -451,6 +456,22 @@ internal object Library {
         ) {
             if (audio != null) it.playback(id, audio.timeline, time, value)
             else it.change(id, kind, value, time, spine.toLong(), paragraph.toLong())
+        }
+    }
+
+    fun startAlong(id: String, fromText: Boolean) {
+        perform(
+            reload = true,
+            write = true,
+            done = {
+                val s = shelf ?: return@perform
+                val e = s.books[id] ?: return@perform
+                val a = s.audio(e) ?: return@perform
+                read(e, along = true)
+                listen(a, stay = true)
+            },
+        ) {
+            it.startAlong(id, fromText)
         }
     }
 

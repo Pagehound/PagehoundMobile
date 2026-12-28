@@ -4,7 +4,7 @@ Android, iPhone and iPad clients for a Pagehound v1 server. Open the app, enter 
 
 Open **Home** to continue a book or browse recent additions. **Library** includes books, author profiles, numbered series and genres. Switch between covers and rows, filter by library, progress or format, and change the order. **Collections** includes private lists and shared shelves. **Activity** shows server jobs.
 
-The library groups paired editions. Search by title, author or series, open a cover for details, rate a work, manage bookmarks, or choose **Read** or **Listen**. Managers can join or separate editions. **Read along** shows the server job and the available controls. Narration follows verified server cues, with an optional paragraph marker. The waveform is a time control drawn in the style of the site. It never examines the audio. **Account → Appearance** lists installed themes and synchronizes the five site styles with the same account. A conflicting change needs review before saving.
+The library groups paired editions. Search by title, author or series, open a cover for details, rate a work, manage bookmarks, or choose **Read** or **Listen**. Managers can join or separate editions. **Read along** shows the server job and the available controls. For a paired book, choose **Read with narration**. If your places differ, choose which one to start from. Pagehound checks the matching passage before moving the other edition. **Hide marker** turns off the paragraph highlight while the text continues to follow narration. **Separate** keeps the two places independent. The waveform is a time control drawn in the style of the site. It never examines the audio. **Account → Appearance** lists installed themes and synchronizes the five site styles with the same account. A conflicting change needs review before saving.
 
 The Android client uses Kotlin, Compose and a Media3 library service. The Apple client uses SwiftUI, AVPlayer and a CarPlay audio scene. The Go package shares the protocol, range reader and map validation. See [the design decision](PLAN.md) and [server probes](docs/API.md).
 
@@ -74,7 +74,7 @@ python3 scripts/fixture_appearance.py "$FIXTURE" light autumn same
 python3 scripts/fixture_appearance.py "$FIXTURE"
 ```
 
-The second command saves through the website form. The last command reads the website's saved choice. The appearance tests need a server with GET and PUT /v1/appearance.
+Set PAGEHOUND_SLOW_CHECK=1 to include a 92-second inspection timeout check. The second command saves through the website form. The last command reads the website's saved choice. The appearance tests need a server with GET and PUT /v1/appearance.
 
 For Apple picker tests, provide an invented EPUB called Paperboat.epub and a JPEG called Sunlight.jpg in the dedicated simulator’s Probe folder in Files. The EPUB must be distinct from the library. These tests cancel at the server preview. Run only the library, browse and appearance tests if the test provider is absent. Keep the test device free of personal files.
 

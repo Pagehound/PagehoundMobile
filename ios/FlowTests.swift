@@ -65,6 +65,10 @@ final class FlowTests: XCTestCase {
     back()
     hit("Activity")
     shot("Activity")
+    tap(
+      app.buttons.matching(NSPredicate(format: "label CONTAINS 'Read-along analysis'")).firstMatch)
+    XCTAssertTrue(app.buttons["Read with narration"].firstMatch.waitForExistence(timeout: 8))
+    back()
     hit("Account")
     hit("Account settings")
     shot("Settings")
@@ -89,28 +93,30 @@ final class FlowTests: XCTestCase {
     hit("Done")
   }
   @MainActor func chooseFixture(_ app: XCUIApplication, _ name: String) {
-    func hit(_ name: String) -> Bool {
-      let e = app.descendants(matching: .any).matching(
-        NSPredicate(format: "label BEGINSWITH[c] %@", name)
-      ).firstMatch
-      if e.waitForExistence(timeout: 2) {
-        e.tap()
-        Thread.sleep(forTimeInterval: 1)
-        return true
-      }
-      return false
+    // Files may reopen the fixture folder. The heading also has an actions
+    // button called "Probe", so match folder and file cells specifically.
+    func cell(_ title: String) -> XCUIElement {
+      app.cells.matching(NSPredicate(format: "label BEGINSWITH[c] %@", title)).firstMatch
     }
+    let file = cell(name)
+    if !file.waitForExistence(timeout: 6) {
+      let folder = cell("Probe")
+      if !folder.exists {
+        if app.buttons["Browse"].firstMatch.exists { app.buttons["Browse"].firstMatch.tap() }
+        let local = app.descendants(matching: .any).matching(
+          NSPredicate(format: "label BEGINSWITH 'On My i'")
+        ).firstMatch
+        if !folder.exists && local.waitForExistence(timeout: 2) { local.tap() }
+      }
+      if folder.waitForExistence(timeout: 2) { folder.tap() }
+    }
+    guard file.waitForExistence(timeout: 8) else {
+      capture("Fixture picker")
+      XCTFail("Missing fixture cell " + name)
+      return
+    }
+    file.tap()
     Thread.sleep(forTimeInterval: 1)
-    if !hit(name) {
-      if !hit("Probe") {
-        _ = hit("Browse")
-        if !hit("Probe") {
-          _ = hit("On My iPhone") || hit("On My iPad")
-          _ = hit("Probe")
-        }
-      }
-      XCTAssertTrue(hit(name))
-    }
     if app.buttons["Open"].firstMatch.exists { app.buttons["Open"].firstMatch.tap() }
     Thread.sleep(forTimeInterval: 1)
   }
@@ -212,6 +218,11 @@ final class FlowTests: XCTestCase {
     app.buttons["Back 15 seconds"].tap()
     app.buttons["Bookmark position"].tap()
     app.buttons["Switch to reading"].tap()
+    let choice = app.buttons["Start at listening position"].firstMatch
+    if choice.waitForExistence(timeout: 1) {
+      capture("Starting position")
+      choice.tap()
+    }
     XCTAssertTrue(app.staticTexts["High tide"].waitForExistence(timeout: 8))
     capture("Narration")
     if app.buttons["Show marker"].exists { app.buttons["Show marker"].tap() }

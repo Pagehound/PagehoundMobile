@@ -24,9 +24,10 @@ internal fun ServerTools() {
         return
     }
     var target by remember(grant) { mutableStateOf(client.fileTarget(grant.getString("url"))) }
-    var confirm by remember(grant) { mutableStateOf(false) }
-    if (confirm)
-        Confirm("Leave this page and choose a file?", { confirm = false }) { app.files(target) }
+    var pending by remember(grant) { mutableStateOf("") }
+    pending.takeIf { it.isNotEmpty() }?.let { destination ->
+        Confirm("Leave this page and choose a file?", { pending = "" }) { app.files(destination) }
+    }
     val context = LocalContext.current.applicationContext
     val runtime = remember {
         BrowserRuntime.runtime
@@ -68,8 +69,7 @@ internal fun ServerTools() {
                     val file = client.fileTarget(r.uri)
                     if (!bootstrap && app.grant === grant && app.client === client) {
                         if (file == "/upload") {
-                            target = file
-                            confirm = true
+                            pending = file
                         } else if (!allowed) error = "This page is outside server tools."
                         else if (file.isNotEmpty()) target = file
                         else if (
@@ -110,7 +110,7 @@ internal fun ServerTools() {
                     s: GeckoSession,
                     p: FilePrompt,
                 ): GeckoResult<PromptResponse>? {
-                    if (app.grant === grant && target.isNotEmpty()) confirm = true
+                    if (app.grant === grant && target.isNotEmpty()) pending = target
                     return GeckoResult.fromValue(p.dismiss())
                 }
             }
@@ -136,7 +136,7 @@ internal fun ServerTools() {
                 if (target == "/themes") "Choose theme file"
                 else if (target == "/upload") "Upload book" else "Choose image"
             ) {
-                confirm = true
+                pending = target
             }
         AndroidView(
             {

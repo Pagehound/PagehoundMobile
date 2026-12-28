@@ -1,6 +1,7 @@
 package mobile
 
 import (
+	"errors"
 	"math"
 	"slices"
 	"sort"
@@ -140,4 +141,81 @@ func (c *Client) Cue(audio string, seconds float64) int64 {
 		return -1
 	}
 	return p[2]*100001 + p[3]
+}
+
+func (b edition) unheld(m edition) bool {
+	return !b.MigrationHeld && !m.MigrationHeld && !b.ListeningHeld && !m.ListeningHeld && len(b.Held) == 0 && len(m.Held) == 0
+}
+
+func (c *Client) CanFollow(id string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	e := c.shelf.find(id)
+	if e == nil || e.Kind != "epub" || !c.shelf.Download || e.Follow == "apart" || e.MapID == "" {
+		return false
+	}
+	a := c.shelf.find(e.Pair)
+	return a != nil && a.Pair == id && a.MapID == e.MapID && a.Follow != "apart" && e.unheld(*a)
+}
+
+// StartAlong is explicit consent to move the other edition. Read the selected
+// place after draining the player. Verify the exact passage before writing.
+func (c *Client) StartAlong(id string, fromText bool) error {
+	c.writes.Lock()
+	defer c.writes.Unlock()
+	if c.stale.Load() || !c.CanFollow(id) {
+		return conflict
+	}
+	e, _ := c.item(id)
+	a, _ := c.item(e.Pair)
+	noMatch := errors.New("There’s no matching passage here. Try another position.")
+	if e.Place.Finished || a.Place.Finished || a.duration() <= 15 {
+		return errors.New("Both editions must be unfinished and have matching narration.")
+	}
+	if err := c.prepare(e, a); err != nil {
+		return err
+	}
+	index, para := 0, e.Place.Paragraph
+	if fromText {
+		if e.Place.Spine == nil {
+			return noMatch
+		}
+		index = *e.Place.Spine
+	} else {
+		cue := c.Cue(a.ID, a.Place.Seconds)
+		if cue < 0 {
+			return noMatch
+		}
+		index, para = int(cue/100001), int(cue%100001)
+	}
+	if _, err := c.Section(id, index); err != nil {
+		return err
+	}
+	word, ok := c.word(e, index, para)
+	if !ok {
+		return noMatch
+	}
+	var err error
+	if fromText {
+		c.mu.RLock()
+		mapped := false
+		if m := c.active; m != nil && m.ID == e.MapID {
+			i := sort.Search(len(m.Anchors), func(i int) bool { return m.Anchors[i][1] >= word })
+			mapped = i < len(m.Anchors) && m.Anchors[i][1] == word && a.duration()-float64(m.Anchors[i][0])/1000 >= 15
+		}
+		c.mu.RUnlock()
+		if !mapped {
+			return noMatch
+		}
+		err = c.change(e.ID, "place", "consent", 0, index, para)
+	} else {
+		err = c.change(a.ID, "place", "consent", a.Place.Seconds, 0, 0)
+	}
+	if err != nil {
+		return err
+	}
+	if updated, ok := c.item(id); !ok || !updated.Tied {
+		return noMatch
+	}
+	return nil
 }

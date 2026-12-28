@@ -107,6 +107,7 @@ struct Filters: Hashable {
   var applied: Bool { !(format + status + order + branch).isEmpty }
 }
 struct Directory: View {
+  @Environment(\.openServerTools) private var openServerTools
   @EnvironmentObject var app: Library
   @Environment(\.palette) var palette
   @Environment(\.horizontalSizeClass) var size
@@ -122,15 +123,15 @@ struct Directory: View {
   @State private var newest: [Tile] = []
   @State private var showFilters = false
   init(
-    s: Shelf, kind: String, group: String = "", heading: String = "", initialState: String = "",
-    initialOrder: String = "", home: Bool = false
+    s: Shelf, kind: String, group: String = "", heading: String = "", initial: Filters = Filters(),
+    home: Bool = false
   ) {
     self.s = s
     self.group = group
     self.heading = heading
     self.home = home
     _kind = State(initialValue: kind)
-    _filters = State(initialValue: Filters(status: initialState, order: initialOrder))
+    _filters = State(initialValue: initial)
   }
   var showHome: Bool { home && filters.query.isEmpty }
   var directory: Bool { group.isEmpty && kind != "Books" }
@@ -294,7 +295,7 @@ struct Directory: View {
       VStack(alignment: .leading) {
         if !profile.isEmpty { Text(profile).font(.custom("Literata-Regular", size: 16)) }
         if s.Tools && s.Metadata && !group.hasPrefix("name:") {
-          Button("Change portrait") { app.tools("/portraits/" + group) }
+          Button("Change portrait") { openServerTools("/portraits/" + group) }
         }
       }
     }.task(id: group) {
@@ -318,7 +319,7 @@ struct Directory: View {
           Button(b.Title) { app.path.append(.detail(b.id)) }.buttonStyle(.plain).font(
             .heading(size == .regular ? 36 : 25))
           Text(b.byline).font(.subheadline).foregroundStyle(.secondary)
-          if let a = s.audio(b), a.Place.Seconds > 0 {
+          if let a = s.book(r.RecentID), a.audio {
             if let ch = a.chapter(a.Place.Seconds), ch != a.Title { Text(ch).font(.subheadline) }
             Wave(progress: a.Place.Seconds / a.duration).frame(height: 30)
             Text(clock(a.duration - a.Place.Seconds) + " left").font(.footnote)
@@ -353,14 +354,16 @@ struct Directory: View {
     HStack {
       Text(name).font(.heading(24))
       Spacer()
-      Button("See all") { app.path.append(.group("Books", "", name, status, order)) }.frame(
+      Button("See all") {
+        app.path.append(.group("Books", "", name, Filters(status: status, order: order)))
+      }.frame(
         minHeight: 44)
     }
   }
   func grid(_ rows: [Tile]) -> some View {
     LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
       ForEach(rows) { row in
-        BookRow(s: s, item: row, kind: kind, directory: directory, list: listMode)
+        BookRow(s: s, item: row, kind: kind, directory: directory, list: listMode, filters: filters)
       }
     }
   }
@@ -369,6 +372,7 @@ private struct BookRow: View {
   @EnvironmentObject var app: Library
   @Environment(\.palette) var palette
   let s: Shelf, item: Tile, kind: String, directory: Bool, list: Bool
+  var filters = Filters()
   var b: Book? { directory ? nil : s.book(item.ID) }
   var art: some View {
     ZStack {
@@ -411,7 +415,12 @@ private struct BookRow: View {
   var body: some View {
     Button {
       if directory {
-        app.path.append(.group(kind, item.ID, item.Name, "", ""))
+        app.path.append(
+          .group(
+            kind, item.ID, item.Name,
+            Filters(
+              query: filters.query, format: filters.format, status: filters.status,
+              branch: filters.branch)))
       } else {
         app.path.append(.detail(item.ID))
       }
