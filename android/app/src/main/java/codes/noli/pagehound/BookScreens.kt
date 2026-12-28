@@ -3,7 +3,9 @@ package codes.noli.pagehound
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,10 +18,12 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
 import kotlin.math.*
 import kotlinx.coroutines.*
+import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun time(t: Double): String {
@@ -92,26 +96,288 @@ internal fun Wave(
 }
 
 @Composable
-internal fun Details(s: Shelf, b: Book) {
+internal fun BookButtons(
+    s: Shelf,
+    b: Book,
+    recent: Boolean? = null,
+    unavailable: (() -> Unit)? = null,
+) {
+    val e = s.ebook(b)
+    val a = s.audio(b)
+    val listening =
+        recent
+            ?: (a != null &&
+                (e == null ||
+                    !s.download ||
+                    (!a.place.optBoolean("Finished") &&
+                        (e.place.optBoolean("Finished") || a.played > e.played))))
+    Row(
+        Modifier.widthIn(max = 420.dp).fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (e != null && s.download)
+            FormatButton("Read", R.drawable.read_book, !listening) { app.read(e) }
+        if (a != null) FormatButton("Listen", R.drawable.headphones, listening) { app.listen(a) }
+        if (
+            a != null &&
+                e != null &&
+                s.download &&
+                (unavailable != null || app.client?.canFollow(e.id) == true)
+        )
+            Narration(e, a, false, unavailable = unavailable ?: { app.open(b) }) { start ->
+                FormatButton("Read with narration", R.drawable.narration, false, start)
+            }
+    }
+}
+
+@Composable
+internal fun BookMenu(s: Shelf, b: Book, choose: (String) -> Unit) {
+    val paired = s.ebook(b) != null && s.audio(b) != null && !app.offline
+    if (!s.download && !paired) return
+    var show by remember(b.id) { mutableStateOf(false) }
+    Box {
+        IconButton({ show = true }) { Icon(Icons.Default.MoreVert, "Book options") }
+        DropdownMenu(expanded = show, onDismissRequest = { show = false }) {
+            if (s.download)
+                DropdownMenuItem(
+                    text = { Text("Downloads") },
+                    onClick = {
+                        show = false
+                        choose("Downloads")
+                    },
+                )
+            if (paired)
+                DropdownMenuItem(
+                    text = { Text("Read-along settings") },
+                    onClick = {
+                        show = false
+                        choose("Read-along settings")
+                    },
+                )
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun RowScope.FormatButton(title: String, icon: Int, primary: Boolean, action: () -> Unit) {
+    Box(Modifier.weight(1f)) {
+        TooltipBox(
+            positionProvider =
+                TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+            tooltip = { PlainTooltip { Text(title) } },
+            state = rememberTooltipState(),
+        ) {
+            Surface(
+                onClick = action,
+                modifier = Modifier.fillMaxWidth().height(56.dp).semantics { role = Role.Button },
+                shape = RoundedCornerShape(16.dp),
+                color = if (primary) colors.primary else colors.primary.copy(alpha = .10f),
+                contentColor = if (primary) colors.surface else colors.primary,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        painterResource(icon),
+                        title,
+                        Modifier.size(if (icon == R.drawable.narration) 32.dp else 28.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RelatedRow(row: JSONObject, s: Shelf) {
+    val kind = row.getString("Kind")
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (kind == "Books") Heading(row.getString("Heading"), 23)
+        else
+            Row(
+                Modifier.fillMaxWidth()
+                    .clickable {
+                        app.browser.push(
+                            Section(kind, row.getString("Group"), row.getString("Name"))
+                        )
+                    }
+                    .heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) { Heading(row.getString("Heading"), 23) }
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.primary)
+            }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            items(row.list("Books"), key = { it.getString("ID") }) { tile ->
+                s.books[tile.getString("ID")]?.let { book ->
+                    val number = tile.getString("Number")
+                    val detail = if (number.isEmpty()) book.author else "Book " + number
+                    Column(
+                        Modifier.width(116.dp)
+                            .clickable { app.open(book, related = true) }
+                            .clearAndSetSemantics {
+                                contentDescription =
+                                    listOf(book.title, detail)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString()
+                                role = Role.Button
+                                onClick {
+                                    app.open(book, related = true)
+                                    true
+                                }
+                            },
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(Modifier.height(174.dp), contentAlignment = Alignment.BottomCenter) {
+                            Cover(book, Modifier.fillMaxWidth())
+                        }
+                        Text(
+                            book.title,
+                            fontFamily = display,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 22.sp,
+                        )
+                        Text(
+                            detail,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit) {
     val a = s.audio(b)
     val e = s.ebook(b)
     var cancelJob by remember { mutableStateOf(false) }
     if (cancelJob)
         Confirm("Cancel analysis for everyone?", { cancelJob = false }) {
-            app.edit(b.id, "analysis", "cancel")
+            e?.let { app.edit(it.id, "analysis", "cancel") }
         }
     var joining by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var separate by remember { mutableStateOf(false) }
-    val j = b.job
+    val j = e?.job
     val state = j?.getString("State")
-    LaunchedEffect(state, b.id) {
+    LaunchedEffect(state, e?.id) {
         if (state in listOf("queued", "running", "requested", "stopping"))
             while (isActive) {
                 delay(6000)
-                app.perform { it.poll(b.id) }
+                app.perform { it.poll(e?.id ?: b.id) }
             }
     }
+    if (panel != "") {
+        ModalBottomSheet(
+            onDismissRequest = { choose("") },
+            containerColor = colors.surface,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (panel == "Downloads" && s.download) DownloadPanel(b.id)
+                else if (panel == "Read-along settings" && e != null && a != null) {
+                    Heading(panel, 22)
+                    app.client?.narrationHelp(e.id)?.takeIf { it.isNotBlank() }?.let { Text(it) }
+                    if (!app.offline) {
+                        if (state != null && state != "complete") {
+                            Text(
+                                when (state) {
+                                    "complete" -> "Analysis complete"
+                                    "requested" -> "Awaiting approval"
+                                    "running" -> "Matching narration"
+                                    else -> state.replaceFirstChar { it.uppercase() }
+                                }
+                            )
+                            if (state == "running" || state == "paused") {
+                                val pct = j.getInt("Progress")
+                                LinearProgressIndicator({ pct / 100f }, Modifier.fillMaxWidth())
+                                Hint("$pct%")
+                            }
+                            j.optString("Note").takeIf { it.isNotBlank() }?.let { Hint(it) }
+                        }
+                        val mapped = e.raw.getString("MapID").isNotEmpty()
+
+                        FlowRow {
+                            val actions =
+                                when (state) {
+                                    null,
+                                    "canceled" -> listOf("start")
+                                    "running",
+                                    "queued" -> listOf("pause", "cancel")
+                                    "paused" -> listOf("resume", "cancel")
+                                    "failed" ->
+                                        if (j.optString("Cause") == "mismatch") listOf("again")
+                                        else listOf("retry", "again")
+                                    "requested" -> listOf("approve", "cancel")
+                                    "complete" -> listOf("again")
+                                    else -> emptyList()
+                                }
+                            actions
+                                .filter { s.analyze || it == "start" || it == "again" }
+                                .forEach { op ->
+                                    Action(
+                                        when (op) {
+                                            "start" ->
+                                                if (s.analyze) "Analyze editions"
+                                                else "Request analysis"
+                                            "again" -> "Analyze again"
+                                            else -> op.replaceFirstChar { it.uppercase() }
+                                        }
+                                    ) {
+                                        if (op == "cancel") cancelJob = true
+                                        else app.edit(e.id, "analysis", op)
+                                    }
+                                }
+                        }
+                        if (mapped) {
+                            val mode = e.raw.getString("Follow")
+                            Text("Reading and listening")
+                            FlowRow {
+                                listOf(
+                                        "ask" to "Ask me",
+                                        "apart" to "Separate",
+                                        "together" to "Together",
+                                    )
+                                    .forEach { (value, label) ->
+                                        FilterChip(
+                                            mode == value,
+                                            { app.edit(e.id, "follow", value) },
+                                            { Text(label) },
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                    }
+                            }
+                        }
+                    }
+                }
+                Action("Done") { choose("") }
+            }
+        }
+    }
+    var expanded by remember { mutableStateOf(false) }
+    val client = app.client ?: return
+    val rows by
+        produceState<List<JSONObject>?>(null, client, s, b.id) {
+            value = withContext(Dispatchers.Default) { JSONArray(client.related(b.id)).objects() }
+        }
+    val notice by
+        produceState("", client, b.id) {
+            while (isActive && s.download) {
+                value = withContext(Dispatchers.IO) { client.downloadAlert(b.id) }
+                delay(3000)
+            }
+        }
     LazyColumn(
         pad.widthIn(max = 840.dp).fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -126,28 +392,62 @@ internal fun Details(s: Shelf, b: Book) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Heading(b.title, 28)
                     Hint(b.author)
-                    if (b.raw.getString("Series").isNotBlank()) Hint(b.raw.getString("Series"))
-                    val listening = a != null && (e == null || !s.download || a.played > e.played)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (listening && a != null) Action("Listen", true) { app.listen(a) }
-                        if (e != null && s.download) Action("Read", !listening) { app.read(e) }
-                        if (!listening && a != null) Action("Listen") { app.listen(a) }
-                    }
+                    val series = b.raw.getString("Series")
+                    val number = b.raw.getString("Number")
+                    if (series.isNotBlank())
+                        Hint(series + if (number.isBlank()) "" else " · Book " + number)
+                    if (a != null && a.seconds > 0 && !a.place.optBoolean("Finished"))
+                        Text(
+                            a.location,
+                            color = colors.primary,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                 }
             }
         }
+        item { BookButtons(s, b, unavailable = { choose("Read-along settings") }) }
+        if (!app.offline && listOfNotNull(e, a).any { it.raw.list("Held").isNotEmpty() })
+            item { PlaceDecision(s, b) }
         if (e != null && !s.download)
             item {
                 Hint(
                     "Reading requires download permission on Pagehound. Ask the server administrator for access."
                 )
             }
-        if (s.download) item { DownloadPanel(b.id) }
-        if (app.offline) {
-            if (e != null && a != null && e.raw.optString("MapID").isNotBlank())
-                item { Narration(e, a, false) }
-            return@LazyColumn
-        }
+        if (notice.isNotBlank()) item { Action(notice) { app.route = "downloads" } }
+        if (!app.offline && state == "failed")
+            item { Action("Narration needs attention") { choose("Read-along settings") } }
+        val description = b.raw.getString("Description")
+        if (description.isNotBlank())
+            item {
+                Column {
+                    Text(
+                        description,
+                        fontFamily = reading,
+                        lineHeight = 26.sp,
+                        maxLines = if (expanded || description.length <= 190) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (description.length > 190)
+                        Action(if (expanded) "Less" else "More") { expanded = !expanded }
+                }
+            }
+        rows?.forEach { row -> item { RelatedRow(row, s) } }
+        if (rows?.isEmpty() == true && a != null && a.chapters.isNotEmpty())
+            item {
+                var chapters by remember { mutableStateOf(false) }
+                Column {
+                    Action(if (chapters) "Hide chapters" else "Chapters") { chapters = !chapters }
+                    if (chapters)
+                        a.chapters.forEachIndexed { i, ch ->
+                            Action(ch.optString("Title").ifEmpty { "Chapter " + (i + 1) }) {
+                                app.listen(a, ch.getDouble("Start"))
+                            }
+                        }
+                }
+            }
+        if (app.offline) return@LazyColumn
+        item { HorizontalDivider() }
         item {
             val rating = b.raw.getInt("Rating")
             FlowRow {
@@ -162,83 +462,6 @@ internal fun Details(s: Shelf, b: Book) {
             }
         }
         item { Organize(s, b) }
-        if (a != null && e != null)
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Heading("Read along")
-                    if (state != null) {
-                        Text(
-                            when (state) {
-                                "complete" -> "Analysis complete"
-                                "requested" -> "Awaiting approval"
-                                "running" -> "Matching narration"
-                                else -> state.replaceFirstChar { it.uppercase() }
-                            }
-                        )
-                        if (state == "running" || state == "paused") {
-                            val pct = j.getInt("Progress")
-                            LinearProgressIndicator({ pct / 100f }, Modifier.fillMaxWidth())
-                            Hint("$pct%")
-                        }
-                        j.optString("Note").takeIf { it.isNotBlank() }?.let { Hint(it) }
-                    }
-                    val mapped = b.raw.getString("MapID").isNotEmpty()
-                    if (app.client?.canFollow(e.id) == true) Narration(e, a, false)
-                    FlowRow {
-                        val actions =
-                            when (state) {
-                                null,
-                                "canceled" -> listOf("start")
-                                "running",
-                                "queued" -> listOf("pause", "cancel")
-                                "paused" -> listOf("resume", "cancel")
-                                "failed" ->
-                                    if (j.optString("Cause") == "mismatch") listOf("again")
-                                    else listOf("retry", "again")
-                                "requested" -> listOf("approve", "cancel")
-                                "complete" -> listOf("again")
-                                else -> emptyList()
-                            }
-                        actions
-                            .filter { s.analyze || it == "start" || it == "again" }
-                            .forEach { op ->
-                                Action(
-                                    when (op) {
-                                        "start" ->
-                                            if (s.analyze) "Analyze editions"
-                                            else "Request analysis"
-                                        "again" -> "Analyze again"
-                                        else -> op.replaceFirstChar { it.uppercase() }
-                                    }
-                                ) {
-                                    if (op == "cancel") cancelJob = true
-                                    else app.edit(b.id, "analysis", op)
-                                }
-                            }
-                    }
-                    if (mapped) {
-                        val mode = b.raw.getString("Follow")
-                        Text("Reading and listening")
-                        FlowRow {
-                            listOf(
-                                    "ask" to "Ask me",
-                                    "apart" to "Separate",
-                                    "together" to "Together",
-                                )
-                                .forEach { (value, label) ->
-                                    FilterChip(
-                                        mode == value,
-                                        { app.edit(b.id, "follow", value) },
-                                        { Text(label) },
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                }
-                        }
-                    }
-                }
-            }
-        if (b.raw.getString("Description").isNotBlank())
-            item { Text(b.raw.getString("Description"), fontFamily = reading, lineHeight = 26.sp) }
         val marks = listOfNotNull(e, a).flatMap { book -> book.marks.map { book to it } }
         for (book in listOfNotNull(e, a)) item { UndoMark(book) }
         if (marks.isNotEmpty()) item { Heading("Bookmarks") }
@@ -311,11 +534,20 @@ internal fun Details(s: Shelf, b: Book) {
 }
 
 @Composable
-private fun Narration(e: Book, a: Book, switching: Boolean) {
+private fun Narration(
+    e: Book,
+    a: Book,
+    switching: Boolean,
+    unavailable: () -> Unit = {},
+    content: @Composable (() -> Unit) -> Unit = { action ->
+        Action("Switch to reading", onClick = action)
+    },
+) {
     var choosing by remember(e.id) { mutableStateOf(false) }
-    Action(if (switching) "Switch to reading" else "Read with narration", !switching) {
-        if (app.client?.canFollow(e.id) != true) app.read(e)
-        else if (
+    content {
+        if (app.client?.canFollow(e.id) != true) {
+            if (switching) app.read(e) else unavailable()
+        } else if (
             !app.offline &&
                 !e.raw.getBoolean("Tied") &&
                 e.place.optLong("Revision") > 0 &&

@@ -206,21 +206,29 @@ struct PlayerScreen: View {
 struct Narration: View {
   @EnvironmentObject var app: Library
   let e: Book, a: Book, switching: Bool
+  var unavailable: () -> Void = {}
   @State private var choosing = false
+  func start() {
+    guard app.client?.canFollow(e.id) == true else {
+      if switching { app.read(e) } else { unavailable() }
+      return
+    }
+    if !app.offline && !e.Tied && e.Place.Revision > 0 && e.Place.Spine != nil
+      && !e.Place.Finished
+      && !a.Place.Finished
+    {
+      choosing = true
+    } else {
+      app.read(e, along: true)
+      if !switching { app.listen(a, show: false) }
+    }
+  }
   var body: some View {
-    Button(switching ? "Switch to reading" : "Read with narration") {
-      guard app.client?.canFollow(e.id) == true else {
-        app.read(e)
-        return
-      }
-      if !app.offline && !e.Tied && e.Place.Revision > 0 && e.Place.Spine != nil
-        && !e.Place.Finished
-        && !a.Place.Finished
-      {
-        choosing = true
+    Group {
+      if switching {
+        Button("Switch to reading", action: start)
       } else {
-        app.read(e, along: true)
-        if !switching { app.listen(a, show: false) }
+        FormatButton(title: "Read with narration", icon: "narration", action: start)
       }
     }.confirmationDialog(
       "Where should narration start?", isPresented: $choosing, titleVisibility: .visible

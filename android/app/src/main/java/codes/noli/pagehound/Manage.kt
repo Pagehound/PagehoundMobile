@@ -261,6 +261,26 @@ private fun Metadata(b: Book, dismiss: () -> Unit) {
 }
 
 @Composable
+internal fun PlaceDecision(s: Shelf, b: Book) {
+    Column {
+        for (ed in listOfNotNull(s.ebook(b), s.audio(b))) {
+            val r = ed.raw
+            r.list("Held").firstOrNull()?.let { held ->
+                Heading("Where should listening resume?", 20)
+                FlowRow {
+                    for (op in listOf("keep", "accept")) Action(
+                        if (op == "keep") "Keep " + time(ed.seconds)
+                        else "Use " + time(held.getDouble("Seconds"))
+                    ) {
+                        app.manage(op, ed.id, held.getString("ID"), base = held.getLong("Revision"))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun Organize(s: Shelf, b: Book) {
     val editions = listOfNotNull(s.ebook(b), s.audio(b))
     val tools = s.data.optBoolean("NativeManage")
@@ -346,17 +366,6 @@ internal fun Organize(s: Shelf, b: Book) {
             val r = ed.raw
             val p = ed.place
             val label = if (ed.audio) "Audiobook" else "Ebook"
-            r.list("Held").firstOrNull()?.let { held ->
-                Heading("Where should listening resume?", 20)
-                FlowRow {
-                    for (op in listOf("keep", "accept")) Action(
-                        if (op == "keep") "Keep " + time(ed.seconds)
-                        else "Use " + time(held.getDouble("Seconds"))
-                    ) {
-                        app.manage(op, ed.id, held.getString("ID"), base = held.getLong("Revision"))
-                    }
-                }
-            }
             if (show == "editions")
                 key(ed.id) {
                     var editing by remember { mutableStateOf(false) }
@@ -516,7 +525,6 @@ internal fun Jobs(s: Shelf) {
                     if (state in listOf("running", "queued", "paused")) {
                         val n = j.getInt("Progress")
                         LinearProgressIndicator({ n / 100f }, Modifier.fillMaxWidth())
-                        Hint("$n%")
                     }
                 }
             }
@@ -587,12 +595,10 @@ internal fun Account(s: Shelf) {
             }
         }
         item {
-            Heading("Libraries", 22)
-            d.list("Libraries").forEach { lib ->
-                val books =
-                    s.books.values.filter { it.raw.getString("Library") == lib.getString("ID") }
-                Text(lib.getString("Name"))
-                Hint("${books.count{!it.audio}} ebooks, ${books.count{it.audio}} audiobooks")
+            var show by remember { mutableStateOf(false) }
+            if (d.list("Libraries").isNotEmpty()) {
+                Action(if (show) "Hide libraries" else "Libraries") { show = !show }
+                if (show) d.list("Libraries").forEach { lib -> Text(lib.getString("Name")) }
             }
         }
         if (!d.optBoolean("NativeManage"))

@@ -229,7 +229,13 @@ internal object Library {
     var unconfirmed by mutableStateOf("")
     private var epoch = 0
 
-    fun open(b: Book) {
+    private val visited = ArrayDeque<String>()
+
+    fun open(b: Book, related: Boolean = false) {
+        if (related && route == "book") {
+            if (visited.size >= 64) visited.removeFirst()
+            visited.addLast(selected)
+        } else visited.clear()
         selected = b.id
         route = "book"
     }
@@ -237,6 +243,16 @@ internal object Library {
     fun back() {
         when (route) {
             "home" -> browser.back()
+            "book" -> {
+                while (visited.isNotEmpty()) {
+                    val previous = visited.removeLast()
+                    if (shelf?.books?.containsKey(previous) == true) {
+                        selected = previous
+                        return
+                    }
+                }
+                route = "home"
+            }
             "read",
             "player" -> route = returnTo
             "appearance",
@@ -476,6 +492,7 @@ internal object Library {
         speed = 1f
         search = ""
         selected = ""
+        visited.clear()
         section = 0
         para = 0
         saveJump = false

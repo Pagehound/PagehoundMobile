@@ -109,7 +109,15 @@ internal fun Destinations() {
                     state.tab == title,
                     { state.select(title) },
                     { Icon(painterResource(icon), null) },
-                    label = { Text(title, fontSize = 11.sp, maxLines = 1) },
+                    label = { Text(title, fontSize = 12.sp, maxLines = 1) },
+                    colors =
+                        NavigationBarItemDefaults.colors(
+                            selectedIconColor = colors.primary,
+                            selectedTextColor = colors.primary,
+                            unselectedIconColor = colors.onSurface.copy(alpha = .72f),
+                            unselectedTextColor = colors.onSurface.copy(alpha = .72f),
+                            indicatorColor = colors.primary.copy(alpha = .10f),
+                        ),
                 )
             }
     }
@@ -303,28 +311,27 @@ private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
                     "Section " +
                         ((s.books[row.optString("RecentID")] ?: b).place.optInt("Spine") + 1)
                 )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (listening && a != null) Action("Listen", true) { app.listen(a) }
-                if (!b.audio && s.download) Action("Read", !listening) { app.read(b) }
-                if (!listening && a != null) Action("Listen") { app.listen(a) }
-            }
+            if (wide) BookButtons(s, b, listening)
         }
     }
-    val open = Modifier.fillMaxWidth().clickable { app.open(b) }
-    if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.35f && !wide)
-        Column(open, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Cover(b, Modifier.width(142.dp))
-            words()
-        }
-    else
-        Row(
-            open,
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            Cover(b, Modifier.width(if (wide) 184.dp else 120.dp))
-            Box(Modifier.weight(1f)) { words() }
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        val open = Modifier.fillMaxWidth().clickable { app.open(b) }
+        if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.35f && !wide)
+            Column(open, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Cover(b, Modifier.width(142.dp))
+                words()
+            }
+        else
+            Row(
+                open,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                Cover(b, Modifier.width(if (wide) 184.dp else 120.dp))
+                Box(Modifier.weight(1f)) { words() }
+            }
+        if (!wide) BookButtons(s, b, listening)
+    }
 }
 
 @Composable
@@ -442,7 +449,11 @@ internal fun Browser(s: Shelf) {
     val c = app.client ?: return
     val home = nav.tab == "Home" && nav.stack.isEmpty()
     val directory = p.group == "" && p.kind != "Books"
-    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 700
+    val wide =
+        with(androidx.compose.ui.platform.LocalDensity.current) {
+            androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() >=
+                700.dp
+        }
     if (nav.tab == "Activity" && nav.stack.isEmpty()) {
         Column(pad.widthIn(max = 1080.dp)) {
             Masthead()
@@ -617,7 +628,7 @@ internal fun Browser(s: Shelf) {
                         }
                     }
                 }
-                if (!showHome)
+                if (!showHome && (query + p.format + p.status + p.branch + p.order).isNotBlank())
                     Hint(
                         "${data.size} " +
                             (if (directory)

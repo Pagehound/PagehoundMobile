@@ -47,6 +47,8 @@ final class FlowTests: XCTestCase {
     Thread.sleep(forTimeInterval: 1)
     tap(app.navigationBars.buttons.firstMatch)
     tap(app.buttons["Bracken"].firstMatch)
+    tap(app.buttons["Book options"])
+    tap(app.buttons["Downloads"])
     func save(_ name: String) {
       let remove = app.buttons["Remove " + name].firstMatch
       if remove.waitForExistence(timeout: 2) { return }
@@ -65,6 +67,9 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 10))
     capture("Offline library")
     tap(app.buttons["Bracken"].firstMatch)
+    XCTAssertTrue(app.buttons["Read with narration"].waitForExistence(timeout:8))
+    Thread.sleep(forTimeInterval:0.75)
+    capture("Offline details")
     tap(app.buttons["Read with narration"])
     XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 12))
     XCTAssertTrue(app.staticTexts["High tide"].firstMatch.waitForExistence(timeout: 8))
@@ -180,6 +185,11 @@ final class FlowTests: XCTestCase {
     hit("Home")
     hit("Bracken")
     shot("Details")
+    XCTAssertFalse(app.staticTexts["On this device"].exists)
+    hit("Sea Glass")
+    XCTAssertTrue(app.staticTexts["Sea Glass"].firstMatch.waitForExistence(timeout: 6))
+    XCTAssertFalse(app.buttons["Read with narration"].exists)
+    back()
     let manage = app.buttons["Manage editions"].firstMatch
     tap(manage)
     shot("Edition")
@@ -334,9 +344,12 @@ final class FlowTests: XCTestCase {
     let server = app.textFields["Server"]
     capture("Shelf")
     app.buttons["Bracken"].firstMatch.tap()
+    tap(app.buttons["Book options"])
+    tap(app.buttons["Read-along settings"])
     let together = app.buttons["Together"].firstMatch
     XCTAssertTrue(together.waitForExistence(timeout: 8))
     if !together.isSelected { together.tap() }
+    tap(app.buttons["Done"])
     app.navigationBars.buttons.firstMatch.tap()
     app.buttons["Listen"].tap()
     XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 15))

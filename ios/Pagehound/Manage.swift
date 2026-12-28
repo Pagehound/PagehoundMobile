@@ -247,6 +247,25 @@ private struct CollectionLinks: View {
     }
   }
 }
+struct PlaceDecision: View {
+  @EnvironmentObject var app: Library
+  let s: Shelf, b: Book
+  var body: some View {
+    let editions = [s.ebook(b), s.audio(b)].compactMap { $0 }
+    ForEach(editions) { ed in
+      if let h = ed.Held?.first {
+        Text("Where should listening resume?").font(.heading(20))
+        HStack {
+          Button("Keep " + clock(ed.Place.Seconds)) {
+            app.manage("keep", ed.ID, h.ID, "", h.Revision)
+          }
+          Button("Use " + clock(h.Seconds)) { app.manage("accept", ed.ID, h.ID, "", h.Revision) }
+        }
+      }
+    }
+
+  }
+}
 struct Organize: View {
   @EnvironmentObject var app: Library
   let s: Shelf, b: Book
@@ -275,17 +294,6 @@ struct Organize: View {
               && !editions.contains {
                 $0.MigrationHeld || $0.ListeningHeld || !($0.Held ?? []).isEmpty
               })
-        }
-      }
-      ForEach(editions) { ed in
-        if let h = ed.Held?.first {
-          Text("Where should listening resume?").font(.heading(20))
-          HStack {
-            Button("Keep " + clock(ed.Place.Seconds)) {
-              app.manage("keep", ed.ID, h.ID, "", h.Revision)
-            }
-            Button("Use " + clock(h.Seconds)) { app.manage("accept", ed.ID, h.ID, "", h.Revision) }
-          }
         }
       }
       ScrollView(.horizontal, showsIndicators: false) {
@@ -450,14 +458,11 @@ struct Account: View {
             isOn: Binding(
               get: { s.MarkRead },
               set: { app.manage("finishPreference", "", String($0), "", s.FinishRevision) }))
-          Text("Libraries").font(.heading(22))
-          ForEach(s.Libraries ?? []) { lib in
-            let books = s.Items.filter { $0.Library == lib.ID }
-            VStack(alignment: .leading) {
-              Text(lib.Name)
-              Text(
-                "\(books.filter{!$0.audio}.count) ebooks, \(books.filter{$0.audio}.count) audiobooks"
-              ).foregroundStyle(.secondary)
+          if let libraries = s.Libraries, !libraries.isEmpty {
+            DisclosureGroup("Libraries") {
+              ForEach(libraries) { lib in
+                Text(lib.Name).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+              }
             }
           }
           if s.NativeManage {
@@ -529,8 +534,7 @@ struct Activity: View {
                   Text(b.Title).font(.heading(23))
                   Text(j.Expired ? "Expired" : j.State.capitalized)
                   if ["running", "paused", "queued"].contains(j.State) {
-                    ProgressView(value: Double(j.Progress), total: 100).accessibilityHidden(true)
-                    Text("\(j.Progress)%")
+                    ProgressView(value: Double(j.Progress), total: 100)
                   }
                 }.frame(maxWidth: .infinity, alignment: .leading)
               }.contentShape(Rectangle())

@@ -115,6 +115,9 @@ func TestIsolatedDownloads(t *testing.T) {
 		t.Fatal("unexpected login")
 	}
 	defer local.Close()
+	if related := local.Related(e.ID); !strings.Contains(related, "More in Salt Coast") || !strings.Contains(related, "Sea Glass") || strings.Contains(related, "Bracken") {
+		t.Fatal("offline suggestions", related)
+	}
 	if data, err := local.Cover(e.ID); err != nil || len(data) == 0 {
 		t.Fatal("no offline cover", err)
 	}
@@ -136,6 +139,9 @@ func TestIsolatedDownloads(t *testing.T) {
 	c = open("reader")
 	if c.cache.Load().Settings != (policy{}) {
 		t.Fatal("settings lost")
+	}
+	if !strings.Contains(c.DownloadAlert(a.ID), "Review") {
+		t.Fatal("missing place warning")
 	}
 	check(c.ResolveDownload(e.ID, "device"))
 	if strings.Contains(c.Downloads(""), "\"Changed\":true") {

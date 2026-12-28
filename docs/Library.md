@@ -80,3 +80,11 @@ These decisions take precedence over the sketches above.
 The shared client sends bearer-authenticated JSON, binary chunks or multipart input to the same HTTPS origin. It refuses redirects and limits response and image sizes. Server previews use only the current nonce. Book uploads read the selected document in place. No automatic write retry on a lost response.
 
 Downloaded files use authorized /v1/files ranges. Verify Content-Range, ETag and Pagehound’s digest of the byte count and per-block hashes. Write into a generation-specific staging directory and publish after all tracks verify. Maps use /v1/maps and must match reciprocal IDs, generations, profile and timing bounds. No local alignment. See [storage and synchronization](../README.md#downloads).
+
+## Book details
+
+The open book, headphones and headphones over an open book mean Read, Listen and Read with narration. Long press for the name of a control. Book options opens Downloads or Read-along settings. Use the latter for matching, approval, retries and the reading and listening mode. A missing match opens an explanation. It never changes a place by itself.
+
+The next shelf starts at the following available volume and wraps around. Select the shelf heading for the full list. Series, author and genre matches use the same rules as Library. Only saved editions appear offline. The fallback shelf shows other available books. Titles, covers, descriptions and chapter names come from Pagehound.
+
+Ratings, collections, edition management and pairing are further down the page. Bookmarks and decisions about conflicting places stay visible. File details and automatic transfers live in Downloads. Account holds library names and server controls. Activity shows progress only for unfinished work.

@@ -517,3 +517,31 @@ func (c *Client) Downloads(id string) string {
 	}
 	return encode(v)
 }
+
+// DownloadAlert is the only storage status shown outside Downloads.
+func (c *Client) DownloadAlert(id string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	if !s.owns() {
+		return ""
+	}
+	b := c.shelf.find(id)
+	var pending, paired bool
+	if b != nil {
+		_, pending = s.Pending[b.ID]
+		_, paired = s.Pending[b.Pair]
+	}
+	if !s.local && len(s.Pending) > 0 && (id == "" || pending || paired) {
+		return "Review your offline place in Downloads"
+	}
+	if s.notice != "" {
+		return s.notice
+	}
+	if s.Until-time.Now().Unix() < 86400 && len(s.Books) > 0 {
+		return "Sign in soon to keep your downloads available."
+	}
+	return ""
+}

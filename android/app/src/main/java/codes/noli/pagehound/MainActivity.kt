@@ -224,7 +224,7 @@ private fun Pagehound() {
                             AlertDialog(
                                 onDismissRequest = { app.confirming = null },
                                 title = { Text("Sign out and remove downloads?") },
-                                text = { Text("$n unsynced places will be lost.") },
+                                text = { if (n > 0) Text("Unsynced places will be lost.") },
                                 confirmButton = {
                                     Action("Sign out and remove downloads") {
                                         app.logout(erase = true)
@@ -239,6 +239,7 @@ private fun Pagehound() {
                             )
                         }
                         val b = s.books[app.selected]
+                        var panel by remember(b?.id, app.route) { mutableStateOf("") }
                         val active = s.books[app.current]
                         val back = { app.back() }
                         BackHandler(app.route != "home" || app.browser.stack.isNotEmpty(), back)
@@ -251,6 +252,7 @@ private fun Pagehound() {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                                 }
                                 Spacer(Modifier.weight(1f))
+                                if (app.route == "book" && b != null) BookMenu(s, b) { panel = it }
                                 if (app.route == "tools") {
                                     if (!app.toolBusy) Action("Done") { app.finishTools() }
                                 }
@@ -287,7 +289,8 @@ private fun Pagehound() {
                             when {
                                 app.route == "downloads" -> DownloadSettings()
                                 app.route == "appearance" -> app.appearance.Screen()
-                                app.route == "book" && b != null -> Details(s, b)
+                                app.route == "book" && b != null ->
+                                    key(b.id) { Details(s, b, panel) { panel = it } }
                                 app.route == "read" && b != null -> Reader(s, b)
                                 app.route == "player" && active != null -> PlayerScreen(s, active)
                                 app.route == "account" -> Account(s)

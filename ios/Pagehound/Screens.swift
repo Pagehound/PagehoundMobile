@@ -105,7 +105,7 @@ private struct Shell: View {
     .environment(\.palette, palette)
     .environment(\.colorScheme, appearance.dark(system) ? .dark : .light)
     .confirmationDialog(
-      "Sign out and remove downloads? \(app.pendingCount) unsynced places will be lost.",
+      "Sign out and remove downloads?\(app.pendingCount>0 ? " Unsynced places will be lost." : "")",
       isPresented: $app.confirmExit, titleVisibility: .visible
     ) {
       Button("Sign out and remove downloads", role: .destructive) { app.logout(erase: true) }
@@ -182,7 +182,7 @@ private struct SignIn: View {
               Button("Open downloads") { app.useDownloads() }.buttonStyle(.bordered).controlSize(
                 .large)
               Text(
-                "Signing into another account removes these downloads and \(unsynced) unsynced places."
+                "Signing in to another account removes these downloads\(unsynced>0 ? " and any unsynced places" : "")."
               ).font(.footnote).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -271,42 +271,133 @@ struct Cover: View {
 }
 
 struct BookButtons: View {
-  @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
-  let s: Shelf
-  let b: Book
+  let s: Shelf, b: Book
   var recent: Book? = nil
-  private var preferRead: Bool {
-    guard s.Download, let e = s.ebook(b) else { return false }
-    guard let a = s.audio(b) else { return true }
-    if let recent { return !recent.audio }
-    return !e.Place.Finished && e.Place.Updated > 0
-      && (a.Place.Finished || e.Place.Updated >= a.Place.Updated)
-  }
-  @ViewBuilder var links: some View {
-    if let e = s.ebook(b), s.Download {
-      if preferRead {
-        Button("Read") { app.read(e) }.buttonStyle(.borderedProminent).foregroundStyle(
-          palette.paper)
-      } else {
-        Button("Read") { app.read(e) }.buttonStyle(.bordered)
-      }
-    }
-    if let a = s.audio(b) {
-      if preferRead {
-        Button("Listen") { app.listen(a) }.buttonStyle(.bordered)
-      } else {
-        Button("Listen") { app.listen(a) }.buttonStyle(.borderedProminent).foregroundStyle(
-          palette.paper)
-      }
-    }
+  var unavailable: (() -> Void)? = nil
+  private var ebook: Book? { s.Download ? s.ebook(b) : nil }
+  private var audio: Book? { s.audio(b) }
+  private var listenFirst: Bool {
+    guard let a = audio, let e = ebook else { return audio != nil }
+    if let recent { return recent.audio }
+    return !a.Place.Finished && (e.Place.Finished || a.Place.Updated > e.Place.Updated)
   }
   var body: some View {
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: 8) { links }.fixedSize()
-      VStack(alignment: .leading, spacing: 8) { links }
-    }.buttonBorderShape(.capsule).controlSize(.regular).frame(minHeight: 44)
+    HStack(spacing: 12) {
+      if let e = ebook {
+        FormatButton(title: "Read", icon: "read_book", primary: !listenFirst) { app.read(e) }
+      }
+      if let a = audio {
+        FormatButton(title: "Listen", icon: "headphones", primary: listenFirst) { app.listen(a) }
+      }
+      if let e = ebook, let a = audio, unavailable != nil || app.client?.canFollow(e.id) == true {
+        Narration(
+          e: e, a: a, switching: false,
+          unavailable: unavailable ?? { app.path.append(.detail(b.id)) })
+      }
+    }.frame(maxWidth: 420)
   }
+}
+
+struct FormatButton: View {
+  @Environment(\.palette) private var palette
+  let title: String
+  let icon: String
+  var primary = false
+  let action: () -> Void
+  var body: some View {
+    Button(action: action) {
+      let side: CGFloat = icon == "narration" ? 32 : 28
+      Image(icon).renderingMode(.template).resizable().frame(width: side, height: side)
+        .foregroundStyle(primary ? palette.paper : palette.spruce)
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .background(
+          primary ? palette.spruce : palette.spruce.opacity(0.10), in: .rect(cornerRadius: 16)
+        )
+        .contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityLabel(title)
+      .contextMenu { Button(title, action: action) }
+  }
+}
+
+private struct RelatedShelf: Decodable, Identifiable {
+  let Kind, Group, Name, Heading: String
+  let Books: [Tile]
+  var id: String { Kind + Group }
+}
+
+private struct RelatedBooks: View {
+  @EnvironmentObject var app: Library
+  @Environment(\.palette) var palette
+  let s: Shelf, b: Book
+  @State private var rows: [RelatedShelf]?
+  @ScaledMetric private var width: CGFloat = 116
+  var body: some View {
+    ForEach(rows ?? []) { row in
+      VStack(alignment: .leading, spacing: 12) {
+        if row.Kind == "Books" {
+          Text(row.Heading).font(.heading(23))
+        } else {
+          Button {
+            app.path.append(.group(row.Kind, row.Group, row.Name, Filters()))
+          } label: {
+            HStack {
+              Text(row.Heading).font(.heading(23)).foregroundStyle(palette.ink)
+                .multilineTextAlignment(.leading)
+              Spacer()
+              Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
+            }.frame(minHeight: 44).contentShape(Rectangle())
+          }.accessibilityHint("Show all")
+        }
+        ScrollView(.horizontal, showsIndicators: false) {
+          LazyHStack(alignment: .top, spacing: 16) {
+            ForEach(row.Books) { tile in
+              if let other = s.book(tile.ID) {
+                Button {
+                  app.path.append(.detail(other.id))
+                } label: {
+                  VStack(alignment: .leading, spacing: 5) {
+                    Cover(b: other).frame(height: min(width, 176) * 1.5, alignment: .bottom)
+                      .padding(.bottom, 4)
+                    Text(other.Title).font(.heading(17)).lineLimit(2).multilineTextAlignment(
+                      .leading)
+                    Text(tile.Number.isEmpty ? other.byline : "Book " + tile.Number)
+                      .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
+                      .multilineTextAlignment(.leading)
+                  }.frame(width: min(width, 176), alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(other.Title)
+                  .accessibilityValue(tile.Number.isEmpty ? other.byline : "Book " + tile.Number)
+              }
+            }
+          }
+        }
+      }
+    }
+    if rows?.isEmpty == true, let audio = s.audio(b), let chapters = audio.Chapters,
+      !chapters.isEmpty
+    {
+      DisclosureGroup("Chapters") {
+        ForEach(chapters.indices, id: \.self) { i in
+          let ch = chapters[i]
+          Button(ch.Title.isEmpty ? "Chapter \(i+1)" : ch.Title) { app.listen(audio, at: ch.Start) }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        }
+      }
+    }
+    Color.clear.frame(height: 0).task(id: app.revision) {
+      guard let c = app.client else { return }
+      let key = b.ID
+      let result = await Task.detached(priority: .userInitiated) { c.related(key) }.value
+      guard !Task.isCancelled, app.client === c else { return }
+      rows = try? JSONDecoder().decode([RelatedShelf].self, from: Data(result.utf8))
+    }
+  }
+}
+
+private enum BookPanel: String, Identifiable {
+  case downloads = "Downloads"
+  case matching = "Read-along settings"
+  var id: String { rawValue }
 }
 
 struct Details: View {
@@ -315,12 +406,17 @@ struct Details: View {
   let s: Shelf
   let b: Book
   @Environment(\.dynamicTypeSize) private var typeSize
+  @State private var panel: BookPanel?
+  @State private var expanded = false
+  @State private var alert = ""
+  private var ebook: Book? { s.ebook(b) }
+  private var audio: Book? { s.audio(b) }
   @State private var joining = false
   @State private var query = ""
   @State private var confirm = false
   var body: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 20) {
+      VStack(alignment: .leading, spacing: 18) {
         let layout =
           typeSize.isAccessibilitySize
           ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
@@ -330,21 +426,39 @@ struct Details: View {
           VStack(alignment: .leading, spacing: 8) {
             Text(b.Title).font(.heading(28)).fixedSize(horizontal: false, vertical: true)
             Text(b.byline).foregroundStyle(.secondary)
-            if !b.Series.isEmpty { Text(b.Series).font(.footnote) }
-            BookButtons(s: s, b: b)
+            if !b.Series.isEmpty {
+              Text(b.Series + (b.Number.isEmpty ? "" : " · Book " + b.Number)).font(.subheadline)
+                .foregroundStyle(.secondary)
+            }
+            if let a = audio, a.Place.Seconds > 0, !a.Place.Finished {
+              Text(a.location).font(.subheadline).foregroundStyle(palette.spruce)
+            }
           }.frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
         }
-        if !s.Download && s.ebook(b) != nil {
+        BookButtons(s: s, b: b, unavailable: { panel = .matching })
+        if !app.offline { PlaceDecision(s: s, b: b) }
+        if !s.Download && ebook != nil {
           Text(
             "Reading requires download permission on Pagehound. Ask the server administrator for access."
           )
         }
-        if s.Download { DownloadPanel(id: b.ID) }
-        if app.offline {
-          if let a = s.audio(b), let e = s.ebook(b), !e.MapID.isEmpty {
-            Narration(e: e, a: a, switching: false)
+        if !alert.isEmpty { Button(alert) { app.path.append(.downloads) } }
+        if !app.offline && ebook?.Analysis?.State == "failed" {
+          Button("Narration needs attention") { panel = .matching }
+        }
+        if !b.Description.isEmpty {
+          VStack(alignment: .leading, spacing: 2) {
+            Text(b.Description).font(.custom("Literata-Regular", size: 16)).lineSpacing(5)
+              .lineLimit(expanded || b.Description.count <= 190 ? nil : 4)
+            if b.Description.count > 190 {
+              Button(expanded ? "Less" : "More") { expanded.toggle() }.frame(minHeight: 44)
+            }
           }
-        } else {
+        }
+        if !app.offline { bookmarks }
+        RelatedBooks(s: s, b: b)
+        if !app.offline {
+          Divider()
           HStack(spacing: 0) {
             ForEach(1...5, id: \.self) { i in
               Button {
@@ -356,15 +470,48 @@ struct Details: View {
             if b.Rating > 0 { Button("Clear") { app.edit(b, "rating", time: 0) } }
           }
           Organize(s: s, b: b)
-          if let a = s.audio(b), let e = s.ebook(b) { Analysis(s: s, e: e, a: a) }
-          if !b.Description.isEmpty {
-            Text(b.Description).font(.custom("Literata-Regular", size: 17)).lineSpacing(6)
-          }
-          bookmarks
           if s.Manage { pairing }
         }
       }.padding(20).frame(maxWidth: 820)
     }.frame(maxWidth: .infinity).background(palette.paper)
+      .toolbar {
+        if s.Download || (ebook != nil && audio != nil && !app.offline) {
+          ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+              if s.Download {
+                Button("Downloads", systemImage: "arrow.down.circle") { panel = .downloads }
+              }
+              if ebook != nil && audio != nil && !app.offline {
+                Button("Read-along settings", systemImage: "waveform") { panel = .matching }
+              }
+            } label: {
+              Image(systemName: "ellipsis.circle")
+            }.accessibilityLabel("Book options")
+          }
+        }
+      }
+      .sheet(item: $panel) { selected in
+        NavigationStack {
+          ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+              if selected == .downloads {
+                DownloadPanel(id: b.ID)
+              } else if let a = audio, let e = ebook {
+                if let help = app.client?.narrationHelp(e.ID), !help.isEmpty { Text(help) }
+                if !app.offline { Analysis(s: s, e: e, a: a) }
+              }
+            }.padding(20).frame(maxWidth: 700, alignment: .leading)
+          }.frame(maxWidth: .infinity).background(palette.paper).navigationTitle(selected.rawValue)
+            .navigationBarTitleDisplayMode(.inline).toolbar { Button("Done") { panel = nil } }
+        }.statusBarPaper(palette.paper).presentationDetents([.medium, .large])
+      }.task(id: b.ID) {
+        guard s.Download, let c = app.client else { return }
+        let key = b.ID
+        while !Task.isCancelled && c === app.client {
+          alert = await Task.detached { c.downloadAlert(key) }.value
+          do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        }
+      }
   }
   @ViewBuilder var bookmarks: some View {
     let books = [s.ebook(b), s.audio(b)].compactMap { $0 }
@@ -435,8 +582,8 @@ private struct Analysis: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Read along").font(.heading(26))
-      if let j = e.Analysis {
+
+      if let j = e.Analysis, j.State != "complete" {
         Text(
           [
             "complete": "Analysis complete", "requested": "Awaiting approval",
@@ -450,12 +597,7 @@ private struct Analysis: View {
         }
         if !j.Note.isEmpty { Text(j.Note).foregroundStyle(.secondary) }
       }
-      if app.client?.canFollow(e.id) == true {
-        Narration(e: e, a: a, switching: false)
-          .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).buttonBorderShape(
-            .capsule)
-      }
-      HStack(spacing: 16) {
+      VStack(alignment: .leading, spacing: 16) {
         ForEach(actions.filter { s.Analyze || ["start", "again"].contains($0) }, id: \.self) { op in
           Button(
             [

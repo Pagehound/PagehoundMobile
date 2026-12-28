@@ -225,7 +225,9 @@ func (c *Client) refreshDownloads(lib *library) error {
 }
 func snapshot(b edition, mate *edition, size int64) savedBook {
 	// Retain only the data needed to browse, render, validate and resume this edition.
-	row := edition{ID: b.ID, Generation: b.Generation, Title: b.Title, Author: b.Author, Kind: b.Kind, Pair: b.Pair, Tracks: b.Tracks, Chapters: b.Chapters, TextProfile: b.TextProfile, MapID: b.MapID, Place: b.Place, PairRevision: b.PairRevision, FollowRevision: b.FollowRevision, Follow: b.Follow, Series: b.Series, Number: b.Number}
+	row := edition{ID: b.ID, Generation: b.Generation, Title: b.Title, Author: b.Author, Kind: b.Kind, Pair: b.Pair, Tracks: b.Tracks, Chapters: b.Chapters, TextProfile: b.TextProfile, MapID: b.MapID, Place: b.Place, PairRevision: b.PairRevision, FollowRevision: b.FollowRevision, Follow: b.Follow, Series: b.Series, Number: b.Number,
+		SeriesList: b.SeriesList, Contributors: b.Contributors, Genres: b.Genres,
+		Description: b.Description, Narrators: b.Narrators}
 	saved := savedBook{Book: row, Size: size}
 	if mate != nil {
 		saved.OtherGeneration = mate.Generation

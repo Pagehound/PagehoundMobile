@@ -65,11 +65,15 @@ struct Browser: View {
           } label: {
             VStack(spacing: 4) {
               Image(
-                systemName: [
-                  "Home": "house", "Library": "books.vertical", "Collections": "rectangle.stack",
-                  "Activity": "waveform.path.ecg",
+                [
+                  "Home": "house", "Library": "books", "Collections": "shelves",
+                  "Activity": "pulse",
                 ][title]!
-              ).font(.title3)
+              )
+              .renderingMode(.template).resizable().frame(width: 24, height: 24)
+              .frame(width: 60, height: 32)
+              .background(tab == title ? palette.wash : Color.clear, in: Capsule())
+              .accessibilityHidden(true)
               Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
             }.foregroundStyle(tab == title ? palette.spruce : palette.ink.opacity(0.66)).fontWeight(
               tab == title ? .semibold : .regular
@@ -180,13 +184,15 @@ struct Directory: View {
         if showHome {
           homeShelves
         } else if let rows {
-          Text(
-            "\(rows.count) "
-              + (directory
-                ? (rows.count == 1 && kind != "Series"
-                  ? String(kind.lowercased().dropLast()) : kind.lowercased())
-                : (rows.count == 1 ? "book" : "books"))
-          ).font(.subheadline).foregroundStyle(.secondary)
+          if filters.applied || !filters.query.isEmpty {
+            Text(
+              "\(rows.count) "
+                + (directory
+                  ? (rows.count == 1 && kind != "Series"
+                    ? String(kind.lowercased().dropLast()) : kind.lowercased())
+                  : (rows.count == 1 ? "book" : "books"))
+            ).font(.subheadline).foregroundStyle(.secondary)
+          }
           if rows.isEmpty {
             if collection != nil && !filters.applied && filters.query.isEmpty {
               Text("No books in this collection.")
@@ -360,9 +366,10 @@ struct Directory: View {
             Text(recent.location).font(.subheadline).monospacedDigit().foregroundStyle(
               palette.spruce)
           }
-          BookButtons(s: s, b: b, recent: recent)
+          if size == .regular { BookButtons(s: s, b: b, recent: recent) }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.vertical, 8)
+      if size != .regular { BookButtons(s: s, b: b, recent: recent) }
     }
     if current.count > 1 {
       shelfHeading("In progress", "current", "recent")

@@ -124,7 +124,7 @@ struct DownloadPanel: View {
   }
   @ViewBuilder private func preferences(_ d: Downloads) -> some View {
     let date = Date(timeIntervalSince1970: TimeInterval(d.Until))
-    Text("\(d.Count) files · \(d.TimingCount) timing maps · \(bytes(d.Bytes))").foregroundStyle(
+    Text("\(bytes(d.Bytes)) saved on this device").foregroundStyle(
       .secondary)
     Text("Sign in by \(date.formatted(date:.abbreviated,time:.shortened)) to renew offline access.")
       .font(.footnote)

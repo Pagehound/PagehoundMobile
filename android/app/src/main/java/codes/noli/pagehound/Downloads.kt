@@ -79,7 +79,10 @@ internal fun SavedSignIn() {
     }
     if (count > 0) {
         OutlinedButton({ app.useDownloads() }, Modifier.fillMaxWidth()) { Text("Open downloads") }
-        Hint("Signing into another account removes these downloads and $pending unsynced places.")
+        Hint(
+            "Signing in to another account removes these downloads" +
+                if (pending > 0) " and any unsynced places." else "."
+        )
     }
 }
 
@@ -116,13 +119,7 @@ internal fun DownloadPanel(id: String) {
     fun size(n: Long) = Formatter.formatFileSize(context, n)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (id.isEmpty()) {
-            Hint(
-                d.getInt("Count").toString() +
-                    " files · " +
-                    d.getInt("TimingCount") +
-                    " timing maps · " +
-                    size(d.getLong("Bytes"))
-            )
+            Hint(size(d.getLong("Bytes")) + " saved on this device")
             val date =
                 DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
                     .format(Date(d.getLong("Until") * 1000))
