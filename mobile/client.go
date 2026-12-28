@@ -64,7 +64,7 @@ var (
 	conflict   = errors.New("Your library changed. Refresh before trying again.")
 	denied     = errors.New("You no longer have access. Refresh your library.")
 	missing    = errors.New("This edition is unavailable. Refresh your library.")
-	gone       = errors.New("The catalog changed during loading.")
+	gone       = errors.New("The library is still updating. Try again shortly.")
 	keyPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,128}$")
 )
 

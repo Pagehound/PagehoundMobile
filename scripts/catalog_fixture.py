@@ -4,6 +4,28 @@ import subprocess
 import time
 from uuid import uuid4
 
+
+def add_pages(db):
+    # Reuse the tiny synthetic EPUB's track manifest for catalog-only tests.
+    for i in range(600):
+        db.execute("""INSERT INTO items(id,library,digest,active,added,title,author,kind,tracks)
+                    SELECT ?,library,?,active,added,?,author,kind,tracks FROM items
+                    WHERE kind='epub' AND title='Low Water' LIMIT 1""",
+                   (uuid4().hex, uuid4().hex * 2, 'Winter %04d' % i))
+
+
+def busy_login(db):
+    # A real edition change invalidates the cursor even on servers that
+    # ignore analysis progress. Stop in time for the manual retry.
+    while not db.execute("SELECT 1 FROM logins LIMIT 1").fetchone():
+        time.sleep(.02)
+    end = time.monotonic() + 7
+    while time.monotonic() < end:
+        with db:
+            db.execute("UPDATE items SET added=added+1 WHERE title='Winter 0000'")
+        time.sleep(.02)
+    print("Test library is stable again", flush=True)
+
 # Title, byline, colors, series, sequence and subject
 WORKS = [
  ('Bracken','June Lane','#20483d','#e3be6e','Salt Coast','2','Mystery'),

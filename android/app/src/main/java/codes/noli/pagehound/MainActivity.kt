@@ -75,6 +75,11 @@ class MainActivity : ComponentActivity() {
         app.route = "home"
     }
 
+    override fun onResume() {
+        super.onResume()
+        app.expireRetry()
+    }
+
     override fun onStop() {
         if (app.upload != null) app.finishTools("Transfer stopped. Check the server for changes.")
         super.onStop()
@@ -315,7 +320,7 @@ private fun SignIn() {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(Modifier.widthIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.widthIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) form@{
             Image(
                 painterResource(R.drawable.pagehound),
                 null,
@@ -323,6 +328,19 @@ private fun SignIn() {
             )
             Heading("Pagehound", 42)
             val field = Modifier.fillMaxWidth()
+            if (app.openingLibrary || app.busy) {
+                if (app.busy) {
+                    LinearProgressIndicator(field)
+                    Text(if (app.openingLibrary) "Loading your library…" else "Signing in…")
+                } else {
+                    Text("Your library is still updating. Try again in a moment.")
+                    Button({ app.retryLibrary() }, field.heightIn(min = 48.dp)) {
+                        Text("Retry library")
+                    }
+                }
+                if (app.openingLibrary) TextButton({ app.logout() }, field) { Text("Sign out") }
+                return@form
+            }
             OutlinedTextField(
                 address,
                 { address = it },

@@ -281,8 +281,7 @@ func (c *Client) Manage(action, id, value, extra string, base int64) error {
 		if _, err := c.submit(f); err != nil {
 			return err
 		}
-		c.stale.Store(true)
-		return c.load()
+		return c.reloadAfterSave()
 	}
 	return invalid
 }

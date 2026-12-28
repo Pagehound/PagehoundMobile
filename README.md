@@ -2,6 +2,8 @@
 
 Android, iPhone and iPad clients for a Pagehound v1 server. Open the app, enter an HTTPS server origin, and sign in with one Pagehound account. A bare host or host and port uses HTTPS. Use a trusted certificate. On Android 17 and later the app asks for nearby device access when you connect to a local server. The server must be at the origin root.
 
+If the catalog changes during sign-in, Pagehound retries from the first page. If updates continue, choose **Retry library** to load it again without entering your password. You can also **Sign out** while it loads. The waiting session expires after five idle minutes.
+
 Open **Home** to continue a book or browse recent additions. **Library** includes books, author profiles, numbered series and genres. Switch between covers and rows, filter by library, progress or format, and change the order. **Collections** includes private lists and shared shelves. **Activity** shows server jobs.
 
 The library groups paired editions. Search by title, author or series, open a cover for details, rate a work, manage bookmarks, or choose **Read** or **Listen**. Managers can join or separate editions. **Read along** shows the server job and the available controls. For a paired book, choose **Read with narration**. If your places differ, choose which one to start from. Pagehound checks the matching passage before moving the other edition. **Hide marker** turns off the paragraph highlight while the text continues to follow narration. **Separate** keeps the two places independent. The waveform is a time control drawn in the style of the site. It never examines the audio. **Account → Appearance** lists installed themes and synchronizes the five site styles with the same account. A conflicting change needs review before saving.
@@ -97,5 +99,12 @@ xcodebuild -project ios/Pagehound.xcodeproj -scheme Pagehound \
   -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build/sim \
   -parallel-testing-enabled NO -collect-test-diagnostics never test
 ```
+
+### Catalog recovery
+
+Start a fresh fixture with `--busy` for each recovery test. It adds 600 catalog entries backed by one synthetic EPUB and changes an edition for seven seconds after the first sign-in. Use the same isolated device, CA and forwarding setup as above. Run the recovery test first, with no prior test logins.
+
+* On iOS, select `-only-testing:FlowTests/FlowTests/testCatalogRecovery` and check that the log records a tap on **Retry library**. The same flow also accepts a stable server in the normal suite.
+* On Android, add `-e busyCatalog true -e class codes.noli.pagehound.AudioBrowserTest#catalogRecovery` after `am instrument -w`. The test checks for an unpublished session, retries and verifies all 616 editions.
 
 See [artwork, typography and data credits](assets/NOTICE).

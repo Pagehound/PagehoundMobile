@@ -132,6 +132,9 @@ struct Page: Decodable {
 final class Library: ObservableObject {
   static let shared = Library()
   @Published private(set) var client: MobileClient?
+  @Published private var pending: MobileClient?
+  private var retryUntil: ContinuousClock.Instant?
+  var openingLibrary: Bool { pending != nil }
   @Published var revision = 0
   @Published var artRevision = 0
   @Published var shelf: Shelf? { didSet { revision += 1 } }
@@ -154,6 +157,7 @@ final class Library: ObservableObject {
   // UIKit owns the window scenes, including a separate CarPlay scene. Poll
   // only while at least one reader window is active, once per process.
   func setActive(_ id: String, _ active: Bool) {
+    if active { expireRetry() }
     if active { activeScenes.insert(id) } else { activeScenes.remove(id) }
     syncAppearance()
   }
@@ -175,39 +179,72 @@ final class Library: ObservableObject {
   }
 
   func signIn(_ server: String, _ username: String, _ password: String) {
-    guard !busy else { return }
+    guard !busy, client == nil, pending == nil else { return }
     busy = true
     error = ""
     let login = UUID()
     epoch = login
     serial.async {
-      var incoming: MobileClient?
-      do {
-        var issue: NSError?
-        guard let c = MobileConnect(server, username, password, nil, &issue) else {
-          throw issue ?? URLError(.cannotConnectToHost) as NSError
+      var issue: NSError?
+      let incoming = MobileConnect(server, username, password, nil, &issue)
+      let message = issue?.localizedDescription
+      DispatchQueue.main.async {
+        guard self.epoch == login else {
+          DispatchQueue.global().async { incoming?.close() }
+          return
         }
-        incoming = c
-        try c.reload()
-        let listing = try Self.listing(c)
-        DispatchQueue.main.async {
-          guard self.epoch == login else {
-            DispatchQueue.global().async { c.close() }
-            return
+        guard let incoming else {
+          self.busy = false
+          self.error = message ?? "Couldn’t sign in."
+          return
+        }
+        self.pending = incoming
+        self.openLibrary(incoming)
+      }
+    }
+  }
+
+  private func expireRetry() {
+    if let retryUntil, ContinuousClock.now >= retryUntil {
+      logout("Sign in again to load your library.")
+    }
+  }
+
+  func retryLibrary() {
+    expireRetry()
+    guard let pending, !busy else { return }
+    openLibrary(pending)
+  }
+
+  private func openLibrary(_ c: MobileClient) {
+    retryUntil = nil
+    busy = true
+    let login = epoch
+    serial.async {
+      let result = Result<Shelf?, Error> {
+        var issue: NSError?
+        let json = c.openLibrary(&issue)
+        if let issue { throw issue }
+        if json.isEmpty { return nil }
+        return try JSONDecoder().decode(Shelf.self, from: Data(json.utf8))
+      }
+      DispatchQueue.main.async {
+        guard self.epoch == login, self.pending === c else { return }
+        self.busy = false
+        switch result {
+        case .success(nil):
+          self.retryUntil = ContinuousClock.now + .seconds(300)
+          DispatchQueue.main.asyncAfter(deadline: .now() + 300) { [weak self] in
+            self?.expireRetry()
           }
+        case .success(let listing?):
+          self.pending = nil
           self.client = c
           self.readPreferences()
           self.shelf = listing
           self.syncAppearance()
-          self.busy = false
-        }
-      } catch {
-        incoming?.close()
-        DispatchQueue.main.async {
-          if self.epoch == login {
-            self.busy = false
-            self.error = error.localizedDescription
-          }
+        case .failure(let error):
+          self.logout(error.localizedDescription)
         }
       }
     }
@@ -217,8 +254,10 @@ final class Library: ObservableObject {
     let transfer = upload
     upload = nil
     transfer?.stop()
-    let old = client
+    let old = client ?? pending
     epoch = UUID()
+    retryUntil = nil
+    pending = nil
     client = nil
     grant = nil
     toolOwner = nil

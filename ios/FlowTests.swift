@@ -1,7 +1,7 @@
 import XCTest
 
 final class FlowTests: XCTestCase {
-  @MainActor func signIn() -> XCUIApplication {
+  @MainActor func submitLogin() -> XCUIApplication {
     continueAfterFailure = false
     let app = XCUIApplication()
     app.launch()
@@ -16,8 +16,28 @@ final class FlowTests: XCTestCase {
     password.tap()
     password.typeText("synthetic-fixture")
     app.buttons["Sign in"].tap()
+    return app
+  }
+
+  @MainActor func signIn() -> XCUIApplication {
+    let app = submitLogin()
     XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 12))
     return app
+  }
+
+  @MainActor func testCatalogRecovery() {
+    let app = submitLogin()
+    let retry = app.buttons["Retry library"]
+    if retry.waitForExistence(timeout: 10) {
+      XCTAssertFalse(app.secureTextFields["Password"].exists)
+      XCTAssertFalse(app.buttons["Account"].exists)
+      XCTAssertTrue(app.buttons["Sign out"].exists)
+      capture("Library updating")
+      retry.tap()
+    }
+    tap(app.buttons["Account"])
+    tap(app.buttons["Sign out"])
+    XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 5))
   }
 
   @MainActor func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {

@@ -8,8 +8,10 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 type track struct {
@@ -141,14 +143,59 @@ func (c *Client) View() string {
 func (c *Client) Reload() error {
 	c.writes.Lock()
 	defer c.writes.Unlock()
-	for range 3 {
-		if err := c.load(); err != gone {
+	return c.load()
+}
+
+// OpenLibrary is only for an authenticated, unpublished client. An empty
+// string means the catalog is still changing. Even an empty shelf is JSON.
+func (c *Client) OpenLibrary() (string, error) {
+	if err := c.Reload(); err != nil {
+		if err == gone && !c.Closed() {
+			return "", nil
+		}
+		return "", err
+	}
+	return c.View(), nil
+}
+
+var savedBusy = errors.New("Your change was saved. The library is still updating. Refresh again shortly.")
+
+func (c *Client) reloadAfterSave() error {
+	c.stale.Store(true)
+	if err := c.load(); err != gone {
+		return err
+	}
+	return savedBusy
+}
+
+// The caller holds writes. Only restart the read, never the preceding
+// mutation. Let a slow first walk finish, but bound the cost of restarts.
+func (c *Client) load() error {
+	start := time.Now()
+	for attempt := 0; ; attempt++ {
+		if err := c.walkCatalog(); err != gone {
 			return err
 		}
+		delay := 300 * time.Millisecond << attempt
+		if attempt >= 4 || time.Since(start)+delay >= 15*time.Second {
+			return gone
+		}
+		select {
+		case <-c.ctx.Done():
+			return expired
+		case <-time.After(delay):
+		}
 	}
-	return gone
 }
-func (c *Client) load() error {
+
+func (s *library) sameAccess(p *library) bool {
+	return s.Download == p.Download && s.Manage == p.Manage && s.Analyze == p.Analyze &&
+		s.Metadata == p.Metadata && s.Admin == p.Admin && s.Invite == p.Invite &&
+		s.Upload == p.Upload && s.Convert == p.Convert && s.Install == p.Install &&
+		s.Tools == p.Tools && s.BookmarkNotes == p.BookmarkNotes && slices.Equal(s.Libraries, p.Libraries)
+}
+
+func (c *Client) walkCatalog() error {
 	var s library
 	path := "/v1/catalog"
 	snapshot := ""
@@ -171,7 +218,10 @@ func (c *Client) load() error {
 			s.byID = make(map[string]int)
 			snapshot = page.Snapshot
 		}
-		if snapshot == "" || page.Snapshot != snapshot || page.Download != s.Download || page.Manage != s.Manage || page.Analyze != s.Analyze {
+		if page.Snapshot == "" {
+			return invalid
+		}
+		if page.Snapshot != snapshot || !s.sameAccess(&page.library) {
 			return gone
 		}
 		for _, b := range page.Items {
@@ -429,8 +479,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		return invalid
 	}
 	if kind == "join" || kind == "separate" {
-		c.stale.Store(true)
-		return c.load()
+		return c.reloadAfterSave()
 	}
 	if kind == "analysis" {
 		if err := c.updateJob(b); err != nil {

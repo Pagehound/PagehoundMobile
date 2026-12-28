@@ -100,26 +100,43 @@ private struct SignIn: View {
           Image("Hound").resizable().frame(width: 96, height: 96).clipShape(.rect(cornerRadius: 20))
             .accessibilityHidden(true)
           Text("Pagehound").font(.heading(42)).padding(.bottom, 8)
-          VStack(alignment: .leading, spacing: 6) {
-            Text("Server")
-            TextField("https://books.example.org", text: $server).keyboardType(.URL)
-              .accessibilityLabel("Server")
-            Text("Username").padding(.top, 8)
-            TextField("", text: $user).accessibilityLabel("Username")
-            Text("Password").padding(.top, 8)
-            SecureField("", text: $password).accessibilityLabel("Password")
+          if app.openingLibrary || app.busy {
+            if app.busy {
+              ProgressView(app.openingLibrary ? "Loading your library…" : "Signing in…")
+                .frame(maxWidth: .infinity)
+            } else {
+              Text("Your library is still updating. Try again in a moment.")
+              Button { app.retryLibrary() } label: {
+                Text("Retry library").frame(maxWidth: .infinity)
+              }
+              .buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
+              .buttonBorderShape(.capsule).controlSize(.large)
+            }
+            if app.openingLibrary {
+              Button("Sign out") { app.logout() }.frame(maxWidth: .infinity).controlSize(.large)
+            }
+          } else {
+            VStack(alignment: .leading, spacing: 6) {
+              Text("Server")
+              TextField("https://books.example.org", text: $server).keyboardType(.URL)
+                .accessibilityLabel("Server")
+              Text("Username").padding(.top, 8)
+              TextField("", text: $user).accessibilityLabel("Username")
+              Text("Password").padding(.top, 8)
+              SecureField("", text: $password).accessibilityLabel("Password")
+            }
+            .textFieldStyle(Field()).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button {
+              app.signIn(server, user, password)
+              password = ""
+            } label: {
+              Text("Sign in").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).buttonBorderShape(
+              .capsule
+            ).controlSize(.large)
+            .disabled(server.isEmpty || user.isEmpty || password.isEmpty)
           }
-          .textFieldStyle(Field()).textInputAutocapitalization(.never).autocorrectionDisabled()
-          Button {
-            app.signIn(server, user, password)
-            password = ""
-          } label: {
-            Text(app.busy ? "Signing in…" : "Sign in").frame(maxWidth: .infinity)
-          }
-          .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).buttonBorderShape(
-            .capsule
-          ).controlSize(.large)
-          .disabled(app.busy || server.isEmpty || user.isEmpty || password.isEmpty)
         }.frame(maxWidth: 380).padding(24).frame(maxWidth: .infinity, minHeight: box.size.height)
       }.background(palette.paper)
     }

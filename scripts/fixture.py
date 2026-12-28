@@ -8,7 +8,8 @@ import sqlite3
 import ssl
 import subprocess
 import sys
-RICH = "--library" in sys.argv
+BUSY = "--busy" in sys.argv
+RICH = "--library" in sys.argv or BUSY
 import tempfile
 import time
 from urllib.request import Request, urlopen
@@ -91,6 +92,8 @@ def populate(state, ca):
         with contextlib.closing(sqlite3.connect(state / 'library.sqlite')) as db, db:
             if RICH:
                 rich.populate(db,items,session['userId'])
+            if BUSY:
+                rich.add_pages(db)
             db.execute("INSERT INTO palettes(id,name,light,dark,source) VALUES(?,?,?,?,?)",
                        ('autumn', 'Autumn', '#fdf2df #351e0b #87460c', '', 'Synthetic fixture'))
             db.execute("""INSERT INTO work(id,owner,item,ebook,kind,state,bitrate,channels,updated,progress)
@@ -162,6 +165,9 @@ def start(folder):
         try:
             populate(state,ca)
             print('Test server ready at https://' + ADDRESS, 'Directory',folder,flush=True)
+            if BUSY:
+                with contextlib.closing(sqlite3.connect(state / 'library.sqlite')) as db:
+                    rich.busy_login(db)
             process.wait()
         finally:
             process.terminate()

@@ -1,5 +1,6 @@
 package codes.noli.pagehound
 
+import android.os.SystemClock
 import androidx.compose.runtime.*
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
@@ -289,32 +290,71 @@ internal object Library {
         }
     }
 
+    private var pending by mutableStateOf<Client?>(null)
+    private var retryUntil: Long? = null
+    val openingLibrary get() = pending != null
+
     fun login(address: String, name: String, password: String) {
-        if (busy) return
+        if (busy || pending != null || client != null) return
         val attempt = ++epoch
         busy = true
         error = ""
         scope.launch {
-            var incoming: Client? = null
             try {
-                val (session, listing) =
-                    withContext(Dispatchers.IO) {
-                        val c = Mobile.connect(address, name, password, Network())
-                        incoming = c
-                        c.reload()
-                        c to Shelf(JSONObject(c.view()))
+                val c = withContext(Dispatchers.IO) {
+                    Mobile.connect(address, name, password, Network())
+                }
+                if (attempt != epoch) {
+                    withContext(Dispatchers.IO) { c.close() }
+                    return@launch
+                }
+                pending = c
+                openLibrary(c)
+            } catch (e: Exception) {
+                if (attempt == epoch) {
+                    error = e.message ?: "Couldn’t sign in. Check the address."
+                    busy = false
+                }
+            }
+        }
+    }
+
+    fun expireRetry() {
+        val deadline = retryUntil ?: return
+        if (SystemClock.elapsedRealtime() >= deadline) logout("Sign in again to load your library.")
+    }
+
+    fun retryLibrary() {
+        expireRetry()
+        if (!busy) pending?.let { openLibrary(it) }
+    }
+
+    private fun openLibrary(c: Client) {
+        val attempt = epoch
+        busy = true
+        retryUntil = null
+        scope.launch {
+            try {
+                val listing = withContext(Dispatchers.IO) {
+                    c.openLibrary().takeIf { it.isNotEmpty() }?.let { Shelf(JSONObject(it)) }
+                }
+                if (attempt != epoch || pending !== c) return@launch
+                busy = false
+                if (listing == null) {
+                    retryUntil = SystemClock.elapsedRealtime() + 300_000L
+                    scope.launch {
+                        delay(300_000L)
+                        expireRetry()
                     }
-                if (attempt != epoch) return@launch
-                client = session
+                    return@launch
+                }
+                pending = null
+                client = c
                 readPreferences()
                 shelf = listing
-                incoming = null
                 service?.changed()
             } catch (e: Exception) {
-                if (attempt == epoch) error = e.message ?: "Couldn’t sign in. Check the address."
-            } finally {
-                incoming?.let { scope.launch(Dispatchers.IO) { it.close() } }
-                if (attempt == epoch) busy = false
+                if (attempt == epoch) logout(e.message ?: "Couldn’t load the library.")
             }
         }
     }
@@ -328,7 +368,9 @@ internal object Library {
         browser = BrowseState()
         type = TypographyChoice()
         unconfirmed = ""
-        val old = client
+        val old = client ?: pending
+        retryUntil = null
+        pending = null
         client = null
         appearance = Appearance()
         service?.clear()

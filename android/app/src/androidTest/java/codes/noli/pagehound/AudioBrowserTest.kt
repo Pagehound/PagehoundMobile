@@ -54,6 +54,31 @@ class AudioBrowserTest {
     }
 
     @Test
+    fun catalogRecovery() {
+        org.junit.Assume.assumeTrue(
+            InstrumentationRegistry.getArguments().getString("busyCatalog") == "true"
+        )
+        main { Library.login("127.0.0.1:29432", "reader", "synthetic-fixture") }
+        try {
+            until { !Library.busy }
+            main {
+                assertTrue(Library.openingLibrary)
+                assertNull(Library.client)
+                assertNull(Library.shelf)
+                Library.retryLibrary()
+            }
+            until { !Library.busy }
+            main {
+                assertFalse(Library.openingLibrary)
+                assertNotNull(Library.client)
+                assertEquals(616, Library.shelf?.books?.size)
+            }
+        } finally {
+            main { Library.logout() }
+        }
+    }
+
+    @Test
     fun browseAndPlayById() {
         val context = instrumentation.targetContext
         val future = main {

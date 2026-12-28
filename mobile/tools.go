@@ -47,8 +47,7 @@ func (c *Client) SaveReading(revision, follow string, highlight bool) error {
 		}
 		return err
 	}
-	c.stale.Store(true)
-	return c.load()
+	return c.reloadAfterSave()
 }
 
 func (c *Client) Server() string { return c.origin }
