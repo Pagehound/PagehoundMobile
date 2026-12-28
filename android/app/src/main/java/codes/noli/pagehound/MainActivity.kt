@@ -69,8 +69,15 @@ class MainActivity : ComponentActivity() {
     // can play from a voice query directly through AudioService.
     private fun handleSearch(intent: Intent) {
         if (intent.action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return
-        app.search = intent.getStringExtra(SearchManager.QUERY).orEmpty().take(256)
+        if (app.grant != null) return
+        app.browser.select("Library")
+        app.browser.page.query = intent.getStringExtra(SearchManager.QUERY).orEmpty().take(256)
         app.route = "home"
+    }
+
+    override fun onStop() {
+        if (app.upload != null) app.finishTools("Transfer stopped. Check the server for changes.")
+        super.onStop()
     }
 
     override fun onDestroy() {
@@ -133,7 +140,7 @@ internal fun Action(text: String, primary: Boolean = false, onClick: () -> Unit)
 internal fun Cover(b: Book, modifier: Modifier) {
     val c = app.client ?: return
     val bitmap by
-        produceState<ImageBitmap?>(null, c, b.id) {
+        produceState<ImageBitmap?>(null, c, b.id, app.artRevision) {
             value =
                 withContext(Dispatchers.IO) {
                     try {
@@ -190,12 +197,13 @@ private fun Pagehound() {
                 if (app.error.isNotEmpty())
                     Row(pad.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            app.error,
+                            listOf(app.error, app.unconfirmed)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" "),
                             Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                             color = colors.error,
                         )
-                        if (app.blocked)
-                            Action("Refresh") { app.perform(reload = true) { it.reload() } }
+                        if (app.blocked) Action("Discard and refresh") { app.refresh() }
                         else Action("Dismiss") { app.error = "" }
                     }
                 if (s == null) SignIn()
@@ -203,13 +211,9 @@ private fun Pagehound() {
                     key(app.client) {
                         val b = s.books[app.selected]
                         val active = s.books[app.current]
-                        val back = {
-                            app.route =
-                                if (app.route in listOf("read", "player") && b != null) "book"
-                                else "home"
-                        }
-                        BackHandler(app.route != "home", back)
-                        if (app.route != "home" && app.route != "account")
+                        val back = { app.back() }
+                        BackHandler(app.route != "home" || app.browser.stack.isNotEmpty(), back)
+                        if (app.route != "home")
                             Row(
                                 pad.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -218,7 +222,14 @@ private fun Pagehound() {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                                 }
                                 Spacer(Modifier.weight(1f))
+                                if (app.route == "tools") {
+                                    Text("Server tools", Modifier.weight(1f))
+                                    Action("Done") { app.finishTools() }
+                                }
                                 if (app.route == "read" && b != null) {
+                                    IconButton({ app.type.menu = true }) {
+                                        Icon(Icons.Default.Menu, "Reading options")
+                                    }
                                     if (s.audio(b) != null && b.raw.getString("MapID").isNotEmpty())
                                         Action(if (app.marker) "Hide marker" else "Show marker") {
                                             app.marker = !app.marker
@@ -242,10 +253,13 @@ private fun Pagehound() {
                                 app.route == "book" && b != null -> Details(s, b)
                                 app.route == "read" && b != null -> Reader(s, b)
                                 app.route == "player" && active != null -> PlayerScreen(s, active)
-                                else -> Home(s)
+                                app.route == "account" -> Account(s)
+                                app.route == "tools" -> ServerTools()
+                                else -> Browser(s)
                             }
                         }
                         if (active != null && app.route != "player") MiniPlayer(active)
+                        if (app.route == "home") Destinations()
                     }
             }
         }
@@ -349,132 +363,6 @@ private fun SignIn() {
                         pass.isNotEmpty(),
             ) {
                 Text(if (app.busy || checking) "Signing in…" else "Sign in")
-            }
-        }
-    }
-}
-
-@Composable
-private fun Home(s: Shelf) {
-    val wide =
-        with(androidx.compose.ui.platform.LocalDensity.current) {
-            androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() >=
-                720.dp
-        }
-    val q = app.search
-    val list =
-        remember(s, q) {
-            s.works
-                .filter {
-                    it.title.contains(q, true) ||
-                        it.author.contains(q, true) ||
-                        it.raw.getString("Series").contains(q, true)
-                }
-                .sortedByDescending { it.raw.getLong("Added") }
-        }
-    val recent = s.works.filter { s.recent(it) > 0 }.maxByOrNull(s::recent)
-    fun open(b: Book) {
-        app.selected = b.id
-        app.route = "book"
-    }
-    LazyVerticalGrid(
-        GridCells.Adaptive(if (wide) 180.dp else 144.dp),
-        modifier = Modifier.widthIn(max = 1200.dp),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(
-                        painterResource(R.drawable.pagehound),
-                        null,
-                        Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Heading("Pagehound", 26)
-                    Spacer(Modifier.weight(1f))
-                    IconButton(
-                        { app.perform(reload = true) { it.reload() } },
-                        enabled = !app.busy,
-                    ) {
-                        Icon(Icons.Default.Refresh, "Refresh library")
-                    }
-                    IconButton({ app.route = "account" }) {
-                        Icon(Icons.Default.AccountCircle, "Account")
-                    }
-                }
-                if (app.route == "account") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Action("Appearance") { app.route = "appearance" }
-                        Action("Sign out") { app.logout() }
-                        Action("Close") { app.route = "home" }
-                    }
-                }
-                OutlinedTextField(
-                    q,
-                    { app.search = it },
-                    Modifier.fillMaxWidth(),
-                    label = { Text("Search books and authors") },
-                    singleLine = true,
-                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                    shape = RoundedCornerShape(16.dp),
-                )
-                if (app.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-        }
-        if (recent != null && q.isBlank())
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                val audio = s.audio(recent)
-                Row(
-                    Modifier.fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.surfaceVariant)
-                        .clickable { open(recent) }
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Cover(recent, Modifier.width(if (wide) 192.dp else 104.dp))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Heading(recent.title, if (wide) 38 else 23)
-                        Hint(recent.author)
-                        if (audio != null) Wave(audio.seconds / audio.duration)
-                        FlowRow {
-                            if (!recent.audio && s.download) Action("Read") { app.read(recent) }
-                            if (audio != null)
-                                Action("Listen", true) {
-                                    app.selected = recent.id
-                                    app.listen(audio)
-                                }
-                        }
-                    }
-                }
-            }
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            if (!app.busy && list.isEmpty())
-                Text(
-                    if (q.isBlank())
-                        "No books yet. Add books on your Pagehound server, then refresh."
-                    else "No matches. Try another title or author."
-                )
-            else Heading(if (q.isBlank()) "Recently added" else "Search results")
-        }
-        items(list, key = { it.id }) { b ->
-            Column(
-                Modifier.clickable { open(b) },
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box(
-                    Modifier.fillMaxWidth().aspectRatio(2f / 3),
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    Cover(b, Modifier.fillMaxWidth())
-                }
-                Spacer(Modifier.height(4.dp))
-                Heading(b.title, 19)
-                Hint(b.author)
             }
         }
     }

@@ -20,6 +20,154 @@ final class FlowTests: XCTestCase {
     return app
   }
 
+  @MainActor func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+    guard element.waitForExistence(timeout: 8) else {
+      capture("Missing control")
+      XCTFail("Control unavailable \(element)", file: file, line: line)
+      return
+    }
+    element.tap()
+  }
+  @MainActor func testBrowse() throws {
+    let app = signIn()
+    func hit(_ name: String) { tap(app.buttons[name].firstMatch) }
+    func back() { tap(app.navigationBars.buttons.firstMatch) }
+    func shot(_ name: String) {
+      Thread.sleep(forTimeInterval: 0.85)
+      capture(name)
+    }
+    shot("Home")
+    hit("Library")
+    shot("Books")
+    hit("Show list")
+    shot("List")
+    hit("Show covers")
+    hit("Authors")
+    shot("Authors")
+    hit("June Lane")
+    shot("Profile")
+    back()
+    hit("Series")
+    shot("Series")
+    if !app.buttons["Salt Coast"].isHittable { app.swipeUp() }
+    hit("Salt Coast")
+    shot("Series order")
+    back()
+    hit("Genres")
+    shot("Genres")
+    hit("Collections")
+    shot("Collections")
+    hit("Summer reading")
+    shot("Collection")
+    hit("Add books")
+    shot("Membership")
+    hit("Done")
+    back()
+    hit("Activity")
+    shot("Activity")
+    hit("Account")
+    hit("Account settings")
+    shot("Settings")
+    back()
+    hit("Home")
+    hit("Bracken")
+    shot("Details")
+    let manage = app.buttons["Manage editions"].firstMatch
+    tap(manage)
+    shot("Edition")
+    tap(app.buttons["Edit metadata"].firstMatch)
+    shot("Metadata")
+    hit("Cancel")
+    back()
+    hit("Read")
+    tap(app.buttons["Reading options"])
+    shot("Contents")
+    hit("Text")
+    shot("Type")
+    hit("Find")
+    shot("Find")
+    hit("Done")
+  }
+  @MainActor func chooseFixture(_ app: XCUIApplication, _ name: String) {
+    func hit(_ name: String) -> Bool {
+      let e = app.descendants(matching: .any).matching(
+        NSPredicate(format: "label BEGINSWITH[c] %@", name)
+      ).firstMatch
+      if e.waitForExistence(timeout: 2) {
+        e.tap()
+        Thread.sleep(forTimeInterval: 1)
+        return true
+      }
+      return false
+    }
+    Thread.sleep(forTimeInterval: 1)
+    if !hit(name) {
+      if !hit("Probe") {
+        _ = hit("Browse")
+        if !hit("Probe") {
+          _ = hit("On My iPhone") || hit("On My iPad")
+          _ = hit("Probe")
+        }
+      }
+      XCTAssertTrue(hit(name))
+    }
+    if app.buttons["Open"].firstMatch.exists { app.buttons["Open"].firstMatch.tap() }
+    Thread.sleep(forTimeInterval: 1)
+  }
+
+  @MainActor func testServerTools() throws {
+    let app = signIn()
+    tap(app.buttons["Bracken"].firstMatch)
+    tap(app.buttons["Manage editions"])
+    tap(app.buttons["Change cover"].firstMatch)
+    XCTAssertTrue(app.webViews.firstMatch.waitForExistence(timeout: 10))
+    let choose = app.buttons["Choose image"].firstMatch
+    guard choose.waitForExistence(timeout: 8) else {
+      capture("Artwork error")
+      XCTFail("Missing native artwork choice")
+      return
+    }
+    Thread.sleep(forTimeInterval: 2)
+    capture("Artwork")
+    tap(choose)
+    tap(app.buttons["Choose file"].firstMatch)
+    tap(app.buttons["Choose files"].firstMatch)
+    chooseFixture(app, "Sunlight")
+    tap(app.buttons["Upload for review"].firstMatch)
+    XCTAssertTrue(app.buttons["Use image"].waitForExistence(timeout: 10))
+    capture("Artwork preview")
+    tap(app.buttons["Cancel"].firstMatch)
+    XCTAssertTrue(app.buttons["Manage editions"].firstMatch.waitForExistence(timeout: 8))
+    XCTAssertFalse(app.buttons["Discard and refresh"].exists)
+  }
+
+  // Seed the dedicated simulator with Paperboat.epub in a test file provider.
+  @MainActor func testTools() throws {
+    let app = signIn()
+    tap(app.buttons["Account"])
+    tap(app.buttons["Account settings"])
+    let upload = app.buttons["Upload to Pagehound"].firstMatch
+    if !upload.isHittable { app.swipeUp() }
+    tap(upload)
+    capture("Upload screen")
+    tap(app.buttons["Choose files"])
+    chooseFixture(app, "Paperboat")
+    capture("Selected file")
+    tap(app.buttons["Upload for review"])
+    guard app.buttons["Add to library"].waitForExistence(timeout: 12) else {
+      capture("Upload failure")
+      XCTFail("Server preview unavailable")
+      return
+    }
+    capture("Validation")
+    XCTAssertTrue(app.textFields["Title"].firstMatch.exists)
+    Thread.sleep(forTimeInterval: 5)
+    tap(app.buttons["Cancel"].firstMatch)
+    Thread.sleep(forTimeInterval: 1)
+    capture("Returned")
+    XCTAssertFalse(app.buttons["Discard and refresh"].exists)
+  }
+
   @MainActor func testAppearance() throws {
     // Seed the isolated web account with Light / Autumn / Same as main first.
     let app = signIn()
@@ -66,6 +214,7 @@ final class FlowTests: XCTestCase {
     app.buttons["Switch to reading"].tap()
     XCTAssertTrue(app.staticTexts["High tide"].waitForExistence(timeout: 8))
     capture("Narration")
+    if app.buttons["Show marker"].exists { app.buttons["Show marker"].tap() }
     app.buttons["Hide marker"].tap()
     app.buttons["Pause"].tap()
     app.buttons["Use this reading position"].tap()

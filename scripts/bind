@@ -3,6 +3,6 @@ set -eu
 cd "$(dirname "$0")/.."
 case "${1:-}" in
  android) CGO_LDFLAGS="-Wl,-z,max-page-size=16384" gomobile bind -trimpath -target=android/arm64,android/amd64 -androidapi 26 -o android/app/mobile.aar ./mobile ;;
- ios) gomobile bind -trimpath -target=ios,iossimulator -iosversion 17.0 -o ios/Mobile.xcframework ./mobile ;;
+ ios) gomobile bind -trimpath -target=ios,iossimulator -iosversion 18.4 -o ios/Mobile.xcframework ./mobile ;;
  *) echo 'Choose android or ios' >&2; exit 1 ;;
 esac

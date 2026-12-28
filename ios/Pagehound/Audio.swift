@@ -218,7 +218,7 @@ final class Audio: NSObject, ObservableObject {
     load(b, client, b.Place.Seconds, play: resume)
   }
   func resume() {
-    guard let l = loader, !lib.blocked else { return }
+    guard let l = loader, !lib.blocked, !lib.busy, lib.grant == nil else { return }
     wantsPlay = true
     if player.currentItem?.status == .failed || at >= l.book.duration {
       load(l.book, l.client, at >= l.book.duration ? 0 : at, play: true)
@@ -238,6 +238,7 @@ final class Audio: NSObject, ObservableObject {
   func toggle() { wantsPlay ? pause() : resume() }
   func skip(_ amount: Double) { seek(at + amount) }
   func seek(_ seconds: Double) {
+    guard !lib.busy, !lib.blocked, lib.grant == nil else { return }
     guard let l = loader, seconds.isFinite else { return }
     let goal = max(0, min(seconds, l.book.duration))
     if l.client.track(at: current, seconds: goal) == l.index {

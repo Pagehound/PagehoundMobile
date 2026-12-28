@@ -14,13 +14,14 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
 import kotlin.math.*
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
-private fun time(t: Double): String {
+internal fun time(t: Double): String {
     val n = t.toInt().coerceAtLeast(0)
     return (if (n >= 3600) "%d:%02d:%02d".format(n / 3600, n / 60 % 60, n % 60)
     else "%d:%02d".format(n / 60, n % 60))
@@ -74,6 +75,11 @@ internal fun Wave(progress: Double, seek: ((Double) -> Unit)? = null) {
 internal fun Details(s: Shelf, b: Book) {
     val a = s.audio(b)
     val e = s.ebook(b)
+    var cancelJob by remember { mutableStateOf(false) }
+    if (cancelJob)
+        Confirm("Cancel analysis for everyone?", { cancelJob = false }) {
+            app.edit(b.id, "analysis", "cancel")
+        }
     var joining by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var separate by remember { mutableStateOf(false) }
@@ -127,6 +133,7 @@ internal fun Details(s: Shelf, b: Book) {
                 if (rating > 0) Action("Clear") { app.edit(b.id, "rating") }
             }
         }
+        item { Organize(s, b) }
         if (a != null && e != null)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,7 +187,8 @@ internal fun Details(s: Shelf, b: Book) {
                                         else -> op.replaceFirstChar { it.uppercase() }
                                     }
                                 ) {
-                                    app.edit(b.id, "analysis", op)
+                                    if (op == "cancel") cancelJob = true
+                                    else app.edit(b.id, "analysis", op)
                                 }
                             }
                     }
@@ -218,6 +226,7 @@ internal fun Details(s: Shelf, b: Book) {
         if (b.raw.getString("Description").isNotBlank())
             item { Text(b.raw.getString("Description"), fontFamily = reading, lineHeight = 26.sp) }
         val marks = listOfNotNull(e, a).flatMap { book -> book.marks.map { book to it } }
+        for (book in listOfNotNull(e, a)) item { UndoMark(book) }
         if (marks.isNotEmpty()) item { Heading("Bookmarks") }
         items(marks) { (book, m) ->
             val spine = m.optInt("Spine", -1)
@@ -241,9 +250,7 @@ internal fun Details(s: Shelf, b: Book) {
                         }
                         .padding(vertical = 12.dp),
                 )
-                IconButton({ app.edit(book.id, "unbookmark", m.getString("ID")) }) {
-                    Icon(Icons.Default.Delete, "Remove bookmark")
-                }
+                NoteActions(s, book, m)
             }
         }
         if (s.manage)
@@ -333,6 +340,37 @@ internal fun Reader(s: Shelf, b: Book) {
     val rows = data.getJSONArray("Rows")
     val ready = data.getBoolean("Ready")
     val state = key(index) { remember { LazyListState(app.para.coerceIn(0, rows.length())) } }
+    val choice = app.type
+    val scope = rememberCoroutineScope()
+    ReadOptions(data, b) { part, para ->
+        choice.menu = false
+        app.service?.pause()
+        app.para = para
+        if (part == index) {
+            scope.launch { state.scrollToItem(para) }
+            app.edit(b.id, "place", spine = index, paragraph = para)
+        } else {
+            app.saveJump = true
+            app.section = part
+        }
+    }
+    val bodyFace =
+        when (choice.face) {
+            "Atkinson" -> FontFamily(Font(R.font.atkinson))
+            "System sans" -> FontFamily.SansSerif
+            "Source Serif" -> display
+            "Book’s own" ->
+                when (data.optString("Publisher").lowercase()) {
+                    "arial",
+                    "helvetica",
+                    "sans-serif",
+                    "roboto" -> FontFamily.SansSerif
+                    "monospace",
+                    "courier" -> FontFamily.Monospace
+                    else -> FontFamily.Serif
+                }
+            else -> reading
+        }
     var manual by remember(state) { mutableStateOf(false) }
     LaunchedEffect(ready, target, line, index) {
         if (manual || state.isScrollInProgress) return@LaunchedEffect
@@ -379,7 +417,7 @@ internal fun Reader(s: Shelf, b: Book) {
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
-            Modifier.widthIn(max = 720.dp).fillMaxWidth().nestedScroll(input),
+            Modifier.widthIn(max = choice.width.dp).fillMaxWidth().nestedScroll(input),
             state,
             contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -397,9 +435,9 @@ internal fun Reader(s: Shelf, b: Book) {
                     Text(
                         rows.getString(i),
                         Modifier.padding(start = 12.dp),
-                        fontFamily = reading,
-                        fontSize = 21.sp,
-                        lineHeight = 34.sp,
+                        fontFamily = bodyFace,
+                        fontSize = choice.size.sp,
+                        lineHeight = (choice.size * if (choice.wide) 1.92 else 1.58).sp,
                     )
                 }
             }
@@ -464,7 +502,10 @@ internal fun MiniPlayer(b: Book) {
     Row(
         Modifier.fillMaxWidth()
             .background(colors.surfaceVariant)
-            .clickable { app.route = "player" }
+            .clickable {
+                if (app.route != "read") app.returnTo = if (app.route == "book") "book" else "home"
+                app.route = "player"
+            }
             .padding(horizontal = 20.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -516,6 +557,12 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
             s.ebook(b)
                 ?.takeIf { s.download }
                 ?.let { e -> Action("Switch to reading") { app.read(e, along = true) } }
+            Action("Close player") {
+                app.service?.pause()
+                app.service?.clear()
+                app.current = ""
+                app.back()
+            }
         }
     }
     BoxWithConstraints(pad.fillMaxSize()) {

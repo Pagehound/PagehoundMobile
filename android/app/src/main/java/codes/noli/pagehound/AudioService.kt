@@ -148,7 +148,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
 
     private fun queue(b: Book, at: Double?): MediaItemsWithStartPosition? {
         val client = lib.client ?: return null
-        if (lib.busy || lib.blocked || client.closed()) return null
+        if (lib.busy || lib.grant != null || lib.blocked || client.closed()) return null
         val seconds =
             (at ?: if (b.place.optBoolean("Finished")) 0.0 else b.seconds).coerceIn(0.0, b.duration)
         val index = client.trackAt(b.id, seconds).toInt()
@@ -255,7 +255,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
             val b =
                 request?.requestMetadata?.searchQuery?.let { results(it).firstOrNull() }
                     ?: audio.find { it.id == request?.mediaId }
-            if (b == null || lib.blocked || lib.busy)
+            if (b == null || lib.blocked || lib.busy || lib.grant != null)
                 return Futures.immediateFailedFuture(IllegalArgumentException())
             save()
             val requested =
@@ -298,7 +298,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
     }
 
     internal fun resume() {
-        if (lib.blocked || lib.busy || lib.client?.closed() != false) return
+        if (lib.blocked || lib.busy || lib.grant != null || lib.client?.closed() != false) return
         if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()

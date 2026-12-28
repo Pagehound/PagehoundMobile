@@ -48,7 +48,37 @@ type profile struct {
 	Version int
 	Spine   []section
 }
+type series struct{ ID, Name, Number string }
+type person struct{ ID, Name string }
+type collection struct {
+	ID, Name string
+	Items    []string
+	Shared   bool
+	Revision int64
+}
+type hold struct {
+	ID       string
+	Revision int64
+	Seconds  float64
+}
+type prior struct {
+	Place      place
+	OtherPlace *place
+}
+type removed struct {
+	Mark            mark
+	Until, Revision int64
+}
 type edition struct {
+	Library, Number, Subtitle, Publisher, PublishedYear, Language, ISBN, ASIN string
+	SeriesList                                                                []series
+	Contributors                                                              []person
+	Genres, Tags, Narrators                                                   []string
+	MetadataRevision                                                          int64
+	Held                                                                      []hold
+	Previous                                                                  *prior
+	Removed                                                                   *removed
+
 	// Local queue identity, changed only when playback must adopt a new
 	// position. Never sent to Pagehound or used as a server revision.
 	Timeline                                                        int64
@@ -75,6 +105,11 @@ func (b edition) duration() float64 {
 }
 
 type library struct {
+	Metadata, Admin, Invite, Upload, Convert, Install, Tools, BookmarkNotes, MarkRead bool
+	FinishRevision                                                                    int64
+	Libraries                                                                         []person
+	Collections                                                                       []collection
+
 	Download, Manage, Analyze bool
 	Username                  string
 	Items                     []edition
@@ -150,6 +185,12 @@ func (c *Client) load() error {
 				}
 				offset += t.Seconds
 			}
+			if len(b.SeriesList) == 0 && b.Series != "" {
+				b.SeriesList = []series{{Name: b.Series, Number: b.Number}}
+			}
+			if len(b.Contributors) == 0 && b.Author != "" {
+				b.Contributors = []person{{Name: b.Author}}
+			}
 			s.byID[b.ID] = len(s.Items)
 			s.Items = append(s.Items, b)
 		}
@@ -173,6 +214,7 @@ func (c *Client) load() error {
 			}
 			c.shelf = s
 			c.stale.Store(false)
+			c.rejected = nil
 			c.active = nil
 			return nil
 		}
@@ -233,6 +275,9 @@ type fields = map[string]any
 type receipt struct {
 	Revision, OtherRevision int64
 	Place, OtherPlace       *place
+	Previous, OtherPrevious *prior
+	Bookmark                string
+	UndoUntil               int64
 	Tied                    bool
 }
 
@@ -282,7 +327,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		}
 	}
 	c.mu.RLock()
-	manage, download := c.shelf.Manage, c.shelf.Download
+	manage, download, analyze := c.shelf.Manage, c.shelf.Download, c.shelf.Analyze
 	c.mu.RUnlock()
 	f := fields{"kind": kind, "item": id, "generation": b.Generation, "pairRevision": b.PairRevision}
 	if mate.ID != "" {
@@ -304,6 +349,9 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		f["stars"] = int(seconds)
 		f["otherBase"] = mate.RatingRevision
 	case "analysis":
+		if !analyze && value != "start" && value != "again" {
+			return denied
+		}
 		if mate.ID == "" {
 			return conflict
 		}
@@ -320,6 +368,9 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		f["base"] = b.BookmarksRevision
 		f["bookmark"] = value
 	case "place", "bookmark":
+		if kind == "bookmark" && len(value) > 300 {
+			return invalid
+		}
 		if b.Kind == "audio" {
 			if math.IsNaN(seconds) || seconds < 0 || seconds > b.duration()+1 {
 				return invalid
@@ -366,26 +417,11 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 	}
 	op := uuid()
 	f["id"] = op
-	body := encode(f)
-	var r *Reply
-	var err error
-	for range 2 {
-		r, err = c.request("/v1/change", body, "", "", 128<<10)
-		if err != offline {
-			break
-		}
-	}
+	result, err := c.submit(f)
 	if err != nil {
-		if err != expired {
-			c.stale.Store(true)
-		}
-		if err == offline {
-			return errors.New("Couldn’t confirm the save. Refresh to check your place.")
-		}
 		return err
 	}
-	var result receipt
-	if json.Unmarshal(r.Data, &result) != nil || (kind == "place" && result.Place == nil) {
+	if kind == "place" && result.Place == nil {
 		c.stale.Store(true)
 		return invalid
 	}
@@ -395,7 +431,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 	}
 	if kind == "analysis" {
 		if err := c.updateJob(b); err != nil {
-			c.stale.Store(true)
+			c.reject("analysis/" + id)
 			return err
 		}
 		return nil
@@ -426,9 +462,11 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		}
 	case "place":
 		row.Place = *result.Place
+		row.Previous = result.Previous
 		row.Tied = result.Tied
 		if other != nil {
 			other.Tied = result.Tied
+			other.Previous = result.OtherPrevious
 			if result.OtherPlace != nil {
 				other.Place = *result.OtherPlace
 				if other.Kind == "audio" {
@@ -438,6 +476,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			}
 		}
 	case "bookmark":
+		row.Removed = nil
 		row.BookmarksRevision = result.Revision
 		row.Bookmarks = append(row.Bookmarks, mark{ID: op, Label: strings.TrimSpace(value), Spine: &spine, Paragraph: paragraph, Seconds: seconds})
 	case "unbookmark":

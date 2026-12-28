@@ -92,8 +92,9 @@ internal class Book(val raw: JSONObject) {
         chapters.lastOrNull { it.getDouble("Start") <= at }?.getString("Title")
 }
 
-internal class Shelf(data: JSONObject) {
+internal class Shelf(val data: JSONObject) {
     val download = data.getBoolean("Download")
+    val collections = data.list("Collections")
     val manage = data.getBoolean("Manage")
     val analyze = data.getBoolean("Analyze")
     val books = data.list("Items").map(::Book).associateBy { it.id }
@@ -117,6 +118,7 @@ internal object Library {
     var client by mutableStateOf<Client?>(null)
         private set
 
+    var artRevision by mutableIntStateOf(0)
     var appearance by mutableStateOf(Appearance())
     var shelf by mutableStateOf<Shelf?>(null)
     var error by mutableStateOf("")
@@ -134,7 +136,158 @@ internal object Library {
     var para by mutableIntStateOf(0)
     var saveJump = false
     var marker by mutableStateOf(true)
+    var browser by mutableStateOf(BrowseState())
+    var type by mutableStateOf(TypographyChoice())
+    var preferences by mutableStateOf<JSONObject?>(null)
+    var upload: mobile.Upload? = null
+    var grant by mutableStateOf<JSONObject?>(null)
+    var returnTo by mutableStateOf("book")
+    var unconfirmed by mutableStateOf("")
     private var epoch = 0
+
+    fun open(b: Book) {
+        selected = b.id
+        route = "book"
+    }
+
+    fun back() {
+        when (route) {
+            "home" -> browser.back()
+            "read",
+            "player" -> route = returnTo
+            "appearance" -> route = "account"
+            "tools" -> finishTools()
+            else -> route = "home"
+        }
+    }
+
+    fun readPreferences() {
+        val c = client ?: return
+        scope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) { c.reading() }
+                if (client === c && text.isNotEmpty()) {
+                    preferences = JSONObject(text)
+                    marker = preferences!!.getBoolean("Highlight")
+                }
+            } catch (e: Exception) {
+                if (c.closed()) failure(c, e)
+            }
+        }
+    }
+
+    fun updatePreferences(follow: String, highlight: Boolean) {
+        val rev = preferences?.getString("Revision") ?: return
+        perform(
+            reload = true,
+            write = true,
+            done = { readPreferences() },
+            failed = { readPreferences() },
+        ) {
+            it.saveReading(rev, follow, highlight)
+        }
+    }
+
+    fun manage(
+        action: String,
+        id: String = "",
+        value: String = "",
+        extra: String = "",
+        base: Long = 0,
+        done: () -> Unit = {},
+    ) {
+        val moving =
+            action in
+                listOf(
+                    "finish",
+                    "unfinished",
+                    "reset",
+                    "finishBoth",
+                    "resetBoth",
+                    "return",
+                    "keep",
+                    "accept",
+                )
+        perform(reload = moving, write = true, done = done) {
+            it.manage(action, id, value, extra, base)
+        }
+    }
+
+    fun tools(target: String) {
+        if (target == "/upload") {
+            files(target)
+            return
+        }
+        var result: JSONObject? = null
+        perform(
+            reload = true,
+            write = true,
+            done = {
+                grant = result
+                route = "tools"
+            },
+        ) {
+            result = JSONObject(it.openTools(target))
+        }
+    }
+
+    fun files(target: String) {
+        if (busy || blocked || upload != null) return
+        val switching = grant != null
+        grant = null
+        perform(
+            reload = true,
+            discard = switching,
+            failed = { if (switching) blocked = true },
+            done = {
+                grant = JSONObject().put("file", target)
+                route = "tools"
+            },
+        ) {
+            if (switching) {
+                it.closeTools()
+                it.reload()
+            }
+            check(it.fileTarget(it.server() + target) == target)
+        }
+    }
+
+    fun finishTools(message: String = "") {
+        if (grant == null) return
+        val transfer = upload
+        upload = null
+        grant = null
+        perform(
+            reload = true,
+            discard = true,
+            failed = { blocked = true },
+            done = {
+                artRevision++
+                appearance.refresh()
+                readPreferences()
+                error = message
+            },
+        ) {
+            transfer?.close()
+            it.closeTools()
+            it.reload()
+        }
+    }
+
+    fun refresh() {
+        perform(
+            reload = true,
+            discard = blocked,
+            done = {
+                artRevision++
+                appearance.refresh()
+                readPreferences()
+            },
+        ) {
+            it.closeTools()
+            it.reload()
+        }
+    }
 
     fun login(address: String, name: String, password: String) {
         if (busy) return
@@ -153,6 +306,7 @@ internal object Library {
                     }
                 if (attempt != epoch) return@launch
                 client = session
+                readPreferences()
                 shelf = listing
                 incoming = null
                 service?.changed()
@@ -167,6 +321,13 @@ internal object Library {
 
     fun logout(reason: String = "") {
         epoch++
+        val transfer = upload
+        upload = null
+        grant = null
+        preferences = null
+        browser = BrowseState()
+        type = TypographyChoice()
+        unconfirmed = ""
         val old = client
         client = null
         appearance = Appearance()
@@ -187,7 +348,10 @@ internal object Library {
         error = reason
         route = "home"
         service?.changed()
-        scope.launch(Dispatchers.IO) { old?.close() }
+        scope.launch(Dispatchers.IO) {
+            transfer?.close()
+            old?.close()
+        }
     }
 
     fun failure(c: Client, e: Exception) {
@@ -200,12 +364,15 @@ internal object Library {
         reload: Boolean = false,
         write: Boolean = false,
         source: String? = null,
+        discard: Boolean = false,
+        done: () -> Unit = {},
+        failed: () -> Unit = {},
         task: (Client) -> Unit,
     ) {
         val c = client ?: return
-        if (busy || blocked && !reload) return
+        if (busy || grant != null || blocked && !discard) return
         if (reload) {
-            service?.pause()
+            if (!discard) service?.pause()
             service?.clear()
             current = ""
             route = "home"
@@ -213,7 +380,11 @@ internal object Library {
         }
         scope.launch {
             ordered.withLock {
-                if (client !== c || blocked && !reload) return@withLock
+                if (client !== c) return@withLock
+                if (blocked && !discard) {
+                    if (reload) busy = false
+                    return@withLock
+                }
                 try {
                     val next =
                         withContext(Dispatchers.IO) {
@@ -237,11 +408,14 @@ internal object Library {
                         blocked = false
                     }
                     if (reload || write) service?.changed()
+                    if (reload) unconfirmed = ""
+                    done()
                 } catch (e: Exception) {
-                    if (client === c && write && c.needsReload()) {
+                    if (client === c && c.needsReload()) {
                         blocked = true
                         service?.pause()
                     }
+                    if (client === c) failed()
                     failure(c, e)
                 } finally {
                     if (reload && client === c) busy = false
@@ -261,26 +435,38 @@ internal object Library {
         // Pair changes replace the catalog. Drain playback against its original
         // revisions, then stop it before installing anyone else's newer places.
         val pairing = kind == "join" || kind == "separate"
-        if (blocked || busy) return
+        if (blocked || busy || grant != null) return
         // Capture on the main thread before waiting for earlier saves.
         val audio = shelf?.books?.get(id)?.takeIf { kind == "place" && it.audio }
-        perform(reload = pairing, write = true, source = if (kind == "place") id else null) {
+        perform(
+            reload = pairing,
+            write = true,
+            source = if (kind == "place") id else null,
+            failed = {
+                if (kind == "place" && blocked)
+                    unconfirmed =
+                        if (audio != null) "Unsaved time ${time(time)}"
+                        else "Unsaved section ${spine+1}, paragraph ${paragraph+1}"
+            },
+        ) {
             if (audio != null) it.playback(id, audio.timeline, time, value)
             else it.change(id, kind, value, time, spine.toLong(), paragraph.toLong())
         }
     }
 
     fun read(b: Book, spine: Int? = null, paragraph: Int? = null, along: Boolean = false) {
+        if (busy || blocked || grant != null) return
+        if (route != "player") returnTo = if (route == "book") "book" else "home"
         if (!along) service?.pause()
         selected = b.id
         saveJump = spine != null
-        section = spine ?: b.place.optInt("Spine", 0)
-        para = paragraph ?: b.place.getInt("Paragraph")
+        section = spine ?: if (b.place.optBoolean("Finished")) 0 else b.place.optInt("Spine", 0)
+        para = paragraph ?: if (b.place.optBoolean("Finished")) 0 else b.place.getInt("Paragraph")
         route = "read"
     }
 
     fun listen(b: Book, position: Double? = null, stay: Boolean = false) {
-        if (blocked || busy) return
+        if (blocked || busy || grant != null) return
         val owner =
             service
                 ?: run {
@@ -288,6 +474,9 @@ internal object Library {
                     return
                 }
         if (current != b.id || position != null) owner.start(b, position) else owner.resume()
-        if (!stay) route = "player"
+        if (!stay) {
+            returnTo = if (route == "book") "book" else "home"
+            route = "player"
+        }
     }
 }

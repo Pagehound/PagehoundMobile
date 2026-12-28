@@ -51,7 +51,7 @@ func testClient(t *testing.T, f fixture) *Client {
 }
 func testShelf(c *Client) {
 	zero := 0
-	c.shelf = library{Download: true, Manage: true, byID: map[string]int{"a": 0, "e": 1}, Items: []edition{
+	c.shelf = library{Download: true, Manage: true, Analyze: true, byID: map[string]int{"a": 0, "e": 1}, Items: []edition{
 		{ID: "a", Pair: "e", Generation: "genA", Kind: "audio", MapID: "m", Follow: "together", Tracks: []track{{Bytes: 8, Seconds: 30, SHA256: strings.Repeat("a", 64)}, {Bytes: 7, Offset: 30, Seconds: 40, SHA256: strings.Repeat("b", 64)}}},
 		{ID: "e", Pair: "a", Generation: "genE", Kind: "epub", MapID: "m", Follow: "together", Place: place{Spine: &zero}, PairRevision: 4, FollowRevision: 3},
 	}}
@@ -179,7 +179,7 @@ func TestReceiptsAndConflicts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(calls) != 3 || !c.NeedsReload() {
+	if len(calls) != 3 || c.NeedsReload() {
 		t.Fatal("resent conflict")
 	}
 }
@@ -195,7 +195,7 @@ func TestMarkers(t *testing.T) {
 			t.Error("bad edit")
 		}
 		changes = append(changes, change)
-		return ok(`{"place":{"revision":4,"spine":0,"paragraph":2},"otherPlace":{"revision":2,"seconds":13},"tied":true}`)
+		return ok(`{"revision":4,"place":{"revision":4,"spine":0,"paragraph":2},"otherPlace":{"revision":2,"seconds":13},"tied":true}`)
 	})
 	testShelf(c)
 	e := c.shelf.Items[1]
@@ -287,14 +287,14 @@ func TestPlaybackAfterReadingMove(t *testing.T) {
 		if f["item"] == "e" {
 			close(inFlight)
 			<-release
-			return ok(`{"place":{"revision":1,"spine":1,"paragraph":6},"otherPlace":{"seconds":41.6,"revision":2},"tied":true}`)
+			return ok(`{"revision":1,"place":{"revision":1,"spine":1,"paragraph":6},"otherPlace":{"seconds":41.6,"revision":2},"tied":true}`)
 		}
 		if f["base"] != float64(2+len(observations)) {
 			t.Error("wrong observation revision", f["base"])
 		}
 		at := f["seconds"].(float64)
 		observations = append(observations, at)
-		return ok(fmt.Sprintf(`{"place":{"revision":%d,"seconds":%v}}`, 2+len(observations), at))
+		return ok(fmt.Sprintf(`{"revision":1,"place":{"revision":%d,"seconds":%v}}`, 2+len(observations), at))
 	})
 	testShelf(c)
 	old, _ := c.item("a")

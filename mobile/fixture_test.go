@@ -166,3 +166,147 @@ func TestIsolatedAppearance(t *testing.T) {
 		t.Fatal("explicit restore")
 	}
 }
+
+// The expanded fixture is disposable. Exercise the actual receipts and reload
+// from the server so a local optimistic update cannot mask a rejected change.
+func TestIsolatedLibrary(t *testing.T) {
+	if os.Getenv("PAGEHOUND_LIBRARY_FIXTURE") != "1" {
+		t.Skip("requires scripts/fixture.py --library")
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := func(name string) *Client {
+		t.Helper()
+		c, err := Connect("127.0.0.1:29432", name, "synthetic-fixture", nil)
+		check(err)
+		t.Cleanup(c.Close)
+		check(c.Reload())
+		return c
+	}
+	c := open("reader")
+	var b, a edition
+	for _, v := range c.shelf.Items {
+		if v.Title == "Hearth" {
+			b = v
+		}
+		if v.Title == "Bracken" && v.Kind == "audio" {
+			a = v
+		}
+	}
+	if b.ID == "" || a.ID == "" || !c.shelf.BookmarkNotes || !c.shelf.Metadata || !c.shelf.Tools || len(c.shelf.Collections) < 5 {
+		t.Fatal("need full fixture")
+	}
+	guest := open("guest")
+	if guest.shelf.Download || guest.shelf.Metadata || guest.shelf.Admin || guest.shelf.Upload || guest.Manage("metadata", b.ID, "{}", "", 0) != denied {
+		t.Fatal("guest capabilities")
+	}
+	if _, err := guest.OpenTools("/upload"); err != denied {
+		t.Fatal("guest upload")
+	}
+	if _, err := guest.Section(b.ID, 0); err != denied {
+		t.Fatal("guest section", err)
+	}
+	if _, err := guest.Audio(a.ID, a.Generation, 0, 0, 14); err != nil {
+		t.Fatal("guest audio", err)
+	}
+	if _, err := c.Activity(); err != nil {
+		t.Fatal(err)
+	}
+	id := b.Contributors[0].ID
+	if v, err := c.Biography(id); v == "" || err != nil {
+		t.Fatal("profile", err)
+	}
+	if v, err := c.Portrait(id); len(v) == 0 || err != nil {
+		t.Fatal("portrait", err)
+	}
+	for _, path := range []string{"/upload", "/settings", "/admin", "/edit/" + b.ID, "/covers/" + b.ID, "/portraits/" + id} {
+		_, err := c.OpenTools(path)
+		check(err)
+		check(c.CloseTools())
+		check(c.Reload())
+	}
+	check(c.Manage("create", "", "Reading "+uuid(), a.ID, 0))
+	col := c.shelf.Collections[len(c.shelf.Collections)-1]
+	if len(col.Items) != 1 {
+		t.Fatal("add on create")
+	}
+	check(c.Manage("rename", col.ID, "Renamed "+uuid(), "", col.Revision))
+	next := func() collection {
+		for _, v := range c.shelf.Collections {
+			if v.ID == col.ID {
+				return v
+			}
+		}
+		t.Fatal("missing collection")
+		return collection{}
+	}
+	check(c.Manage("add", col.ID, "", b.ID, next().Revision))
+	check(c.Reload())
+	if len(next().Items) != 2 {
+		t.Fatal("stored membership")
+	}
+	check(c.Manage("remove", col.ID, "", a.Pair, next().Revision))
+	check(c.Manage("delete", col.ID, "", "", next().Revision))
+	check(c.Change(b.ID, "bookmark", "Line", 0, 0, 1))
+	row := func() edition { v, _ := c.item(b.ID); return v }
+	key := row().Bookmarks[len(row().Bookmarks)-1].ID
+	check(c.Manage("bookmarkNote", b.ID, key, "  Revised  ", row().BookmarksRevision))
+	check(c.Reload())
+	found := false
+	for _, m := range row().Bookmarks {
+		if m.ID == key && m.Label == "Revised" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("stored note")
+	}
+	check(c.Manage("removeBookmark", b.ID, key, "", row().BookmarksRevision))
+	if row().Removed == nil || row().Removed.Until == 0 {
+		t.Fatal("undo deadline")
+	}
+	check(c.Manage("restoreBookmark", b.ID, key, "", row().BookmarksRevision))
+	check(c.Change(b.ID, "unbookmark", key, 0, 0, 0))
+	check(c.Manage("metadata", b.ID, `{"series":"Wild fruit","number":"3.5"}`, "", row().MetadataRevision))
+	if row().Number != "3.5" {
+		t.Fatal("sequence", row().Number)
+	}
+	check(c.Manage("metadata", b.ID, encode(fields{"number": b.Number}), "", row().MetadataRevision))
+	for _, v := range []string{"true", "false"} {
+		check(c.Manage("finishPreference", "", v, "", c.shelf.FinishRevision))
+	}
+	getPref := func() preferences {
+		v, err := c.Reading()
+		check(err)
+		var p preferences
+		check(json.Unmarshal([]byte(v), &p))
+		return p
+	}
+	p := getPref()
+	check(c.SaveReading(p.Revision, "apart", !p.Highlight))
+	p2 := getPref()
+	if p.Highlight == p2.Highlight || p2.Follow != "apart" {
+		t.Fatal("preference receipt")
+	}
+	check(c.SaveReading(p2.Revision, p.Follow, p.Highlight))
+	for _, v := range []string{"finish", "unfinished", "reset"} {
+		check(c.Manage(v, b.ID, "", "", 0))
+		if row().Place.Finished != (v == "finish") {
+			t.Fatal("wrong state", v)
+		}
+	}
+	for _, v := range []string{"finishBoth", "resetBoth"} {
+		check(c.Manage(v, a.ID, "", "", 0))
+		for _, id := range []string{a.ID, a.Pair} {
+			b, _ := c.item(id)
+			if b.Place.Finished != (v == "finishBoth") {
+				t.Fatal("pair", v)
+			}
+		}
+	}
+	check(c.Change(a.ID, "place", "consent", 9, 0, 0))
+}

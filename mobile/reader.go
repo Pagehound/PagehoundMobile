@@ -76,7 +76,7 @@ func entry(z *zip.Reader, name string, limit int64) ([]byte, error) {
 	}
 	return nil, badBook
 }
-func readingOrder(z *zip.Reader) ([]string, error) {
+func readingOrder(z *zip.Reader, toc map[string]string) ([]string, error) {
 	if len(z.File) > 50000 {
 		return nil, badBook
 	}
@@ -99,8 +99,10 @@ func readingOrder(z *zip.Reader) ([]string, error) {
 	}
 	var pkg struct {
 		Items []struct {
-			ID   string `xml:"id,attr"`
-			Href string `xml:"href,attr"`
+			ID         string `xml:"id,attr"`
+			Href       string `xml:"href,attr"`
+			Properties string `xml:"properties,attr"`
+			Type       string `xml:"media-type,attr"`
 		} `xml:"manifest>item"`
 		Spine []struct {
 			Refs []struct {
@@ -119,6 +121,11 @@ func readingOrder(z *zip.Reader) ([]string, error) {
 			continue
 		}
 		files[i.ID] = path.Join(path.Dir(opf), href)
+		if len(toc) == 0 && (strings.Contains(" "+i.Properties+" ", " nav ") || i.Type == "application/x-dtbncx+xml") {
+			if data, err := entry(z, files[i.ID], 512<<10); err == nil {
+				navigation(data, files[i.ID], toc)
+			}
+		}
 	}
 	var order []string
 	for _, r := range pkg.Spine[0].Refs {
@@ -274,7 +281,8 @@ func (c *Client) Section(id string, index int) (string, error) {
 	if err != nil {
 		return "", badBook
 	}
-	order, err := readingOrder(z)
+	toc := map[string]string{}
+	order, err := readingOrder(z, toc)
 	if err != nil || index < 0 || index >= len(order) {
 		return "", badBook
 	}
@@ -298,9 +306,15 @@ func (c *Client) Section(id string, index int) (string, error) {
 	if c.Closed() {
 		return "", expired
 	}
+	titles := make([]string, len(order))
+	for i, name := range order {
+		titles[i] = toc[name]
+	}
 	return encode(struct {
-		Rows  []string
-		Count int
-		Ready bool
-	}{rows, len(order), ready}), nil
+		Titles    []string
+		Publisher string
+		Rows      []string
+		Count     int
+		Ready     bool
+	}{titles, publisherFace(data), rows, len(order), ready}), nil
 }

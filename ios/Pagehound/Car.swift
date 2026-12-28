@@ -65,7 +65,8 @@ final class CarScene: UIResponder, CPTemplateApplicationSceneDelegate {
       let id = b.id
       row.handler = { [weak self] _, done in
         let app = Library.shared
-        guard let next = app.shelf?.book(id), next.audio, !app.blocked, !app.busy else {
+        guard let next = app.shelf?.book(id), next.audio, !app.blocked, !app.busy, app.grant == nil
+        else {
           done()
           return
         }

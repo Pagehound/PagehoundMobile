@@ -1,3 +1,7 @@
 Pagehound artwork © MelonSmasher. The original dog and book artwork is shared with Sniff Reader and excluded from the source code license.
 Source Serif 4 and Literata are redistributed under the SIL Open Font License. See licenses/OFL.txt and licenses/literata-OFL.txt.
 The daylight calculation in mobile/appearance.go is adapted from Pagehound's browser/src/appearance.rs, Copyright 2026 MelonSmasher, Apache-2.0. The zone coordinates from browser/src/zones.json use public domain IANA zone.tab data.
+
+Atkinson Hyperlegible is redistributed under the SIL Open Font License. See licenses/atkinson-OFL.txt.
+GeckoView is distributed under MPL 2.0. Source and license at https://maven.mozilla.org/maven2/org/mozilla/geckoview/geckoview/162.0.20261218144139/ and https://www.mozilla.org/MPL/2.0/.
+The Go HTTP form parser uses golang.org/x/net/html under the BSD 3-Clause license. See licenses/go-net.txt.

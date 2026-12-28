@@ -4,9 +4,10 @@ plugins {
 }
 android {
     namespace = "codes.noli.pagehound"
-    compileSdk = 37
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "codes.noli.pagehound"
+        buildConfigField("boolean", "FIXTURE", "false")
         minSdk = 26
         targetSdk = 37
         versionCode = 1
@@ -18,10 +19,11 @@ android {
     sourceSets["main"].res.srcDir("../../assets/res")
     sourceSets["main"].assets.srcDir("../../assets/licenses")
     providers.gradleProperty("fixtureResources").orNull?.let { directory ->
+        buildTypes.getByName("debug").buildConfigField("boolean", "FIXTURE", "true")
         sourceSets["debug"].manifest.srcFile("src/fixture/AndroidManifest.xml")
         sourceSets["debug"].res.srcDirs("src/fixture/res", directory)
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -29,6 +31,7 @@ android {
 }
 dependencies {
     implementation(files("mobile.aar"))
+    implementation("org.mozilla.geckoview:geckoview:162.0.20261218144139")
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")

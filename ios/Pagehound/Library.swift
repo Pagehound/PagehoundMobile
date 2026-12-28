@@ -1,6 +1,38 @@
 import Mobile
 import SwiftUI
 
+struct Named: Decodable, Identifiable {
+  let ID, Name: String
+  var id: String { self.ID.isEmpty ? Name : self.ID }
+}
+struct SeriesEntry: Decodable { let ID, Name, Number: String }
+struct CollectionEntry: Decodable, Identifiable {
+  let ID, Name: String
+  let Items: [String]?
+  let Shared: Bool
+  let Revision: Int64
+  var id: String { self.ID }
+  func includes(_ b: Book) -> Bool { (Items ?? []).contains { $0 == b.ID || $0 == b.Pair } }
+}
+struct HeldPlace: Decodable {
+  let ID: String
+  let Seconds: Double
+  let Revision: Int64
+}
+struct OldPlace: Decodable { let Place: Place }
+struct Removal: Decodable {
+  let Mark: Mark
+  let Until, Revision: Int64
+}
+struct ReadingSettings: Decodable {
+  let Revision, Follow: String
+  let Highlight: Bool
+}
+struct ToolGrant: Decodable, Identifiable {
+  let url, ticket: String
+  let file: String?
+  var id: String { file ?? url }
+}
 struct Track: Decodable {
   let Bytes: Int64
   let MIME: String
@@ -21,6 +53,7 @@ struct Mark: Decodable {
   }
 }
 struct Place: Decodable {
+  let Revision: Int64
   let Updated: Int64
   let Spine: Int?
   let Paragraph: Int
@@ -32,6 +65,20 @@ struct Job: Decodable {
   let Progress: Int
 }
 struct Book: Decodable, Identifiable {
+  let Library, Number, Subtitle, Publisher, PublishedYear, Language, ISBN, ASIN: String
+  let Contributors: [Named]?
+  let SeriesList: [SeriesEntry]?
+  let Genres, Tags, Narrators: [String]?
+  let MetadataRevision, BookmarksRevision: Int64
+  let Previous: OldPlace?
+  let Held: [HeldPlace]?
+  let Removed: Removal?
+  let ListeningHeld, MigrationHeld: Bool
+  var byline: String {
+    let labels = (Contributors ?? []).map { $0.Name }
+    return labels.isEmpty ? Author : labels.joined(separator: ", ")
+  }
+
   let ID, Pair, Generation, Title, Author, Kind, Description, Series, Follow, MapID: String
   let Tracks: [Track]
   let Chapters: [Chapter]?
@@ -47,6 +94,12 @@ struct Book: Decodable, Identifiable {
   func chapter(_ at: Double) -> String? { Chapters?.last(where: { $0.Start <= at })?.Title }
 }
 struct Shelf: Decodable {
+  let Username: String
+  let Metadata, Admin, Invite, Upload, Convert, Install, Tools, BookmarkNotes, MarkRead: Bool
+  let FinishRevision: Int64
+  let Libraries: [Named]?
+  let Collections: [CollectionEntry]?
+
   let Items: [Book]
   let Manage, Analyze, Download: Bool
   var works: [Book] { Items.filter { !$0.audio || $0.Pair.isEmpty } }
@@ -63,10 +116,14 @@ struct Shelf: Decodable {
 enum Route: Hashable {
   case detail(String)
   case reader(String, Int, Int, Bool)
+  case account
+  case group(String, String, String, String, String)
   case appearance
   case player
 }
 struct Page: Decodable {
+  let Titles: [String]
+  let Publisher: String
   let Rows: [String]
   let Count: Int
   let Ready: Bool
@@ -75,12 +132,19 @@ struct Page: Decodable {
 final class Library: ObservableObject {
   static let shared = Library()
   @Published private(set) var client: MobileClient?
-  @Published var shelf: Shelf?
+  @Published var revision = 0
+  @Published var artRevision = 0
+  @Published var shelf: Shelf? { didSet { revision += 1 } }
   @Published var error = ""
   @Published var busy = false
   @Published var blocked = false
   @Published var path: [Route] = []
   @Published var marker = true
+  @Published var preferences: ReadingSettings?
+  var upload: MobileUpload?
+  @Published var grant: ToolGrant?
+  @Published var type = TextOptions()
+  @Published var unconfirmed = ""
   @Published var appearance = Appearance()
   private var activeScenes = Set<String>()
   private var appearanceTimer: Timer?
@@ -131,6 +195,7 @@ final class Library: ObservableObject {
             return
           }
           self.client = c
+          self.readPreferences()
           self.shelf = listing
           self.syncAppearance()
           self.busy = false
@@ -148,9 +213,16 @@ final class Library: ObservableObject {
   }
 
   func logout(_ message: String = "") {
+    let transfer = upload
+    upload = nil
+    transfer?.stop()
     let old = client
     epoch = UUID()
     client = nil
+    grant = nil
+    preferences = nil
+    type = TextOptions()
+    unconfirmed = ""
     syncAppearance()
     appearance = Appearance()
     audio.clear()
@@ -160,7 +232,10 @@ final class Library: ObservableObject {
     busy = false
     blocked = false
     error = message
-    DispatchQueue.global().async { old?.close() }
+    DispatchQueue.global().async {
+      transfer?.close()
+      old?.close()
+    }
   }
 
   func fail(_ c: MobileClient, _ err: Error) {
@@ -172,28 +247,121 @@ final class Library: ObservableObject {
     }
   }
 
-  func reload() {
-    audio.pause()
-    audio.clear()
-    path = []
-    run(reload: true) { try $0.reload() }
+  func readPreferences() {
+    guard let c = client else { return }
+    serial.async {
+      var error: NSError?
+      let value = c.reading(&error)
+      let pref = try? JSONDecoder().decode(ReadingSettings.self, from: Data(value.utf8))
+      DispatchQueue.main.async {
+        guard self.client === c else { return }
+        if let pref {
+          self.preferences = pref
+          self.marker = pref.Highlight
+        }
+        if c.closed() { self.logout("Your session ended. Sign in again.") }
+      }
+    }
   }
-
+  func changePreferences(_ follow: String, _ highlight: Bool) {
+    guard let revision = preferences?.Revision else { return }
+    run(
+      reload: true, write: true, done: { self.readPreferences() },
+      failed: { self.readPreferences() }
+    ) { try $0.saveReading(revision, follow: follow, highlight: highlight) }
+  }
+  func reload() {
+    run(
+      reload: true, discard: blocked,
+      done: {
+        self.artRevision += 1
+        self.appearance.refresh()
+        self.readPreferences()
+      }
+    ) {
+      try $0.closeTools()
+      try $0.reload()
+    }
+  }
+  func manage(
+    _ action: String, _ id: String = "", _ value: String = "", _ extra: String = "",
+    _ base: Int64 = 0, done: @escaping () -> Void = {}
+  ) {
+    let moving = [
+      "finish", "unfinished", "reset", "finishBoth", "resetBoth", "return", "keep", "accept",
+    ].contains(action)
+    run(reload: moving, write: true, done: done) {
+      try $0.manage(action, id_: id, value: value, extra: extra, base: base)
+    }
+  }
+  func tools(_ target: String) {
+    if target == "/upload" {
+      files(target)
+      return
+    }
+    var ticket: ToolGrant?
+    run(reload: true, write: true, done: { self.grant = ticket }) {
+      var e: NSError?
+      let text = $0.openTools(target, error: &e)
+      if let e { throw e }
+      ticket = try JSONDecoder().decode(ToolGrant.self, from: Data(text.utf8))
+    }
+  }
+  func files(_ target: String) {
+    guard !busy, !blocked, upload == nil else { return }
+    let switching = grant != nil
+    grant = nil
+    run(
+      reload: true, discard: switching,
+      done: {
+        self.grant = ToolGrant(url: "", ticket: "", file: target)
+      }, failed: { if switching { self.blocked = true } }
+    ) {
+      if switching {
+        try $0.closeTools()
+        try $0.reload()
+      }
+      guard $0.fileTarget($0.server() + target) == target else {
+        throw URLError(.noPermissionsToReadFile)
+      }
+    }
+  }
+  func finishTools(_ message: String = "") {
+    guard grant != nil else { return }
+    let transfer = upload
+    upload = nil
+    transfer?.stop()
+    grant = nil
+    run(
+      reload: true, discard: true,
+      done: {
+        self.artRevision += 1
+        self.appearance.refresh()
+        self.readPreferences()
+        self.error = message
+      }, failed: { self.blocked = true }
+    ) {
+      transfer?.close()
+      try $0.closeTools()
+      try $0.reload()
+    }
+  }
   func poll(_ id: String) { run { try $0.poll(id) } }
   func edit(
     _ b: Book, _ kind: String, _ value: String = "", time: Double = 0,
     spine: Int = 0, paragraph: Int = 0
   ) {
     let pairing = kind == "join" || kind == "separate"
-    if pairing {
-      guard !busy, !blocked else { return }
-      // Order the final player save ahead of catalog replacement. Playback
-      // must never resume automatically against the replacement's revisions.
-      audio.pause()
-      audio.clear()
-      path = []
-    }
-    run(reload: pairing, write: true, source: kind == "place" ? b.id : nil) {
+    run(
+      reload: pairing, write: true, source: kind == "place" ? b.id : nil,
+      failed: {
+        if kind == "place" && self.blocked {
+          self.unconfirmed =
+            b.audio
+            ? "Unsaved time " + clock(time) : "Unsaved section \(spine+1), paragraph \(paragraph+1)"
+        }
+      }
+    ) {
       if b.audio && kind == "place" {
         // Use the timeline of the observed item, never a newer shelf revision.
         try $0.playback(b.id, timeline: b.Timeline, seconds: time, value: value)
@@ -205,12 +373,25 @@ final class Library: ObservableObject {
   }
   private func run(
     reload: Bool = false, write: Bool = false, source: String? = nil,
+    discard: Bool = false, done: @escaping () -> Void = {}, failed: @escaping () -> Void = {},
     _ action: @escaping (MobileClient) throws -> Void
   ) {
-    guard let c = client, !busy, !blocked || reload else { return }
-    if reload { busy = true }
+    guard let c = client, !busy, grant == nil, !blocked || discard else { return }
+    if reload {
+      if !discard { audio.pause() }
+      audio.clear()
+      path.removeAll { $0 == .player }
+      busy = true
+    }
     serial.async {
       do {
+        if reload && !discard && c.needsReload() {
+          throw NSError(
+            domain: "Pagehound", code: 1,
+            userInfo: [
+              NSLocalizedDescriptionKey: "Progress could not be saved. Review before refreshing."
+            ])
+        }
         try action(c)
         let next = try Self.listing(c)
         DispatchQueue.main.async {
@@ -226,16 +407,19 @@ final class Library: ObservableObject {
             self.busy = false
             self.error = ""
             self.blocked = false
+            self.unconfirmed = ""
           }
+          done()
         }
       } catch {
         DispatchQueue.main.async {
           guard self.client === c else { return }
           if reload { self.busy = false }
-          if write && c.needsReload() {
+          if c.needsReload() {
             self.blocked = true
             self.audio.pause()
           }
+          failed()
           self.fail(c, error)
         }
       }
@@ -243,14 +427,15 @@ final class Library: ObservableObject {
   }
 
   func listen(_ b: Book, at: Double? = nil, show: Bool = true) {
-    guard !blocked, !busy, let c = client else { return }
+    guard !blocked, !busy, grant == nil, let c = client else { return }
     audio.start(b, client: c, at: at)
     if show { path.append(.player) }
   }
   func read(_ b: Book, at mark: Mark? = nil, along: Bool = false) {
+    guard !busy, !blocked, grant == nil else { return }
     if !along { audio.pause() }
-    let s = mark?.Spine ?? b.Place.Spine ?? 0
-    let p = mark?.Paragraph ?? b.Place.Paragraph
+    let s = mark?.Spine ?? (b.Place.Finished ? 0 : b.Place.Spine ?? 0)
+    let p = mark?.Paragraph ?? (b.Place.Finished ? 0 : b.Place.Paragraph)
     path.append(.reader(b.id, s, p, mark != nil))
   }
 }

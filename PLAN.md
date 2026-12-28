@@ -10,7 +10,7 @@
 | Maintenance | Less view code, extra Codegen, framework updates and two audio adapters. | Duplicate views and lifecycle tests. Share a narrow compiled library for the unusual Pagehound contracts. |
 | Tests | JS component tests plus module boundaries and both platform suites. | Shared contract/race tests plus platform builds and synthetic device flows with actual players. |
 
-Choose two native apps, Kotlin/Compose (Android 8+), SwiftUI (iOS/iPadOS 17+), with a small Go library compiled via pinned gomobile into AAR and XCFramework. No JS runtime. Share only the protocol, bounded byte reads, text decoding and cue lookup. Keep the binding typed and synchronous, call off the UI thread, return lean models or JSON with exact 64-bit integers. This adds a build toolchain but avoids implementing two separate range ZIP readers and two sets of sync rules. Keep the project and git history independent.
+Choose two native apps, Kotlin/Compose (Android 8+), SwiftUI (iOS/iPadOS 18.4+), with a small Go library compiled via pinned gomobile into AAR and XCFramework. Native playback and library UI. Share only the protocol, bounded byte reads, text decoding and cue lookup. Keep the binding typed and synchronous, call off the UI thread, return lean models or JSON with exact 64-bit integers. This adds a build toolchain but avoids implementing two separate range ZIP readers and two sets of sync rules. Keep the project and git history independent.
 
 ## Product and visual plan
 

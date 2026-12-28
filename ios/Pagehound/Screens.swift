@@ -20,8 +20,8 @@ private struct Shell: View {
   var body: some View {
     NavigationStack(path: $app.path) {
       Group {
-        if let shelf = app.shelf {
-          Home(s: shelf)
+        if let shelf = app.shelf, let client = app.client {
+          Browser(s: shelf).id(ObjectIdentifier(client))
         } else {
           SignIn()
         }
@@ -30,6 +30,11 @@ private struct Shell: View {
       .navigationDestination(for: Route.self) { destination in
         if let shelf = app.shelf {
           switch destination {
+          case .account: Account(s: shelf)
+          case .group(let kind, let id, let title, let state, let order):
+            Directory(
+              s: shelf, kind: kind, group: id, heading: title, initialState: state,
+              initialOrder: order)
           case .appearance: AppearanceScreen(appearance: appearance)
           case .detail(let id):
             if let b = shelf.book(id) { Details(s: shelf, b: b) }
@@ -47,10 +52,11 @@ private struct Shell: View {
     .safeAreaInset(edge: .top, spacing: 0) {
       if !app.error.isEmpty {
         HStack {
-          Text(app.error).foregroundStyle(.red)
+          Text([app.error, app.unconfirmed].filter { !$0.isEmpty }.joined(separator: " "))
+            .foregroundStyle(.red)
           Spacer()
           if app.blocked {
-            Button("Refresh") { app.reload() }
+            Button("Discard and refresh") { app.reload() }
           } else {
             Button("Dismiss") { app.error = "" }
           }
@@ -65,6 +71,10 @@ private struct Shell: View {
     .environment(\.palette, palette)
     .environment(\.colorScheme, appearance.dark(system) ? .dark : .light)
     .preferredColorScheme(appearance.override)
+    .fullScreenCover(item: Binding(get: { app.grant }, set: { _ in })) {
+      ticket in
+      if let c = app.client { ToolsScreen(grant: ticket, client: c).interactiveDismissDisabled() }
+    }
   }
 }
 
@@ -132,7 +142,7 @@ struct Cover: View {
       }
       .clipShape(.rect(cornerRadius: 4))
       .accessibilityHidden(true)
-      .task(id: b.id) {
+      .task(id: b.id + String(app.artRevision)) {
         picture = nil
         guard let c = app.client else { return }
         let id = b.id
@@ -176,100 +186,6 @@ struct BookButtons: View {
   }
 }
 
-private struct Home: View {
-  @Environment(\.palette) private var palette
-  @Environment(\.horizontalSizeClass) var width
-  @EnvironmentObject var app: Library
-  let s: Shelf
-  @State private var query = ""
-  var matches: [Book] {
-    s.works.filter {
-      query.isEmpty
-        || [$0.Title, $0.Author, $0.Series].joined(separator: " ").localizedCaseInsensitiveContains(
-          query)
-    }
-    .sorted { $0.Added > $1.Added }
-  }
-  var recent: Book? {
-    s.works.filter { s.recent($0) > 0 }.max { s.recent($0) < s.recent($1) }
-  }
-  var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 20) {
-        HStack(spacing: 8) {
-          Image("Hound").resizable().frame(width: 40, height: 40).clipShape(.rect(cornerRadius: 10))
-            .accessibilityHidden(true)
-          Text("Pagehound").font(.heading(27)).minimumScaleFactor(0.75)
-          Spacer()
-          Button {
-            app.reload()
-          } label: {
-            Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
-          }.accessibilityLabel("Refresh library")
-          Menu {
-            Button("Appearance") { app.path.append(.appearance) }
-            Button("Sign out") { app.logout() }
-          } label: {
-            Image(systemName: "person.crop.circle").font(.title2).frame(width: 44, height: 44)
-          }.accessibilityLabel("Account").accessibilityValue(app.appearance.themeName)
-        }
-        HStack {
-          Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-          TextField("Search books and authors", text: $query).autocorrectionDisabled()
-          if !query.isEmpty { Button("Clear") { query = "" } }
-        }.padding(12).background(palette.ink.opacity(0.05), in: .rect(cornerRadius: 12))
-        if app.busy { ProgressView() }
-        if let b = recent, query.isEmpty {
-          HStack(spacing: 16) {
-            Button {
-              app.path.append(.detail(b.id))
-            } label: {
-              Cover(b: b).frame(width: width == .regular ? 192 : 108)
-            }
-            .accessibilityLabel(b.Title)
-            VStack(alignment: .leading, spacing: 8) {
-              Button(b.Title) { app.path.append(.detail(b.id)) }.buttonStyle(.plain).font(
-                .heading(width == .regular ? 38 : 25))
-              Text(b.Author).font(.subheadline).foregroundStyle(.secondary)
-              if let a = s.audio(b) {
-                Wave(progress: a.Place.Seconds / a.duration).frame(height: 32)
-              }
-              BookButtons(s: s, b: b)
-            }.frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
-          }.padding(16).background(palette.wash, in: .rect(cornerRadius: 16))
-        }
-        if matches.isEmpty && !app.busy {
-          Text(
-            query.isEmpty
-              ? "No books yet. Add books on your Pagehound server, then refresh."
-              : "No matches. Try another title or author.")
-        } else {
-          Text(query.isEmpty ? "Recently added" : "Search results").font(.heading(26))
-            .accessibilityAddTraits(.isHeader)
-        }
-        LazyVGrid(
-          columns: [GridItem(.adaptive(minimum: 140, maximum: 200), spacing: 16, alignment: .top)],
-          alignment: .leading, spacing: 24
-        ) {
-          ForEach(matches) { b in
-            Button {
-              app.path.append(.detail(b.id))
-            } label: {
-              VStack(alignment: .leading, spacing: 4) {
-                Color.clear.aspectRatio(2 / 3, contentMode: .fit).overlay(alignment: .bottom) {
-                  Cover(b: b)
-                }.padding(.bottom, 4)
-                Text(b.Title).font(.heading(19))
-                Text(b.Author).font(.subheadline).foregroundStyle(.secondary)
-              }.multilineTextAlignment(.leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-          }
-        }
-      }.frame(maxWidth: 1200).padding(20)
-    }.frame(maxWidth: .infinity).background(palette.paper)
-  }
-}
-
 struct Details: View {
   @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
@@ -285,7 +201,7 @@ struct Details: View {
           Cover(b: b).frame(width: 116)
           VStack(alignment: .leading, spacing: 8) {
             Text(b.Title).font(.heading(30))
-            Text(b.Author).foregroundStyle(.secondary)
+            Text(b.byline).foregroundStyle(.secondary)
             if !b.Series.isEmpty { Text(b.Series).font(.footnote) }
             BookButtons(s: s, b: b)
           }.frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
@@ -305,6 +221,7 @@ struct Details: View {
           }
           if b.Rating > 0 { Button("Clear") { app.edit(b, "rating", time: 0) } }
         }
+        Organize(s: s, b: b)
         if let a = s.audio(b), let e = s.ebook(b) { Analysis(s: s, e: e, a: a) }
         if !b.Description.isEmpty {
           Text(b.Description).font(.custom("Literata-Regular", size: 17)).lineSpacing(6)
@@ -316,6 +233,7 @@ struct Details: View {
   }
   @ViewBuilder var bookmarks: some View {
     let books = [s.ebook(b), s.audio(b)].compactMap { $0 }
+    ForEach(books) { book in UndoMark(book: book) }
     if books.contains(where: { !($0.Bookmarks ?? []).isEmpty }) {
       Text("Bookmarks").font(.heading(25))
       ForEach(books) { book in
@@ -328,11 +246,7 @@ struct Details: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(
                   Rectangle())
             }.disabled(!book.audio && (!s.Download || m.Spine == nil))
-            Button {
-              app.edit(book, "unbookmark", m.ID)
-            } label: {
-              Image(systemName: "trash").frame(width: 44, height: 44)
-            }.accessibilityLabel("Remove bookmark")
+            NoteActions(book: book, m: m, notes: s.BookmarkNotes)
           }
         }
       }
@@ -372,6 +286,7 @@ private struct Analysis: View {
   let s: Shelf
   let e: Book
   let a: Book
+  @State private var cancelJob = false
   var actions: [String] {
     switch e.Analysis?.State {
     case nil, "canceled": return ["start"]
@@ -415,7 +330,7 @@ private struct Analysis: View {
               "again": "Analyze again",
             ][op] ?? op.capitalized
           ) {
-            app.edit(e, "analysis", op)
+            if op == "cancel" { cancelJob = true } else { app.edit(e, "analysis", op) }
           }
         }
       }
@@ -437,7 +352,11 @@ private struct Analysis: View {
           }
         }
       }
-    }.task(id: e.Analysis?.State) {
+    }.confirmationDialog(
+      "Cancel analysis for everyone?", isPresented: $cancelJob, titleVisibility: .visible
+    ) { Button("Cancel analysis", role: .destructive) { app.edit(e, "analysis", "cancel") } }.task(
+      id: e.Analysis?.State
+    ) {
       while ["running", "queued", "requested", "stopping"].contains(e.Analysis?.State ?? "") {
         do { try await Task.sleep(for: .seconds(6)) } catch { return }
         app.poll(e.id)

@@ -53,6 +53,8 @@ type Client struct {
 	shelf     library
 	active    *cueMap
 	stale     atomic.Bool
+	rejected  map[string]bool // guarded by writes
+	toolID    string          // guarded by auth
 }
 
 var (
@@ -144,7 +146,8 @@ func (c *Client) Close() {
 		c.transport.Cancel()
 	}
 	c.auth.Lock()
-	token := c.login.AccessToken
+	token, tool := c.login.AccessToken, c.toolID
+	c.toolID = ""
 	c.login = session{}
 	c.auth.Unlock()
 	c.mu.Lock()
@@ -154,6 +157,9 @@ func (c *Client) Close() {
 	if token != "" {
 		ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
+		if tool != "" {
+			c.fetch(ctx, "/v1/tools/close", encode(fields{"id": tool}), token, "", "", 1024)
+		}
 		c.fetch(ctx, "/v1/logout", "{}", token, "", "", 1024)
 	}
 	c.http.CloseIdleConnections()
@@ -165,7 +171,7 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 	method := http.MethodGet
 	if body != "" {
 		method = http.MethodPost
-		if route == "/v1/appearance" {
+		if route == "/v1/appearance" || route == "/v1/reading" {
 			method = http.MethodPut
 		}
 	}

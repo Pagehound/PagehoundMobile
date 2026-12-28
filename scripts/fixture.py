@@ -1,5 +1,6 @@
 """Run a disposable native v1 server for these tests. Supply a Pagehound server binary."""
 import contextlib
+import catalog_fixture as rich
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import sqlite3
 import ssl
 import subprocess
 import sys
+RICH = "--library" in sys.argv
 import tempfile
 import time
 from urllib.request import Request, urlopen
@@ -26,8 +28,8 @@ def book(folder, title, author, shade, accent, text):
     # A typography-only test jacket, using Pagehound's bundled type.
     font = Path(__file__).resolve().parents[1] / 'assets/res/font/source_serif.ttf'
     cover = run('convert', '-size', '480x720', 'xc:' + shade, '-fill', accent,
-                '-draw', 'circle 240,310 410,310', '-fill', shade,
-                '-draw', 'circle 240,360 382,360', '-fill', 'white', '-font', font,
+                '-draw', rich.design(title), '-fill', shade,
+                '-draw', ["circle 240,400 380,400","polygon 140,505 365,305 365,505","circle 289,350 360,350"][len(title)%3], '-fill', 'white', '-font', font,
                 '-gravity', 'North', '-pointsize', '46', '-annotate', '+0+42', title,
                 '-gravity', 'South', '-pointsize', '28', '-annotate', '+0+42', author,
                 'jpeg:-', stdout=subprocess.PIPE).stdout
@@ -40,10 +42,11 @@ def book(folder, title, author, shade, accent, text):
             extra_ref = '<itemref idref="next"/>'
             paragraphs = ''.join(f'<p>At marker {i}, the path curved towards the cliffs. A small boat waited for the tide to turn.</p>' for i in range(1, 25))
             archive.writestr('two.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Low tide</h1>' + paragraphs + '</body></html>', ZIP_DEFLATED)
+        archive.writestr('nav.xhtml','<html><nav><a href="one.xhtml">High tide</a><a href="two.xhtml">Low tide</a></nav></html>' if title=='Bracken' else '<html><nav><a href="one.xhtml">The arrival</a></nav></html>')
         archive.writestr('shelf.opf', f'''<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
           <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>{title}</dc:title>
           <dc:creator>{author}</dc:creator><dc:language>en</dc:language></metadata>
-          <manifest><item id="chapter" href="one.xhtml" media-type="application/xhtml+xml"/>
+          <manifest><item id="toc" properties="nav" href="nav.xhtml" media-type="application/xhtml+xml"/><item id="chapter" href="one.xhtml" media-type="application/xhtml+xml"/>
           {extra_item}<item id="cover" href="cover.jpg" media-type="image/jpeg" properties="cover-image"/></manifest>
           <spine><itemref idref="chapter"/>{extra_ref}</spine></package>''')
         archive.writestr('one.xhtml', '<html xmlns="http://www.w3.org/1999/xhtml"><body>' + text + '</body></html>', ZIP_DEFLATED)
@@ -86,6 +89,8 @@ def populate(state, ca):
         ebook = request('items/' + ebook['id'])
         job = str(uuid4())
         with contextlib.closing(sqlite3.connect(state / 'library.sqlite')) as db, db:
+            if RICH:
+                rich.populate(db,items,session['userId'])
             db.execute("INSERT INTO palettes(id,name,light,dark,source) VALUES(?,?,?,?,?)",
                        ('autumn', 'Autumn', '#fdf2df #351e0b #87460c', '', 'Synthetic fixture'))
             db.execute("""INSERT INTO work(id,owner,item,ebook,kind,state,bitrate,channels,updated,progress)
@@ -116,6 +121,9 @@ def start(folder):
     book(shelf,'The Crossing','Leo Hall','#744136','#d8a092','<p>The path ran north.</p>')
     book(shelf,'Bracken','June Lane','#24483e','#b6d1aa','<h1>High tide</h1><p>In the morning the gate was open.</p>'
          '<p>The sand was still wet and in it we could see the tracks from the house.</p>')
+    if RICH:
+        for title,author,base,ink,*_ in rich.WORKS[3:-1]:
+            book(shelf,title,author,base,ink,'<h1>The arrival</h1><p>When the last ferry left, the wind changed.</p><p>The road wound between two tall hedges.</p>')
     run('ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=44100',
         '-t','34','-metadata','title=Bracken','-metadata','artist=June Lane','-metadata','album=Bracken',
         '-b:a','64k',recording/'01.mp3')
@@ -133,6 +141,7 @@ def start(folder):
     run(*ph,'library-add','Shelf',shelf)
     run(*ph,'user-add','reader','--library','Shelf','--download',input=PASSWORD.encode())
     run(*ph,'promote-admin','reader')
+    run(*ph,'user-add','guest','--library','Shelf',input=PASSWORD.encode())
     run(*ph,'scan')
     raw = folder/'res/raw'
     raw.mkdir(parents=True)
@@ -141,9 +150,14 @@ def start(folder):
         '-subj','/CN=PagehoundFixture','-addext','basicConstraints=critical,CA:TRUE',stderr=subprocess.DEVNULL)
     run('openssl','req','-nodes','-newkey','rsa:2048','-keyout','fixture.key','-out','fixture.csr',
         '-subj','/CN=localhost',stderr=subprocess.DEVNULL)
-    (folder/'test.ext').write_text('subjectAltName=DNS:localhost,IP:127.0.0.1,IP:10.0.2.2\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n')
+    (folder/'test.ext').write_text('subjectAltName=DNS:localhost,IP:127.0.0.1,IP:10.0.2.2\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n')
     run('openssl','x509','-req','-in','fixture.csr','-CA',ca,'-CAkey','ca.key','-CAserial','fixture.srl','-CAcreateserial',
         '-out','fixture.pem','-days','1','-extfile','test.ext')
+    if os.getenv('PAGEHOUND_TEST_TLS'):
+        import shutil
+        tls=Path(os.environ['PAGEHOUND_TEST_TLS'])
+        for old,new in [('test.crt',ca),('fixture.key','fixture.key'),('fixture.pem','fixture.pem')]:
+            shutil.copyfile(tls/old,new)
     with subprocess.Popen([*ph,'serve','--bind',ADDRESS,'--cert','fixture.pem','--key','fixture.key']) as process:
         try:
             populate(state,ca)

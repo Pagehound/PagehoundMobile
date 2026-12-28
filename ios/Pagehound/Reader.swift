@@ -106,7 +106,13 @@ struct PlayerScreen: View {
           }.frame(maxWidth: 1080).padding(20)
         }.frame(maxWidth: .infinity)
       }
-    }.background(palette.paper)
+    }.background(palette.paper).toolbar {
+      Button("Close player") {
+        audio.pause()
+        audio.clear()
+        app.path.removeAll { $0 == .player }
+      }
+    }
   }
   func deck(_ b: Book) -> some View {
     VStack(spacing: 16) {
@@ -175,6 +181,7 @@ struct Reader: View {
   @State private var manual = false
   @State private var failed = false
   @State private var retry = 0
+  @State private var options = false
   @State private var pending: Task<Void, Never>?
   private var cue: Int {
     guard audio.playing, app.marker, audio.current == b.Pair else { return -1 }
@@ -187,13 +194,15 @@ struct Reader: View {
         ScrollView {
           LazyVStack(alignment: .leading, spacing: 16) {
             ForEach(page.Rows.indices, id: \.self) { i in
-              Text(page.Rows[i]).font(.custom("Literata-Regular", size: 21)).lineSpacing(8)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
-                .overlay(alignment: .leading) {
-                  if page.Ready && cue == index * 100001 + i {
-                    Rectangle().fill(palette.spruce).frame(width: 3)
-                  }
-                }.id(i)
+              Text(page.Rows[i]).font(app.type.font(page.Publisher)).lineSpacing(
+                app.type.wide ? 14 : 8
+              )
+              .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
+              .overlay(alignment: .leading) {
+                if page.Ready && cue == index * 100001 + i {
+                  Rectangle().fill(palette.spruce).frame(width: 3)
+                }
+              }.id(i)
             }
           }.scrollTargetLayout()
           footer(page)
@@ -217,7 +226,7 @@ struct Reader: View {
           } else if page.Rows.indices.contains(row) {
             visible = row
           }
-        }.frame(maxWidth: 720).padding(.horizontal, 20)
+        }.frame(maxWidth: CGFloat(app.type.width)).padding(.horizontal, 20)
       } else if failed {
         Button("Retry") { retry += 1 }
       } else {
@@ -225,7 +234,30 @@ struct Reader: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.paper)
+    .sheet(isPresented: $options) {
+      if let page {
+        ReaderOptions(page: page, b: b, index: index) { part, row in
+          pending?.cancel()
+          audio.pause()
+          manual = false
+          paragraph = row
+          if part == index {
+            visible = row
+            app.edit(b, "place", spine: part, paragraph: row)
+          } else {
+            self.page = nil
+            index = part
+            saveJump = true
+          }
+        }
+      }
+    }
     .toolbar {
+      Button {
+        options = true
+      } label: {
+        Image(systemName: "textformat.size")
+      }.accessibilityLabel("Reading options").disabled(page == nil)
       if !b.MapID.isEmpty {
         Button(app.marker ? "Hide marker" : "Show marker") { app.marker.toggle() }
       }
@@ -308,5 +340,98 @@ struct Reader: View {
     index = next
     paragraph = 0
     saveJump = true
+  }
+}
+
+struct TextOptions {
+  var face = "Literata", size = 21, wide = false, width = 720
+  func font(_ family: String) -> Font {
+    let points = CGFloat(size)
+    switch face {
+    case "Source Serif": return .custom("SourceSerif4Roman-Regular", size: points)
+    case "Atkinson": return .custom("AtkinsonHyperlegibleNext-Regular", size: points)
+    case "System sans": return .system(size: points)
+    case "Book’s own":
+      if let native = UIFont(name: family, size: points) { return Font(native) }
+      return .system(size: points, design: .serif)
+    default: return .custom("Literata-Regular", size: points)
+    }
+  }
+}
+struct ReaderOptions: View {
+  @EnvironmentObject var app: Library
+  @Environment(\.dismiss) var dismiss
+  let page: Page, b: Book, index: Int
+  let select: (Int, Int) -> Void
+  @State private var query = ""
+  @State private var tab = "Contents"
+  var results: [Int] {
+    Array(
+      page.Rows.indices.filter { page.Rows[$0].localizedCaseInsensitiveContains(query) }.prefix(40))
+  }
+  var body: some View {
+    NavigationStack {
+      VStack {
+        Picker("Reading options", selection: $tab) {
+          ForEach(["Contents", "Find", "Text", "Bookmarks"], id: \.self) { Text($0).tag($0) }
+        }.pickerStyle(.segmented).padding(.horizontal, 14)
+        List {
+          switch tab {
+          case "Contents":
+            ForEach(page.Titles.indices, id: \.self) { i in
+              Button {
+                dismiss()
+                select(i, 0)
+              } label: {
+                HStack {
+                  Text(page.Titles[i].isEmpty ? "Section \(i+1)" : page.Titles[i])
+                  Spacer()
+                  if i == index { Image(systemName: "checkmark") }
+                }
+              }
+            }
+          case "Find":
+            TextField("Find in section", text: $query).autocorrectionDisabled()
+            if !query.isEmpty {
+              if results.isEmpty { Text("No matches in this section.") }
+              ForEach(results, id: \.self) { i in
+                Button(String(page.Rows[i].prefix(140))) {
+                  dismiss()
+                  select(index, i)
+                }
+              }
+            }
+          case "Text":
+            Picker("Typeface", selection: $app.type.face) {
+              ForEach(
+                ["Literata", "Source Serif", "Atkinson", "System sans", "Book’s own"], id: \.self
+              ) { Text($0).tag($0) }
+            }
+            Stepper("Text size \(app.type.size)", value: $app.type.size, in: 10...32)
+            Toggle("Wide line spacing", isOn: $app.type.wide)
+            Picker("Page width", selection: $app.type.width) {
+              Text("Narrow").tag(510)
+              Text("Standard").tag(720)
+              Text("Wide").tag(920)
+            }
+            Text(String((page.Rows.first ?? b.Title).prefix(160))).font(
+              app.type.font(page.Publisher)
+            ).lineSpacing(app.type.wide ? 14 : 7)
+          default:
+            if (b.Bookmarks ?? []).isEmpty { Text("No bookmarks yet.") }
+            ForEach(b.Bookmarks ?? [], id: \.ID) { mark in
+              if let spine = mark.Spine {
+                Button(mark.label) {
+                  dismiss()
+                  select(spine, mark.Paragraph)
+                }
+              }
+            }
+          }
+        }
+      }.navigationTitle("Reading options").navigationBarTitleDisplayMode(.inline).toolbar {
+        Button("Done") { dismiss() }
+      }
+    }
   }
 }

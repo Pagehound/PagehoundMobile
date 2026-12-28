@@ -1,0 +1,434 @@
+import ImageIO
+import Mobile
+import SwiftUI
+
+struct Tile: Decodable, Identifiable {
+  let ID, Name, Status, Number, RecentID: String
+  let Covers: [String]?
+  let Count: Int
+  let Shared: Bool
+  var id: String { self.ID }
+}
+struct Portrait: View {
+  @EnvironmentObject var app: Library
+  @Environment(\.palette) var palette
+  let id, name: String
+  @State private var picture: UIImage?
+  var body: some View {
+    ZStack {
+      Circle().fill(palette.wash)
+      if let picture {
+        Image(uiImage: picture).resizable().scaledToFill()
+      } else {
+        Text(name.split(separator: " ").prefix(2).map { String($0.prefix(1)) }.joined()).font(
+          .heading(26))
+      }
+    }.aspectRatio(1, contentMode: .fit).clipShape(Circle())
+      .task(id: id + String(app.artRevision)) {
+        guard let c = app.client else { return }
+        let value = await Task.detached(priority: .utility) { () -> UIImage? in
+          guard let bytes = try? c.portrait(id),
+            let src = CGImageSourceCreateWithData(bytes as CFData, nil),
+            let small = CGImageSourceCreateThumbnailAtIndex(
+              src, 0,
+              [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 480,
+              ] as CFDictionary)
+          else { return nil }
+          return UIImage(cgImage: small)
+        }.value
+        if !Task.isCancelled && app.client === c { picture = value }
+      }
+  }
+}
+struct Browser: View {
+  @EnvironmentObject var app: Library
+  @Environment(\.palette) var palette
+  let s: Shelf
+  @State private var tab = "Home"
+  var body: some View {
+    VStack(spacing: 0) {
+      if tab == "Activity" {
+        Activity(s: s)
+      } else {
+        Directory(s: s, kind: tab == "Collections" ? "Collections" : "Books", home: tab == "Home")
+          .id(tab)
+      }
+      HStack(spacing: 0) {
+        ForEach(["Home", "Library", "Collections", "Activity"], id: \.self) { title in
+          Button {
+            tab = title
+          } label: {
+            VStack(spacing: 5) {
+              Image(
+                systemName: [
+                  "Home": "house", "Library": "books.vertical", "Collections": "rectangle.stack",
+                  "Activity": "waveform.path.ecg",
+                ][title]!
+              ).font(.title3)
+              Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+            }.foregroundStyle(tab == title ? palette.spruce : palette.ink.opacity(0.66)).fontWeight(
+              tab == title ? .semibold : .regular
+            )
+            .frame(maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
+          }.accessibilityAddTraits(tab == title ? .isSelected : [])
+        }
+      }.padding(.top, 4).background(palette.paper).overlay(alignment: .top) { Divider() }
+    }.background(palette.paper)
+  }
+}
+struct Masthead: View {
+  @EnvironmentObject var app: Library
+  var body: some View {
+    HStack(spacing: 8) {
+      Image("Hound").resizable().frame(width: 38, height: 38).clipShape(.rect(cornerRadius: 9))
+        .accessibilityHidden(true)
+      Text("Pagehound").font(.heading(27)).minimumScaleFactor(0.75)
+      Spacer()
+      Button {
+        app.reload()
+      } label: {
+        Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+      }.accessibilityLabel("Refresh library").disabled(app.busy)
+      Menu {
+        Button("Account settings") { app.path.append(.account) }
+        Button("Appearance") { app.path.append(.appearance) }
+        Button("Sign out") { app.logout() }
+      } label: {
+        Image(systemName: "person.crop.circle").font(.title2).frame(width: 44, height: 44)
+      }
+      .accessibilityLabel("Account").accessibilityValue(app.appearance.themeName)
+    }
+  }
+}
+struct Filters: Hashable {
+  var query = "", format = "", status = "", order = "", branch = ""
+  var applied: Bool { !(format + status + order + branch).isEmpty }
+}
+struct Directory: View {
+  @EnvironmentObject var app: Library
+  @Environment(\.palette) var palette
+  @Environment(\.horizontalSizeClass) var size
+  let s: Shelf
+  let group, heading: String
+  let home: Bool
+  @State private var kind: String
+  @State private var filters: Filters
+  @State private var list = false
+  @State private var profile = ""
+  @State private var rows: [Tile]?
+  @State private var current: [Tile] = []
+  @State private var newest: [Tile] = []
+  @State private var showFilters = false
+  init(
+    s: Shelf, kind: String, group: String = "", heading: String = "", initialState: String = "",
+    initialOrder: String = "", home: Bool = false
+  ) {
+    self.s = s
+    self.group = group
+    self.heading = heading
+    self.home = home
+    _kind = State(initialValue: kind)
+    _filters = State(initialValue: Filters(status: initialState, order: initialOrder))
+  }
+  var showHome: Bool { home && filters.query.isEmpty }
+  var directory: Bool { group.isEmpty && kind != "Books" }
+  var listMode: Bool { list && !showHome }
+  var columns: [GridItem] {
+    [
+      GridItem(
+        listMode ? .flexible() : .adaptive(minimum: size == .regular ? 154 : 133), spacing: 18,
+        alignment: .topLeading)
+    ]
+  }
+  var collection: CollectionEntry? { s.Collections?.first { $0.ID == group } }
+  var body: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 17) {
+        if heading.isEmpty {
+          Masthead()
+        } else {
+          Text(collection?.Name ?? heading).font(.heading(29))
+        }
+        if !home && heading.isEmpty && kind != "Collections" {
+          Picker("Browse", selection: $kind) {
+            ForEach(["Books", "Authors", "Series", "Genres"], id: \.self) { Text($0).tag($0) }
+          }.pickerStyle(.segmented).onChange(of: kind) { _, _ in
+            filters = Filters()
+            rows = nil
+          }
+        }
+        if kind == "Authors" && !group.isEmpty { author }
+        if kind == "Collections" { CollectionControls(s: s, entry: collection) }
+        search
+        if rows == nil || app.busy { ProgressView() }
+        if showHome {
+          homeShelves
+        } else if let rows {
+          Text(
+            "\(rows.count) "
+              + (directory
+                ? (rows.count == 1 && kind != "Series"
+                  ? String(kind.lowercased().dropLast()) : kind.lowercased())
+                : (rows.count == 1 ? "book" : "books"))
+          ).font(.subheadline).foregroundStyle(.secondary)
+          if rows.isEmpty {
+            Text("No matches.")
+            Button("Clear filters") { filters = Filters() }
+          }
+          grid(rows)
+        }
+      }.frame(maxWidth: 1080, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+    }.scrollDismissesKeyboard(.interactively).background(palette.paper)
+      .sheet(isPresented: $showFilters) { filterSheet }
+      .task(id: Request(filters: filters, kind: kind, revision: app.revision)) { await refresh() }
+  }
+  struct Request: Hashable {
+    let filters: Filters
+    let kind: String
+    let revision: Int
+  }
+  func refresh() async {
+    guard let c = app.client else { return }
+    let f = filters
+    let k = kind
+    let g = group
+    let h = showHome
+    let result = await Task.detached(priority: .userInitiated) { () -> ([Tile], [Tile], [Tile]) in
+      func load(_ name: String, _ group: String, _ args: Filters) -> [Tile] {
+        let value = c.browse(
+          name, group: group, search: args.query, format: args.format, state: args.status,
+          order: args.order, branch: args.branch)
+        return (try? JSONDecoder().decode([Tile].self, from: Data(value.utf8))) ?? []
+      }
+      if h {
+        let active = load("Books", "", Filters(status: "current", order: "recent"))
+        return (
+          [], active,
+          Array(
+            load("Books", "", Filters(status: active.isEmpty ? "" : "new", order: "added")).prefix(
+              8))
+        )
+      }
+      return (load(k, g, f), [], [])
+    }.value
+    guard !Task.isCancelled, app.client === c else { return }
+    (rows, current, newest) = result
+  }
+  var search: some View {
+    HStack(spacing: 4) {
+      HStack {
+        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+        TextField(
+          home ? "Search your library" : "Search " + (directory ? kind.lowercased() : "books"),
+          text: $filters.query
+        ).autocorrectionDisabled()
+        if !filters.query.isEmpty {
+          Button {
+            filters.query = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill")
+          }.accessibilityLabel("Clear search")
+        }
+      }.padding(.horizontal, 12).frame(minHeight: 46).background(
+        palette.ink.opacity(0.06), in: .rect(cornerRadius: 12))
+      if !showHome {
+        Button {
+          showFilters = true
+        } label: {
+          Image(
+            systemName: filters.applied
+              ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
+          ).font(.title2).frame(width: 44, height: 44)
+        }.accessibilityLabel("Filter library")
+        Button {
+          list.toggle()
+        } label: {
+          Image(systemName: list ? "square.grid.2x2" : "list.bullet").font(.title3).frame(
+            width: 44, height: 44)
+        }.accessibilityLabel(list ? "Show covers" : "Show list")
+      }
+    }
+  }
+  var filterSheet: some View {
+    NavigationStack {
+      Form {
+        Picker("Format", selection: $filters.format) {
+          Text("All formats").tag("")
+          Text("Ebooks").tag("epub")
+          Text("Audiobooks").tag("audio")
+          Text("Read and listen").tag("both")
+        }
+        Picker("Progress", selection: $filters.status) {
+          Text("Any progress").tag("")
+          Text("In progress").tag("current")
+          Text("Not started").tag("new")
+          Text("Finished").tag("finished")
+        }
+        if !directory {
+          Picker("Sort by", selection: $filters.order) {
+            Text("Default").tag("")
+            Text("Title").tag("title")
+            Text("Author").tag("author")
+            Text("Last opened").tag("recent")
+            Text("Date added").tag("added")
+          }
+        }
+        if let libs = s.Libraries, libs.count > 1 {
+          Picker("Library", selection: $filters.branch) {
+            Text("All libraries").tag("")
+            ForEach(libs) { Text($0.Name).tag($0.ID) }
+          }
+        }
+        Button("Clear filters") { filters = Filters() }
+      }.navigationTitle("Filter library").navigationBarTitleDisplayMode(.inline).toolbar {
+        Button("Done") { showFilters = false }
+      }
+    }.presentationDetents([.medium, .large])
+  }
+  var author: some View {
+    HStack(alignment: .top, spacing: 16) {
+      Portrait(id: group, name: heading).frame(width: 98, height: 98)
+      VStack(alignment: .leading) {
+        if !profile.isEmpty { Text(profile).font(.custom("Literata-Regular", size: 16)) }
+        if s.Tools && s.Metadata && !group.hasPrefix("name:") {
+          Button("Change portrait") { app.tools("/portraits/" + group) }
+        }
+      }
+    }.task(id: group) {
+      guard let c = app.client else { return }
+      let text = await Task.detached {
+        var error: NSError?
+        return c.biography(group, error: &error)
+      }.value
+      if app.client === c { profile = text }
+    }
+  }
+  @ViewBuilder var homeShelves: some View {
+    if let r = current.first, let b = s.book(r.id) {
+      HStack(spacing: 16) {
+        Button {
+          app.path.append(.detail(b.id))
+        } label: {
+          Cover(b: b).frame(width: size == .regular ? 174 : 104)
+        }.accessibilityLabel(b.Title)
+        VStack(alignment: .leading, spacing: 6) {
+          Button(b.Title) { app.path.append(.detail(b.id)) }.buttonStyle(.plain).font(
+            .heading(size == .regular ? 36 : 25))
+          Text(b.byline).font(.subheadline).foregroundStyle(.secondary)
+          if let a = s.audio(b), a.Place.Seconds > 0 {
+            if let ch = a.chapter(a.Place.Seconds), ch != a.Title { Text(ch).font(.subheadline) }
+            Wave(progress: a.Place.Seconds / a.duration).frame(height: 30)
+            Text(clock(a.duration - a.Place.Seconds) + " left").font(.footnote)
+          } else {
+            Text("Section \((b.Place.Spine ?? 0)+1)").font(.footnote)
+          }
+          BookButtons(s: s, b: b)
+        }.frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
+      }.padding(16).background(palette.wash, in: .rect(cornerRadius: 16))
+    }
+    if current.count > 1 {
+      shelfHeading("In progress", "current", "recent")
+      ScrollView(.horizontal, showsIndicators: false) {
+        LazyHStack(spacing: 16) {
+          ForEach(Array(current.dropFirst().prefix(8))) { item in
+            if let b = s.book(item.id) {
+              BookRow(s: s, item: item, kind: "Books", directory: false, list: true).frame(
+                width: 224
+              ).accessibilityLabel(b.Title)
+            }
+          }
+        }
+      }
+    }
+    if !newest.isEmpty {
+      shelfHeading("Recently added", "", "added")
+      grid(newest)
+    }
+    if rows != nil && s.Items.isEmpty { Text("No books yet. Add a book on Pagehound and refresh.") }
+  }
+  func shelfHeading(_ name: String, _ status: String, _ order: String) -> some View {
+    HStack {
+      Text(name).font(.heading(24))
+      Spacer()
+      Button("See all") { app.path.append(.group("Books", "", name, status, order)) }.frame(
+        minHeight: 44)
+    }
+  }
+  func grid(_ rows: [Tile]) -> some View {
+    LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+      ForEach(rows) { row in
+        BookRow(s: s, item: row, kind: kind, directory: directory, list: listMode)
+      }
+    }
+  }
+}
+private struct BookRow: View {
+  @EnvironmentObject var app: Library
+  @Environment(\.palette) var palette
+  let s: Shelf, item: Tile, kind: String, directory: Bool, list: Bool
+  var b: Book? { directory ? nil : s.book(item.ID) }
+  var art: some View {
+    ZStack {
+      if let b {
+        Cover(b: b)
+      } else if kind == "Authors" {
+        Portrait(id: item.id, name: item.Name)
+      } else if let covers = item.Covers, !covers.isEmpty {
+        ForEach(Array(covers.indices.reversed()), id: \.self) { i in
+          if let source = s.book(covers[i]) {
+            let d = Double(i) - Double(covers.count - 1) * 0.5
+            Cover(b: source).scaleEffect(0.82).rotationEffect(.degrees(9 * d)).offset(
+              x: d * (list ? 11 : 24)
+            ).shadow(color: .black.opacity(0.17), radius: 2, y: 2)
+          }
+        }
+      } else {
+        Image(systemName: "rectangle.stack.badge.plus").font(.largeTitle).foregroundStyle(
+          palette.spruce)
+      }
+    }.aspectRatio(directory ? 1.2 : 2 / 3, contentMode: .fit)
+  }
+  var info: some View {
+    VStack(alignment: .leading, spacing: 3) {
+      Text((item.Number.isEmpty ? "" : item.Number + ". ") + item.Name).font(.heading(19))
+        .lineLimit(2)
+      if let b {
+        Text(b.byline).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+        Text(
+          item.Status == "Not started"
+            ? (!b.Pair.isEmpty ? "Read and listen" : b.audio ? "Audiobook" : "Ebook") : item.Status
+        ).font(.caption).foregroundStyle(palette.spruce)
+      } else {
+        Text(
+          (item.Shared ? "Shared, " : "") + "\(item.Count) " + (item.Count == 1 ? "book" : "books")
+        ).font(.subheadline).foregroundStyle(.secondary)
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+  var body: some View {
+    Button {
+      if directory {
+        app.path.append(.group(kind, item.ID, item.Name, "", ""))
+      } else {
+        app.path.append(.detail(item.ID))
+      }
+    } label: {
+      if list {
+        HStack(spacing: 14) {
+          art.frame(width: directory ? 78 : 60)
+          info
+          Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+        }.contentShape(Rectangle())
+      } else {
+        VStack(alignment: .leading, spacing: 7) {
+          art
+          info
+        }.contentShape(Rectangle())
+      }
+    }.buttonStyle(.plain).accessibilityLabel(item.Name).accessibilityValue(
+      directory ? "\(item.Count) books" : item.Status)
+  }
+}
