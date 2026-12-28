@@ -10,7 +10,7 @@ The library groups paired editions. Search by title, author or series, open a co
 
 The Android client uses Kotlin, Compose and a Media3 library service. The Apple client uses SwiftUI, AVPlayer and a CarPlay audio scene. The Go package shares the protocol, range reader and map validation. See [the design decision](PLAN.md) and [server probes](docs/API.md).
 
-For edition details, metadata and artwork open **Manage editions**. Open **Account** for reading defaults, libraries, server uploads and permission-dependent tools. Advanced functions require a Pagehound server advertising `nativeManage`. The app supports Android 8+ and iOS/iPadOS 18.4+. See the [feature audit and verification limits](docs/Parity.md).
+For edition details, metadata and artwork open **Manage editions**. Open **Account** for your reading defaults, appearance, sessions, downloads and libraries. The server icon next to Account opens **Administration** or **Library tools** when you have access. Uploads, theme installation, EPUB conversion and server management appear there. The account theme pickers show the themes installed on this server. Conversion rates follow the server choices, including **Match source** when available. Advanced functions require a Pagehound server advertising `nativeManage`. The app supports Android 8+ and iOS/iPadOS 18.4+. See the [feature audit and verification limits](docs/Parity.md).
 
 ## Downloads
 
@@ -25,6 +25,8 @@ On the phone or tablet go to **Account → Downloads**. These choices apply to t
 Automatic downloads run while Pagehound is open, idle and on unmetered Wi-Fi. Automatic timing also waits for power and both editions to be saved. Streaming alone never saves timing. Open **Book options → Downloads** and choose **Download** for an immediate transfer over the current connection. Timing needs a downloaded pair and a completed server map. Pagehound performs all analysis.
 
 Turn all three off for on-demand use, or turn all three on to save the library as space permits. Turning a switch off keeps existing copies. Choose **Remove** in the same menu to stop using a saved copy. Removed items stay excluded from automatic downloads until you choose Download again. Removing either edition removes that pair’s timing.
+
+If the connection drops while playing or reading a saved book, Pagehound keeps your place on this device. A lost response may mean the server already applied the first save. Retry it in Downloads, then review any newer place. If storage fails, you can still use the server. Try signing in again after freeing space. Removing downloads to repair local storage also discards unsynced places.
 
 **Open downloads** on the sign-in screen or in Downloads opens just the saved editions, without a server connection. To go back online choose **Sign in to sync** and sign in with the same account. Review saved places in Downloads. You can keep the server place or apply the device place separately for each edition. If the reply was lost, **Retry same save** reuses the exact request. Ratings, edits, bookmarks, job management and matching one edition’s position to the other require an online session.
 

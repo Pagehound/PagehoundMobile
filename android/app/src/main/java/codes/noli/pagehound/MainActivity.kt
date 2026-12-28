@@ -233,7 +233,7 @@ private fun Pagehound() {
                                 dismissButton = {
                                     Action(if (n > 0) "Review places" else "Cancel") {
                                         app.confirming = null
-                                        if (n > 0) app.route = "downloads"
+                                        if (n > 0) app.showDownloads()
                                     }
                                 },
                             )
@@ -294,6 +294,7 @@ private fun Pagehound() {
                                 app.route == "read" && b != null -> Reader(s, b)
                                 app.route == "player" && active != null -> PlayerScreen(s, active)
                                 app.route == "account" -> Account(s)
+                                app.route == "administration" -> Administration(s)
                                 app.route == "tools" -> ServerTools()
                                 else -> Browser(s)
                             }

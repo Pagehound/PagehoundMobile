@@ -554,7 +554,8 @@ internal fun Account(s: Shelf) {
             Heading("Account")
             Text(d.getString("Username"))
             SelectionAddress()
-            if (s.download) AccountLink("Downloads") { app.route = "downloads" }
+            if (s.download || app.client?.storagePaused() == true)
+                AccountLink("Downloads") { app.showDownloads() }
             if (app.offline) Action("Sign in to sync") { app.leaveDownloads() }
             else
                 FlowRow {
@@ -606,21 +607,41 @@ internal fun Account(s: Shelf) {
                 Hint("Update Pagehound on the server and sign in again for account management.")
             }
         if (d.optBoolean("NativeManage"))
-            item {
-                Heading("Manage Pagehound", 22)
-                Column {
-                    AccountLink("Account preferences and sessions") { app.tools("/settings") }
-                    if (d.optBoolean("Upload"))
-                        AccountLink("Upload to Pagehound") { app.tools("/upload") }
-                    if (d.optBoolean("Convert"))
-                        AccountLink("Convert to EPUB") { app.tools("/epub") }
-                    if (d.optBoolean("Install"))
-                        AccountLink("Install a theme") { app.tools("/themes") }
-                    if (d.optBoolean("Admin")) AccountLink("Administration") { app.tools("/admin") }
-                    else if (d.optBoolean("Invite"))
-                        AccountLink("Add reader") { app.tools("/add-reader") }
-                }
-            }
+            item { AccountLink("Account preferences and sessions") { app.tools("/settings") } }
+    }
+}
+
+@Composable
+internal fun Administration(s: Shelf) {
+    val title = app.client?.serverToolsTitle().orEmpty()
+    if (title.isEmpty()) {
+        LaunchedEffect(Unit) { app.back() }
+        return
+    }
+    val d = s.data
+    Column(
+        pad.widthIn(max = 720.dp).fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Heading(title, 30)
+        if (d.optBoolean("Upload") || d.optBoolean("Convert")) {
+            Spacer(Modifier.height(10.dp))
+            Heading("Books", 22)
+            if (d.optBoolean("Upload")) AccountLink("Upload to Pagehound") { app.tools("/upload") }
+            if (d.optBoolean("Convert")) AccountLink("Convert to EPUB") { app.tools("/epub") }
+        }
+        if (d.optBoolean("Invite") && !d.optBoolean("Admin")) {
+            Spacer(Modifier.height(10.dp))
+            Heading("People", 22)
+            AccountLink("Add reader") { app.tools("/add-reader") }
+        }
+        if (d.optBoolean("Admin") || d.optBoolean("Install")) {
+            Spacer(Modifier.height(10.dp))
+            Heading("Server", 22)
+            if (d.optBoolean("Admin"))
+                AccountLink("Server settings and readers") { app.tools("/admin") }
+            if (d.optBoolean("Install")) AccountLink("Install a theme") { app.tools("/themes") }
+        }
     }
 }
 

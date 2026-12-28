@@ -138,7 +138,26 @@ func encode(v any) string { data, _ := json.Marshal(v); return string(data) }
 func (c *Client) View() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return encode(c.shelf)
+	view := c.shelf
+	// Keep the confirmed server snapshot intact for comparison. Only a
+	// currently interrupted stream resumes from its local playhead.
+	disk.Lock()
+	if s := c.cache.Load(); s.owns() && len(s.deferred) > 0 {
+		view.Items = slices.Clone(view.Items)
+		for key := range s.deferred {
+			if pending, ok := s.Pending[key]; ok {
+				if row := view.find(key); row != nil {
+					row.Place = pending.Device
+					row.Tied = false
+					if mate := view.find(row.Pair); mate != nil {
+						mate.Tied = false
+					}
+				}
+			}
+		}
+	}
+	disk.Unlock()
+	return encode(view)
 }
 func (c *Client) Reload() error {
 	c.writes.Lock()
@@ -271,6 +290,7 @@ func (c *Client) walkCatalog() error {
 			}
 			c.shelf = s
 			c.stale.Store(false)
+			c.failedSave.Store(false)
 			c.rejected = nil
 			c.active = nil
 			return nil
@@ -369,7 +389,14 @@ func (c *Client) Playback(id string, timeline int64, seconds float64, value stri
 	return c.change(id, "place", value, seconds, 0, 0)
 }
 
-func (c *Client) change(id, kind, value string, seconds float64, spine, paragraph int) error {
+func (c *Client) change(id, kind, value string, seconds float64, spine, paragraph int) (failure error) {
+	if kind == "place" {
+		defer func() {
+			if failure != nil && value != "consent" {
+				c.failedSave.Store(true)
+			}
+		}()
+	}
 	if c.stale.Load() {
 		return conflict
 	}
@@ -455,6 +482,9 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			f["label"] = value
 			break
 		}
+		if !c.Offline() && value != "consent" && c.interrupted(id) {
+			return c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished"), "")
+		}
 		if !c.Offline() && (c.hasPending(id) || c.hasPending(b.Pair)) {
 			return errors.New("Review saved places in Downloads before continuing online.")
 		}
@@ -462,7 +492,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			if value == "consent" {
 				return onlineOnly
 			}
-			return c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished"))
+			return c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished"), "")
 		}
 		f["base"] = b.Place.Revision
 		f["finished"] = value == "finished"
@@ -494,6 +524,18 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 	op := uuid()
 	f["id"] = op
 	result, err := c.submit(f)
+	if kind == "place" && err == offline {
+		if value != "consent" && c.canDefer(b) {
+			// The request might already be committed. Preserve its exact UUID
+			// and body separately from the latest local reading position.
+			saveErr := c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished"), encode(f))
+			if saveErr == nil {
+				return nil
+			}
+			err = saveErr
+		}
+		c.stale.Store(true)
+	}
 	if err != nil {
 		return err
 	}

@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import codes.noli.pagehound.Library as app
@@ -213,11 +214,17 @@ private fun ToolEditor(action: JSONObject, submit: (String) -> Unit) {
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(title, Modifier.weight(1f))
-                            Switch(value == "1", { values[key] = if (it) "1" else "0" })
+                            Switch(
+                                value == "1",
+                                { values[key] = if (it) "1" else "0" },
+                                Modifier.semantics { contentDescription = title },
+                            )
                         }
                     "multi",
                     "choice" -> {
                         Text(title, style = MaterialTheme.typography.titleMedium)
+                        if (kind == "choice" && field.optBoolean("Required") && value.isEmpty())
+                            Hint("Choose an option")
                         for (option in field.list("Choices")) {
                             val v = option.getString("Value")
                             val selected =

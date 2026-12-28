@@ -8,8 +8,8 @@ import (
 )
 
 type comparison struct {
-	ID, Title, Device, Server string
-	Changed, Uncertain        bool
+	ID, Title, Device, Server, Review string
+	Changed, Uncertain, Later         bool
 }
 
 func describePlace(b edition, p place) string {
@@ -30,7 +30,26 @@ func comparePlaces(b edition, mate *edition, p localPlace) comparison {
 	if mate != nil {
 		changed = changed || p.OtherBase != mate.Place.Revision || p.OtherGeneration != mate.Generation
 	}
-	return comparison{b.ID, b.Title + " · " + map[bool]string{true: "Audio", false: "EPUB"}[b.Kind == "audio"], describePlace(b, p.Device), describePlace(b, b.Place), changed, p.Request != ""}
+	token := hashName(encode([]any{b.ID, b.Generation, b.Pair, b.PairRevision, b.FollowRevision, b.Place, mateIdentity(mate), p}))
+	return comparison{b.ID, b.Title + " · " + map[bool]string{true: "Audio", false: "EPUB"}[b.Kind == "audio"], describePlace(b, p.Device), describePlace(b, b.Place), token, changed, p.Request != "", p.Later}
+}
+func mateIdentity(mate *edition) any {
+	if mate == nil {
+		return nil
+	}
+	return []any{mate.ID, mate.Generation, mate.Place.Revision}
+}
+func (c *Client) canDefer(b edition) bool {
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	return s.valid(time.Now().Unix()) && s.Books[b.ID].Book.Generation == b.Generation
+}
+func (c *Client) interrupted(id string) bool {
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	return s.owns() && s.deferred[id]
 }
 func (c *Client) hasPending(id string) bool {
 	disk.Lock()
@@ -45,7 +64,7 @@ func (c *Client) hasPending(id string) bool {
 
 // Called under the same write serializer as server changes. Keep the
 // original bases even after multiple offline sessions and catalog refreshes.
-func (c *Client) rememberPlace(b edition, p place) error {
+func (c *Client) rememberPlace(b edition, p place, request string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	disk.Lock()
@@ -59,12 +78,16 @@ func (c *Client) rememberPlace(b edition, p place) error {
 		return onlineOnly
 	}
 	pending, exists := s.Pending[b.ID]
-	if pending.Request != "" {
-		return errors.New("Review the unconfirmed place in Downloads first.")
-	}
+
 	old := pending
 	if !exists {
 		pending = localPlace{Base: row.Book.Place.Revision, OtherBase: row.OtherBase, PairRevision: row.Book.PairRevision, FollowRevision: row.Book.FollowRevision, Pair: row.Book.Pair, OtherGeneration: row.OtherGeneration}
+	}
+	if pending.Request != "" {
+		pending.Later = true
+	}
+	if request != "" {
+		pending.Request = request
 	}
 	p.Revision = pending.Base
 	p.Updated = time.Now().UnixMilli()
@@ -77,6 +100,13 @@ func (c *Client) rememberPlace(b edition, p place) error {
 			delete(s.Pending, b.ID)
 		}
 		return err
+	}
+	if !s.local {
+		if s.deferred == nil {
+			s.deferred = map[string]bool{}
+		}
+		s.deferred[b.ID] = true
+		return nil
 	}
 	local := c.shelf.find(b.ID)
 	local.Place = p
@@ -103,8 +133,8 @@ func (c *Client) rememberConfirmed(b, mate *edition) error {
 			dirty = true
 		}
 	}
-	if dirty {
-		return s.save()
+	if dirty && s.save() != nil {
+		c.pauseStorage(s)
 	}
 	return nil
 }
@@ -126,7 +156,7 @@ func reconciliation(b, mate edition, p place) string {
 
 // The user reviews both places before choosing. Never substitute a newer
 // base under that choice. The server can still reject a concurrent move.
-func (c *Client) ResolveDownload(id, choice string) error {
+func (c *Client) ResolveDownload(id, choice, review string) error {
 	c.writes.Lock()
 	defer c.writes.Unlock()
 	if c.Offline() || c.stale.Load() || c.Closed() {
@@ -148,11 +178,22 @@ func (c *Client) ResolveDownload(id, choice string) error {
 		disk.Unlock()
 		return conflict
 	}
+	var companion *edition
+	if mate.ID != "" {
+		companion = &mate
+	}
+	if review != comparePlaces(b, companion, p).Review {
+		disk.Unlock()
+		return errors.New("The places changed. Check both before choosing again.")
+	}
 	if choice == "server" {
 		delete(s.Pending, id)
 		err := s.save()
 		if err != nil {
 			s.Pending[id] = p
+		}
+		if err == nil {
+			delete(s.deferred, id)
 		}
 		disk.Unlock()
 		if err == nil {
@@ -181,18 +222,25 @@ func (c *Client) ResolveDownload(id, choice string) error {
 		err = invalid
 	}
 	if err != nil && err != conflict {
-		return errors.New("The save is unconfirmed. Check the server place or retry this exact save.")
+		if !c.Closed() {
+			_ = c.load()
+		}
+		return errors.New("The save is unconfirmed. Refresh or retry this exact save.")
 	}
 	disk.Lock()
 	if !s.owns() {
 		disk.Unlock()
 		return locked
 	}
-	if err == conflict {
+	delete(s.deferred, id)
+	if err == conflict || p.Later {
 		p.Request = ""
+		p.Later = false
 		s.Pending[id] = p
 	} else {
 		delete(s.Pending, id)
+	}
+	if err == nil {
 		// Only this exact receipt can advance the other pending edit's base.
 		if other, ok := s.Pending[mate.ID]; ok && other.Pair == b.ID && other.OtherBase == b.Place.Revision && other.Request == "" {
 			other.OtherBase = result.Revision

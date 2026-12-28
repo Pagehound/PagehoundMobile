@@ -8,6 +8,7 @@ import (
 	"hash"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -74,8 +75,17 @@ func (s *store) eligible(b edition, key string) bool {
 	}
 	return s.wifi && s.automatic(kind) && !s.Skip[key] && s.idle && (kind != "timing" || s.charging)
 }
+func (s *store) manualReady(lib *library) bool {
+	for key := range s.Manual {
+		b := lib.find(strings.TrimPrefix(key, timingPrefix))
+		if b != nil && s.eligible(*b, key) {
+			return true
+		}
+	}
+	return false
+}
 func (s *store) next(lib *library) *transfer {
-	if t := s.current; t != nil && s.eligible(t.b, t.key) && (s.Manual[t.key] || len(s.Manual) == 0) {
+	if t := s.current; t != nil && s.eligible(t.b, t.key) && (s.Manual[t.key] || !s.manualReady(lib)) {
 		return t
 	}
 	var pick *transfer
@@ -264,8 +274,7 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 			s.retry = time.Now().Add(20 * time.Second)
 			if err == denied {
 				// Denied file access invalidates the offline lease until a verified catalog refresh.
-				s.Locked = true
-				_ = s.save()
+				s.lock()
 			}
 			if err == invalid || err == denied || err == conflict || err == missing {
 				os.RemoveAll(s.path(stageKey(t.b)))
@@ -465,6 +474,7 @@ func (c *Client) Downloads(id string) string {
 				v.Pending = append(v.Pending, comparePlaces(s.Books[key].Book, c.shelf.find(b.Pair), p))
 			}
 		}
+		sort.Slice(v.Pending, func(i, j int) bool { return v.Pending[i].ID < v.Pending[j].ID })
 		if t := s.current; t != nil {
 			v.Assets = append(v.Assets, asset{t.key, t.b.Title, "Downloading", "", t.total, t.done})
 		}
@@ -520,6 +530,9 @@ func (c *Client) Downloads(id string) string {
 
 // DownloadAlert is the only storage status shown outside Downloads.
 func (c *Client) DownloadAlert(id string) string {
+	if c.StoragePaused() {
+		return "Downloads paused. Check storage in Downloads."
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	disk.Lock()

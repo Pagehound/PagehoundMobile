@@ -51,6 +51,9 @@ func (c *Client) submit(f fields) (receipt, error) {
 		}
 		err = invalid
 	}
+	if err == offline && kind == "place" {
+		return result, offline
+	}
 	if err != expired {
 		if position {
 			c.stale.Store(true)

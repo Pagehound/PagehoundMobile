@@ -384,12 +384,8 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
         contentPadding = PaddingValues(vertical = 16.dp),
     ) {
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-            ) {
-                Cover(b, Modifier.width(116.dp))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val words: @Composable () -> Unit = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Heading(b.title, 28)
                     Hint(b.author)
                     val series = b.raw.getString("Series")
@@ -404,6 +400,19 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                         )
                 }
             }
+            if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.35f) {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Cover(b, Modifier.width(128.dp))
+                    words()
+                }
+            } else
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    Cover(b, Modifier.width(116.dp))
+                    Box(Modifier.weight(1f)) { words() }
+                }
         }
         item { BookButtons(s, b, unavailable = { choose("Read-along settings") }) }
         if (!app.offline && listOfNotNull(e, a).any { it.raw.list("Held").isNotEmpty() })
@@ -414,7 +423,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                     "Reading requires download permission on Pagehound. Ask the server administrator for access."
                 )
             }
-        if (notice.isNotBlank()) item { Action(notice) { app.route = "downloads" } }
+        if (notice.isNotBlank()) item { Action(notice) { app.showDownloads() } }
         if (!app.offline && state == "failed")
             item { Action("Narration needs attention") { choose("Read-along settings") } }
         val description = b.raw.getString("Description")
@@ -810,6 +819,14 @@ private fun Skip(forward: Boolean) {
 }
 
 @Composable
+private fun Timestamp(value: String) =
+    Text(
+        value,
+        color = colors.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+    )
+
+@Composable
 internal fun MiniPlayer(b: Book) {
     Row(
         Modifier.fillMaxWidth()
@@ -824,7 +841,7 @@ internal fun MiniPlayer(b: Book) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(b.title, fontFamily = display, maxLines = 1)
-            Hint(time(app.at) + " of " + time(b.duration))
+            Timestamp(time(app.at) + " of " + time(b.duration))
         }
         Skip(false)
         Toggle()
@@ -849,8 +866,8 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
             if (!chapter.isNullOrBlank() && chapter != b.title) Text(chapter)
             Wave(app.at / b.duration, b, { scrub = it }) { app.service?.seek(it * b.duration) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Hint(time(at))
-                Hint("−" + time(b.duration - at))
+                Timestamp(time(at))
+                Timestamp("−" + time(b.duration - at))
             }
             Row(
                 Modifier.fillMaxWidth(),
@@ -913,7 +930,7 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
                                     colors.primary
                                 else colors.onSurface,
                         )
-                        Hint(time(at))
+                        Timestamp(time(at))
                     }
                 }
             }

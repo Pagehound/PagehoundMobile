@@ -335,7 +335,7 @@ struct Reader: View {
         options = true
       } label: {
         Image(systemName: "textformat.size")
-      }.accessibilityLabel("Reading options").disabled(page == nil || app.offline)
+      }.accessibilityLabel("Reading options").disabled(page == nil)
       if c.canFollow(b.id) {
         Button(app.marker ? "Hide marker" : "Show marker") { app.marker.toggle() }
       }
@@ -451,7 +451,10 @@ struct ReaderOptions: View {
     NavigationStack {
       VStack {
         Picker("Reading options", selection: $tab) {
-          ForEach(["Contents", "Find", "Text", "Bookmarks"], id: \.self) { Text($0).tag($0) }
+          ForEach(
+            app.offline
+              ? ["Contents", "Find", "Text"] : ["Contents", "Find", "Text", "Bookmarks"], id: \.self
+          ) { Text($0).tag($0) }
         }.pickerStyle(.segmented).padding(.horizontal, 14)
         List {
           switch tab {

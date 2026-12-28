@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -107,12 +108,29 @@ internal fun DownloadPanel(id: String) {
     var info by remember(client, id) { mutableStateOf<JSONObject?>(null) }
     var selected by remember(client, id) { mutableStateOf<JSONObject?>(null) }
     var changes by remember { mutableIntStateOf(0) }
+    var paused by remember(client) { mutableStateOf(client.storagePaused()) }
+    var reset by remember { mutableStateOf(false) }
     LaunchedEffect(client, id, changes) {
         while (isActive) {
             val raw = withContext(Dispatchers.IO) { client.downloads(id) }
+            paused = client.storagePaused()
             info = raw.takeIf { it.isNotEmpty() }?.let { JSONObject(it) }
             delay(1000)
         }
+    }
+    if (paused) {
+        Text(
+            "Downloads are paused. Free up space and sign in again. If the problem continues you can remove the local copies."
+        )
+        Action("Remove downloads") { reset = true }
+        if (reset)
+            Confirm(
+                "Remove all downloads and unsynced places from this device and sign out?",
+                { reset = false },
+            ) {
+                app.logout(erase = true)
+            }
+        return
     }
     val d = info ?: return
     val local = d.getBoolean("Offline")
@@ -142,6 +160,7 @@ internal fun DownloadPanel(id: String) {
                                 it.setAutomatic(key.lowercase(), value)
                             }
                         },
+                        Modifier.semantics { contentDescription = name },
                     )
                 }
             }
@@ -159,17 +178,31 @@ internal fun DownloadPanel(id: String) {
                     Text(p.getString("Title"), style = MaterialTheme.typography.titleMedium)
                     Text("This device · " + p.getString("Device"))
                     if (!local) {
-                        Text("Pagehound · " + p.getString("Server"))
                         val uncertain = p.getBoolean("Uncertain")
+                        val review = p.getString("Review")
+                        Text(
+                            (if (uncertain) "Last confirmed · " else "Pagehound · ") +
+                                p.getString("Server")
+                        )
                         if (uncertain)
-                            Hint("The last save is unconfirmed. Retry sends the same save.")
+                            Hint(
+                                if (p.getBoolean("Later"))
+                                    "Retry the first save, then review your newer place."
+                                else "The last save is unconfirmed. Retry sends the same save."
+                            )
                         else if (p.getBoolean("Changed"))
                             Hint("The server place or pairing changed. Choose which place to keep.")
                         FlowRow {
                             Action(if (uncertain) "Retry same save" else "Use device place") {
-                                app.resolve(p.getString("ID"), if (uncertain) "retry" else "device")
+                                app.resolve(
+                                    p.getString("ID"),
+                                    if (uncertain) "retry" else "device",
+                                    review,
+                                )
                             }
-                            Action("Keep server place") { app.resolve(p.getString("ID"), "server") }
+                            Action(if (uncertain) "Discard device place" else "Keep server place") {
+                                app.resolve(p.getString("ID"), "server", review)
+                            }
                         }
                     }
                 }
@@ -201,7 +234,14 @@ internal fun DownloadPanel(id: String) {
                     )
                 }
                 if (!local)
-                    TextButton({ selected = a }, enabled = !reason.startsWith("Requires")) {
+                    TextButton(
+                        { selected = a },
+                        modifier =
+                            Modifier.semantics {
+                                contentDescription = verb + " " + a.getString("Title")
+                            },
+                        enabled = !reason.startsWith("Requires"),
+                    ) {
                         Text(verb)
                     }
             }

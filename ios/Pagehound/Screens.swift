@@ -54,6 +54,7 @@ private struct Shell: View {
           switch destination {
           case .downloads: DownloadSettings()
           case .account: Account(s: shelf)
+          case .administration: Administration(s: shelf)
           case .group(let kind, let id, let title, let filters):
             Directory(
               s: shelf, kind: kind, group: id, heading: title, initial: filters)
@@ -219,7 +220,12 @@ private struct SignIn: View {
           }
         }.frame(maxWidth: 380).padding(24).frame(maxWidth: .infinity, minHeight: box.size.height)
       }.background(palette.paper)
-    }.task { (saved, unsynced) = await DeviceStorage.summary() }
+    }.task(id: app.busy) {
+      guard !app.busy else { return }
+      let count = await DeviceStorage.summary()
+      guard !Task.isCancelled else { return }
+      (saved, unsynced) = count
+    }
   }
   private struct Field: TextFieldStyle {
     @Environment(\.palette) private var palette

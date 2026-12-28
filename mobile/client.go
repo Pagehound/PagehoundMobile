@@ -39,23 +39,25 @@ type session struct {
 	AccessToken, RefreshToken string
 }
 type Client struct {
-	origin    string
-	ctx       context.Context
-	stop      context.CancelFunc
-	transport Transport
-	http      *http.Client
-	auth      sync.Mutex
-	login     session
-	closed    atomic.Bool
-	writes    sync.Mutex
-	timeline  int64 // assigned while holding writes, scoped to this login
-	mu        sync.RWMutex
-	shelf     library
-	active    *cueMap
-	stale     atomic.Bool
-	rejected  map[string]bool // guarded by writes
-	tools     management
-	cache     atomic.Pointer[store]
+	origin     string
+	ctx        context.Context
+	stop       context.CancelFunc
+	transport  Transport
+	http       *http.Client
+	auth       sync.Mutex
+	login      session
+	closed     atomic.Bool
+	writes     sync.Mutex
+	timeline   int64 // assigned while holding writes, scoped to this login
+	mu         sync.RWMutex
+	shelf      library
+	active     *cueMap
+	stale      atomic.Bool
+	rejected   map[string]bool // guarded by writes
+	tools      management
+	cache      atomic.Pointer[store]
+	recovery   atomic.Pointer[store]
+	failedSave atomic.Bool
 }
 
 var (
@@ -245,7 +247,17 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 	return nil, invalid
 }
 func (c *Client) sessionInfo() session { c.auth.Lock(); defer c.auth.Unlock(); return c.login }
-func (c *Client) renew(token string) error {
+func (c *Client) endSession() {
+	c.lockDownloads()
+	c.Close()
+}
+
+func (c *Client) renew(token string) (err error) {
+	defer func() {
+		if err == expired || err == denied {
+			c.endSession()
+		}
+	}()
 	c.auth.Lock()
 	defer c.auth.Unlock()
 	if c.Closed() {
@@ -255,7 +267,7 @@ func (c *Client) renew(token string) error {
 		return nil
 	}
 	var next session
-	err := c.public("refresh", map[string]string{"refreshToken": c.login.RefreshToken}, &next)
+	err = c.public("refresh", map[string]string{"refreshToken": c.login.RefreshToken}, &next)
 	if err != nil {
 		return err
 	}
@@ -274,10 +286,9 @@ func (c *Client) request(route, body, span, tag string, limit int64) (*Reply, er
 	if err == expired && !c.Closed() {
 		if err = c.renew(token); err == nil {
 			r, err = c.fetch(c.ctx, route, body, c.sessionInfo().AccessToken, span, tag, limit)
-		}
-		if err == expired || err == denied {
-			c.lockDownloads()
-			c.Close()
+			if err == expired {
+				c.endSession()
+			}
 		}
 	}
 	return r, err

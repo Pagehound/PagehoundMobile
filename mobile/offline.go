@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,6 +45,7 @@ type savedMap struct {
 }
 type localPlace struct {
 	Device                                        place
+	Later                                         bool
 	Base, OtherBase, PairRevision, FollowRevision int64
 	Pair, OtherGeneration, Request                string
 }
@@ -61,6 +63,9 @@ type store struct {
 	manifest
 	root                 string
 	local                bool
+	deferred             map[string]bool
+	deadline             atomic.Int64
+	lastSeen             atomic.Int64
 	work                 sync.Mutex
 	current              *transfer
 	notice               string
@@ -72,6 +77,18 @@ func hashName(key string) string        { return fmt.Sprintf("%x", sha256.Sum256
 func storeRoot(dir string) string       { return filepath.Join(dir, "PagehoundOffline") }
 func (s *store) path(key string) string { return filepath.Join(s.root, s.Scope, hashName(key)) }
 func (s *store) owns() bool             { return s != nil && disk.owners[s.root] == s }
+
+// A decoder can ask on each playback tick without competing with disk writes.
+func (s *store) claim() {
+	if old := disk.owners[s.root]; old != nil {
+		old.deadline.Store(0)
+	}
+	disk.owners[s.root] = s
+	s.lastSeen.Store(s.Last)
+	if !s.Locked {
+		s.deadline.Store(s.Until)
+	}
+}
 func (s *store) valid(now int64) bool {
 	return s.owns() && !s.Locked && now >= s.Last-60 && now < s.Until
 }
@@ -79,7 +96,14 @@ func (s *store) save() error {
 	if !s.owns() {
 		return locked
 	}
+	return s.writeManifest()
+}
+
+// Caller holds disk. Opening an existing library writes its updated lease
+// before taking ownership so a failed open leaves the original session intact.
+func (s *store) writeManifest() error {
 	s.Last = max(s.Last, time.Now().Unix())
+	s.lastSeen.Store(s.Last)
 	data, err := json.Marshal(&s.manifest)
 	if err != nil || len(data) > 64<<20 {
 		return storageError
@@ -97,6 +121,7 @@ func (s *store) save() error {
 	if err != nil || closeErr != nil || os.Rename(p+".new", p) != nil {
 		return storageError
 	}
+	_ = os.Remove(p + ".locked")
 	return nil
 }
 func readStore(dir string) (*store, error) {
@@ -104,7 +129,12 @@ func readStore(dir string) (*store, error) {
 		return nil, storageError
 	}
 	s := &store{root: storeRoot(dir)}
-	f, err := os.Open(filepath.Join(s.root, "index"))
+	path := filepath.Join(s.root, "index")
+	f, err := os.Open(path)
+	quarantine := os.IsNotExist(err)
+	if quarantine {
+		f, err = os.Open(path + ".locked")
+	}
 	if os.IsNotExist(err) {
 		return s, nil
 	}
@@ -115,9 +145,32 @@ func readStore(dir string) (*store, error) {
 	if json.NewDecoder(io.LimitReader(f, 64<<20)).Decode(&s.manifest) != nil || !hexDigest.MatchString(s.Scope) || s.Books == nil || s.Maps == nil || s.Skip == nil || s.Manual == nil || s.Pending == nil {
 		return nil, storageError
 	}
+	if quarantine {
+		s.Locked = true
+	}
 	return s, nil
 }
+
+// A same-directory rename needs no new file data. If the manifest can't be
+// rewritten, retain it for recovery on a fresh, matching sign-in.
+func (s *store) quarantine() {
+	s.deadline.Store(0)
+	s.Locked = true
+	s.current = nil
+	p := filepath.Join(s.root, "index")
+	_ = os.Rename(p, p+".locked")
+}
+func (s *store) lock() {
+	s.deadline.Store(0)
+	s.Locked = true
+	if s.save() != nil {
+		s.quarantine()
+	}
+}
 func (s *store) purge() error {
+	if old := disk.owners[s.root]; old != nil {
+		old.deadline.Store(0)
+	}
 	delete(disk.owners, s.root)
 	s.Locked = true
 	if os.RemoveAll(s.root) != nil {
@@ -130,6 +183,9 @@ func (s *store) purge() error {
 func (c *Client) EraseDownloads() error {
 	disk.Lock()
 	defer disk.Unlock()
+	if s := c.recovery.Load(); s.owns() {
+		return s.purge()
+	}
 	if s := c.cache.Load(); s.owns() {
 		return s.purge()
 	}
@@ -139,18 +195,30 @@ func (c *Client) lockDownloads() {
 	disk.Lock()
 	defer disk.Unlock()
 	if s := c.cache.Load(); s.owns() {
-		s.Locked = true
-		if s.save() != nil {
-			_ = os.Remove(filepath.Join(s.root, "index"))
-		}
+		s.lock()
 	}
 }
 func (c *Client) Offline() bool { s := c.cache.Load(); return s != nil && s.local }
 func (c *Client) AccessEnded() bool {
-	disk.Lock()
-	defer disk.Unlock()
 	s := c.cache.Load()
-	return s != nil && !s.valid(time.Now().Unix())
+	if s == nil {
+		return false
+	}
+	now := time.Now().Unix()
+	return now >= s.deadline.Load() || now < s.lastSeen.Load()-60
+}
+func (c *Client) CanLeaveLibrary() bool {
+	return !c.Closed() && !c.NeedsReload() && !c.failedSave.Load()
+}
+
+func (c *Client) StoragePaused() bool { return c.recovery.Load() != nil }
+func (c *Client) pauseStorage(s *store) {
+	if s.root != "" {
+		s.quarantine()
+		s.claim()
+	}
+	c.recovery.Store(s)
+	c.cache.Store(nil)
 }
 func (c *Client) CheckAccess() error {
 	disk.Lock()
@@ -162,20 +230,24 @@ func (c *Client) CheckAccess() error {
 	now := time.Now().Unix()
 	if !s.valid(now) {
 		if s.owns() && !s.Locked {
-			s.Locked = true
-			_ = s.save()
+			s.lock()
 		}
 		return locked
 	}
 	if now > s.Last+60 {
-		return s.save()
+		if err := s.save(); err != nil {
+			if s.local {
+				return err
+			}
+			c.pauseStorage(s)
+		}
 	}
 	return nil
 }
 func (c *Client) EnableDownloads(dir string) error {
 	c.writes.Lock()
 	defer c.writes.Unlock()
-	if c.Closed() || c.Offline() || c.stale.Load() || !filepath.IsAbs(dir) {
+	if c.Closed() || c.Offline() || c.stale.Load() {
 		return denied
 	}
 	who := c.sessionInfo().identity
@@ -187,13 +259,20 @@ func (c *Client) EnableDownloads(dir string) error {
 	}
 	disk.Lock()
 	defer disk.Unlock()
+	if !filepath.IsAbs(dir) {
+		c.pauseStorage(&store{})
+		return nil
+	}
 	s, err := readStore(dir)
 	if err != nil {
-		return err
+		c.pauseStorage(&store{root: storeRoot(dir)})
+		return nil
 	}
+	c.recovery.Store(nil)
 	if !c.shelf.Download || s.Scope != scope {
 		if err = s.purge(); err != nil {
-			return err
+			c.pauseStorage(s)
+			return nil
 		}
 		if !c.shelf.Download {
 			return nil
@@ -201,14 +280,18 @@ func (c *Client) EnableDownloads(dir string) error {
 		s.manifest = manifest{Scope: scope, Settings: policy{EPUB: true, Timing: true}, Books: map[string]savedBook{}, Maps: map[string]savedMap{}, Pending: map[string]localPlace{}, Skip: map[string]bool{}, Manual: map[string]bool{}}
 	}
 	if os.MkdirAll(filepath.Join(s.root, s.Scope), 0700) != nil {
-		return storageError
+		c.pauseStorage(s)
+		return nil
 	}
 	s.Last = time.Now().Unix()
 	s.Until = s.Last + leaseSeconds
 	s.Locked = false
-	disk.owners[s.root] = s
+	s.claim()
 	c.cache.Store(s)
-	return s.refresh(&c.shelf)
+	if err = s.refresh(&c.shelf); err != nil {
+		c.pauseStorage(s)
+	}
+	return nil
 }
 func (c *Client) refreshDownloads(lib *library) error {
 	disk.Lock()
@@ -219,13 +302,20 @@ func (c *Client) refreshDownloads(lib *library) error {
 	}
 	if !lib.Download {
 		c.cache.Store(nil)
-		return s.purge()
+		if s.purge() != nil {
+			c.pauseStorage(s)
+		}
+		return nil
 	}
-	return s.refresh(lib)
+	if s.refresh(lib) != nil {
+		c.pauseStorage(s)
+	}
+	return nil
 }
 func snapshot(b edition, mate *edition, size int64) savedBook {
 	// Retain only the data needed to browse, render, validate and resume this edition.
 	row := edition{ID: b.ID, Generation: b.Generation, Title: b.Title, Author: b.Author, Kind: b.Kind, Pair: b.Pair, Tracks: b.Tracks, Chapters: b.Chapters, TextProfile: b.TextProfile, MapID: b.MapID, Place: b.Place, PairRevision: b.PairRevision, FollowRevision: b.FollowRevision, Follow: b.Follow, Series: b.Series, Number: b.Number,
+		MigrationHeld: b.MigrationHeld, ListeningHeld: b.ListeningHeld || len(b.Held) > 0,
 		SeriesList: b.SeriesList, Contributors: b.Contributors, Genres: b.Genres,
 		Description: b.Description, Narrators: b.Narrators}
 	saved := savedBook{Book: row, Size: size}
@@ -247,6 +337,7 @@ func (s *store) refresh(lib *library) error {
 				s.notice = "A changed or unavailable book had a place that couldn’t be synced."
 			}
 			delete(s.Pending, id)
+			delete(s.deferred, id)
 			delete(s.Books, id)
 			continue
 		}
@@ -263,6 +354,16 @@ func (s *store) refresh(lib *library) error {
 			if lib.find(strings.TrimPrefix(key, timingPrefix)) == nil {
 				delete(set, key)
 			}
+		}
+	}
+	for key := range s.Manual {
+		if id, isMap := strings.CutPrefix(key, timingPrefix); isMap {
+			b := lib.find(id)
+			if b == nil || !s.timingReady(*b) || s.Maps[id].ID != "" {
+				delete(s.Manual, key)
+			}
+		} else if s.Books[key].Book.ID != "" {
+			delete(s.Manual, key)
 		}
 	}
 	// Keep resumable staging directories only for the current edition identity.
@@ -333,9 +434,8 @@ func OpenDownloads(dir string) (*Client, error) {
 	now := time.Now().Unix()
 	if s.Locked || s.Last > now+60 || now >= s.Until {
 		if s.Scope != "" && !s.Locked {
-			s.Locked = true
-			disk.owners[s.root] = s
-			_ = s.save()
+			s.claim()
+			s.lock()
 		}
 		return nil, locked
 	}
@@ -370,10 +470,10 @@ func OpenDownloads(dir string) (*Client, error) {
 		}
 	}
 	s.local = true
-	disk.owners[s.root] = s
-	if err = s.save(); err != nil {
+	if err = s.writeManifest(); err != nil {
 		return nil, err
 	}
+	s.claim()
 	ctx, stop := context.WithCancel(context.Background())
 	c := &Client{ctx: ctx, stop: stop, http: &http.Client{}, shelf: lib, timeline: 1}
 	c.cache.Store(s)

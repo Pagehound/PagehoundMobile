@@ -29,6 +29,7 @@ struct ToolsScreen: View {
   @EnvironmentObject var app: Library
   let grant: ToolGrant, client: MobileClient
   @Environment(\.palette) private var palette
+  @State private var export: ToolGroup?
   @State private var panel: ToolPanel?
   @State private var loading = false
   @State private var notice = ""
@@ -84,7 +85,9 @@ struct ToolsScreen: View {
                 Text(group.Title).font(.heading(22)).accessibilityAddTraits(.isHeader)
               }
               if !group.Detail.isEmpty { Text(group.Detail).textSelection(.enabled) }
-              if !group.Output.isEmpty { ConversionExport(group: group, client: client) }
+              if !group.Output.isEmpty {
+                Button(group.Format == "m4b" ? "Export M4B" : "Export ZIP") { export = group }
+              }
               ForEach(group.Actions) { action in
                 ToolEditor(action: action, client: client, submit: load).id(action.ID)
               }
@@ -94,6 +97,14 @@ struct ToolsScreen: View {
         }
       }.padding(20).frame(maxWidth: 700, alignment: .leading)
     }.scrollDismissesKeyboard(.interactively).disabled(loading)
+      .sheet(isPresented: Binding(get: { export != nil }, set: { if !$0 { export = nil } })) {
+        if let export {
+          VStack(spacing: 20) {
+            Text(export.Title).font(.headline)
+            ConversionExport(group: export, client: client)
+          }.padding(20).presentationDetents([.medium])
+        }
+      }
   }
   private func load(_ handle: String = "", _ values: [String: String] = [:]) {
     guard !loading else { return }
@@ -133,6 +144,7 @@ private struct ToolEditor: View {
   let client: MobileClient
   let submit: (String, [String: String]) -> Void
   @State private var values: [String: String] = [:]
+  @State private var expanded = false
   @State private var confirming = false
   @State private var photo: UIImage?
   @State private var imageFailed = false
@@ -166,12 +178,13 @@ private struct ToolEditor: View {
         }.frame(height: 44).accessibilityLabel("Theme preview")
       }
       if let fields = action.Fields, !fields.isEmpty {
-        DisclosureGroup(action.Label) {
+        DisclosureGroup(action.Label, isExpanded: $expanded) {
           VStack(alignment: .leading, spacing: 16) {
             ForEach(fields, id: \.Key) { field in editor(field) }
             send.buttonStyle(.borderedProminent)
           }.padding(.vertical, 12)
-        }.frame(minHeight: 44)
+        }.frame(minHeight: 44).onChange(of: expanded) { _, open in if !open { clearSecrets() } }
+          .onDisappear { clearSecrets() }
       } else {
         send
       }
@@ -210,6 +223,7 @@ private struct ToolEditor: View {
           get: { value.wrappedValue == "1" }, set: { value.wrappedValue = $0 ? "1" : "0" }))
     case "choice":
       Picker(label, selection: value) {
+        if f.Required && value.wrappedValue.isEmpty { Text("Choose an option").tag("") }
         ForEach(f.Choices ?? [], id: \.Value) { v in Text(v.Label).tag(v.Value) }
       }
     case "multi":

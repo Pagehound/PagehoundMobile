@@ -67,14 +67,18 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 10))
     capture("Offline library")
     tap(app.buttons["Bracken"].firstMatch)
-    XCTAssertTrue(app.buttons["Read with narration"].waitForExistence(timeout:8))
-    Thread.sleep(forTimeInterval:0.75)
+    XCTAssertTrue(app.buttons["Read with narration"].waitForExistence(timeout: 8))
+    Thread.sleep(forTimeInterval: 0.75)
     capture("Offline details")
     tap(app.buttons["Read with narration"])
     XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 12))
     XCTAssertTrue(app.staticTexts["High tide"].firstMatch.waitForExistence(timeout: 8))
     capture("Offline narration")
     tap(app.buttons["Pause"].firstMatch)
+    tap(app.buttons["Reading options"])
+    tap(app.buttons["Text"].firstMatch)
+    capture("Offline typography")
+    tap(app.buttons["Done"])
   }
 
   @MainActor func testCatalogRecovery() {
@@ -239,6 +243,9 @@ final class FlowTests: XCTestCase {
     let app = signIn()
     tap(app.buttons["Account"])
     tap(app.buttons["Account settings"])
+    XCTAssertFalse(app.buttons["Install a theme"].exists)
+    XCTAssertFalse(app.buttons["Upload to Pagehound"].exists)
+    XCTAssertFalse(app.buttons["Server settings and readers"].exists)
     let manage = app.buttons["Account preferences and sessions"].firstMatch
     if !manage.isHittable { app.swipeUp() }
     tap(manage)
@@ -285,8 +292,8 @@ final class FlowTests: XCTestCase {
   // Seed the dedicated simulator with Paperboat.epub in a test file provider.
   @MainActor func testTools() throws {
     let app = signIn()
-    tap(app.buttons["Account"])
-    tap(app.buttons["Account settings"])
+    tap(app.buttons["Administration"])
+    capture("Administration")
     let upload = app.buttons["Upload to Pagehound"].firstMatch
     if !upload.isHittable { app.swipeUp() }
     tap(upload)

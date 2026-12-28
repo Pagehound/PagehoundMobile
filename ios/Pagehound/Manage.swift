@@ -407,6 +407,37 @@ private struct AccountLink: View {
     }.accessibilityLabel(title)
   }
 }
+struct Administration: View {
+  @EnvironmentObject var app: Library
+  @Environment(\.palette) var palette
+  @Environment(\.dismiss) var dismiss
+  let s: Shelf
+  var body: some View {
+    let title = app.client?.serverToolsTitle() ?? ""
+    ScrollView {
+      VStack(alignment: .leading, spacing: 6) {
+        if !title.isEmpty {
+          Text(title).font(.heading(30))
+          if s.Upload || s.Convert {
+            Text("Books").font(.heading(22)).padding(.top, 16)
+            if s.Upload { AccountLink("Upload to Pagehound", "/upload") }
+            if s.Convert { AccountLink("Convert to EPUB", "/epub") }
+          }
+          if s.Invite && !s.Admin {
+            Text("People").font(.heading(22)).padding(.top, 16)
+            AccountLink("Add reader", "/add-reader")
+          }
+          if s.Admin || s.Install {
+            Text("Server").font(.heading(22)).padding(.top, 16)
+            if s.Admin { AccountLink("Server settings and readers", "/admin") }
+            if s.Install { AccountLink("Install a theme", "/themes") }
+          }
+        }
+      }.frame(maxWidth: 700, alignment: .leading).padding(20)
+    }.frame(maxWidth: .infinity).background(palette.paper)
+      .task(id: title) { if title.isEmpty { dismiss() } }
+  }
+}
 struct Account: View {
   @EnvironmentObject var app: Library
   @Environment(\.palette) var palette
@@ -417,7 +448,7 @@ struct Account: View {
         Text("Account").font(.heading(30))
         Text(s.Username)
         Text(app.client?.server() ?? "").textSelection(.enabled)
-        if s.Download {
+        if s.Download || app.client?.storagePaused() == true {
           Button {
             app.path.append(.downloads)
           } label: {
@@ -466,18 +497,7 @@ struct Account: View {
             }
           }
           if s.NativeManage {
-            Text("Manage Pagehound").font(.heading(22))
-            VStack(spacing: 4) {
-              AccountLink("Account preferences and sessions", "/settings")
-              if s.Upload { AccountLink("Upload to Pagehound", "/upload") }
-              if s.Convert { AccountLink("Convert to EPUB", "/epub") }
-              if s.Install { AccountLink("Install a theme", "/themes") }
-              if s.Admin {
-                AccountLink("Administration", "/admin")
-              } else if s.Invite {
-                AccountLink("Add reader", "/add-reader")
-              }
-            }
+            AccountLink("Account preferences and sessions", "/settings")
           } else {
             Text("Update Pagehound on the server and sign in again for account management.").font(
               .footnote)

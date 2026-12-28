@@ -91,7 +91,11 @@ struct Masthead: View {
     HStack(spacing: 8) {
       Image("Hound").resizable().frame(width: 38, height: 38).clipShape(.rect(cornerRadius: 9))
         .accessibilityHidden(true)
-      Text("Pagehound").font(.heading(27)).minimumScaleFactor(0.75)
+      ViewThatFits(in: .horizontal) {
+        Text("Pagehound").font(.heading(27)).fixedSize()
+        Text("Pagehound").font(.heading(21)).fixedSize()
+        EmptyView()
+      }.layoutPriority(-1)
       Spacer()
       if app.offline {
         Text("Offline").font(.footnote)
@@ -101,6 +105,16 @@ struct Masthead: View {
         } label: {
           Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
         }.accessibilityLabel("Refresh library").disabled(app.busy)
+      }
+      if let title = app.client?.serverToolsTitle(), !title.isEmpty {
+        Button {
+          app.path.append(.administration)
+        } label: {
+          Image("server_tools").renderingMode(.template).resizable().frame(width: 23, height: 23)
+            .frame(width: 44, height: 44)
+        }.accessibilityLabel(title).contextMenu {
+          Button(title) { app.path.append(.administration) }
+        }
       }
       Menu {
         Button("Account settings") { app.path.append(.account) }

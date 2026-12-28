@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -143,11 +144,11 @@ func TestIsolatedDownloads(t *testing.T) {
 	if !strings.Contains(c.DownloadAlert(a.ID), "Review") {
 		t.Fatal("missing place warning")
 	}
-	check(c.ResolveDownload(e.ID, "device"))
+	check(c.ResolveDownload(e.ID, "device", reviewFor(c, e.ID)))
 	if strings.Contains(c.Downloads(""), "\"Changed\":true") {
 		t.Fatal("false conflict", c.Downloads(""))
 	}
-	check(c.ResolveDownload(a.ID, "device"))
+	check(c.ResolveDownload(a.ID, "device", reviewFor(c, a.ID)))
 	if UnsyncedCount(dir) != 0 {
 		t.Fatal("sync")
 	}
@@ -348,19 +349,30 @@ func TestUncertainReconciliation(t *testing.T) {
 	}
 	local.Close()
 	c = chunkFixture(t, dir, []byte("x"), f)
-	if c.ResolveDownload("a", "device") == nil || body == "" || !strings.Contains(body, `"mapId":""`) {
+	if c.ResolveDownload("a", "device", reviewFor(c, "a")) == nil || body == "" || !strings.Contains(body, `"mapId":""`) {
 		t.Fatal("lost uncertain save")
 	}
 	c.Close()
 	c = chunkFixture(t, dir, []byte("x"), f)
-	if c.ResolveDownload("a", "device") != conflict {
+	if c.ResolveDownload("a", "device", reviewFor(c, "a")) != conflict {
 		t.Fatal("unsafe retry")
 	}
 	b := *c.shelf.find("a")
 	b.Pair = ""
 	b.Place = place{Revision: 8, Seconds: 13}
 	catalog = "{" + account + `,"snapshot":"current","download":true,"items":[` + encode(b) + "]}"
-	if err = c.ResolveDownload("a", "retry"); err != nil || UnsyncedCount(dir) != 0 {
+	if err = c.ResolveDownload("a", "retry", reviewFor(c, "a")); err != nil || UnsyncedCount(dir) != 0 {
 		t.Fatal("replay", err)
 	}
+}
+
+func reviewFor(c *Client, id string) string {
+	var view downloadView
+	_ = json.Unmarshal([]byte(c.Downloads("")), &view)
+	for _, v := range view.Pending {
+		if v.ID == id {
+			return v.Review
+		}
+	}
+	return ""
 }

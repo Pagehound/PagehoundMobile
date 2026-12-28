@@ -31,8 +31,8 @@ private struct Downloads: Decodable {
     var id: String { Key }
   }
   struct Comparison: Decodable, Identifiable {
-    let ID, Title, Device, Server: String
-    let Changed, Uncertain: Bool
+    let ID, Title, Device, Server, Review: String
+    let Changed, Uncertain, Later: Bool
     var id: String { self.ID }
   }
   let Settings: Preferences
@@ -51,9 +51,22 @@ struct DownloadPanel: View {
   @State private var status: Downloads?
   @State private var decision: Downloads.Asset?
   @State private var failure = ""
+  @State private var reset = false
+  @State private var paused = false
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      if let d = status {
+      if paused || app.client?.storagePaused() == true {
+        Text(
+          "Downloads are paused. Free up space and sign in again. If the problem continues you can remove the local copies."
+        )
+        Button("Remove downloads", role: .destructive) { reset = true }
+          .confirmationDialog(
+            "Remove all downloads and unsynced places from this device and sign out?",
+            isPresented: $reset, titleVisibility: .visible
+          ) {
+            Button("Remove downloads and sign out", role: .destructive) { app.logout(erase: true) }
+          }
+      } else if let d = status {
         if id.isEmpty { preferences(d) } else { Text("On this device").font(.heading(22)) }
         if !d.Notice.isEmpty { Text(d.Notice).foregroundStyle(.secondary) }
         if !failure.isEmpty { Text(failure).foregroundStyle(.red) }
@@ -145,16 +158,21 @@ struct DownloadPanel: View {
         Text(p.Title).font(.headline)
         Text("This device · \(p.Device)")
         if !d.Offline {
-          Text("Pagehound · \(p.Server)")
+          Text((p.Uncertain ? "Last confirmed · " : "Pagehound · ") + p.Server)
           if p.Uncertain {
-            Text("The last save is unconfirmed. Retry sends the same save.")
+            Text(
+              p.Later
+                ? "Retry the first save, then review your newer place."
+                : "The last save is unconfirmed. Retry sends the same save.")
           } else if p.Changed {
             Text("The server place or pairing changed. Choose which place to keep.")
           }
           Button(p.Uncertain ? "Retry same save" : "Use device place") {
-            app.resolve(p.ID, choice: p.Uncertain ? "retry" : "device")
+            app.resolve(p.ID, choice: p.Uncertain ? "retry" : "device", review: p.Review)
           }
-          Button("Keep server place") { app.resolve(p.ID, choice: "server") }
+          Button(p.Uncertain ? "Discard device place" : "Keep server place") {
+            app.resolve(p.ID, choice: "server", review: p.Review)
+          }
         }
       }
     }
@@ -184,6 +202,7 @@ struct DownloadPanel: View {
     let key = id
     let data = await Task.detached { c.downloads(key) }.value
     if app.client === c {
+      paused = c.storagePaused()
       status = try? JSONDecoder().decode(Downloads.self, from: Data(data.utf8))
     }
   }

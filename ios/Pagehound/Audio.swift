@@ -258,9 +258,15 @@ final class Audio: NSObject, ObservableObject {
     let now = player.currentTime().seconds
     if now.isFinite { at = min(l.book.duration, l.book.Tracks[l.index].Offset + now) }
     if l.client.accessEnded() {
+      guard !lib.busy else {
+        player.pause()
+        return
+      }
+      wantsPlay = false
+      playing = false
       player.pause()
       save()
-      lib.leaveDownloads("Sign in to renew your downloads.")
+      lib.leaveDownloads("Sign in to renew your downloads.", expired: true)
       return
     }
     let actuallyPlaying = player.timeControlStatus == .playing

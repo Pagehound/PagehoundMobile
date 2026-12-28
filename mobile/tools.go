@@ -97,3 +97,21 @@ func (c *Client) allowedTarget(target string) bool {
 	}
 	return kind == "convert" && b.Kind == "audio" && s.Convert || (kind == "covers" || kind == "edit") && s.Metadata
 }
+
+// ServerToolsTitle is shared by both mastheads. Each native route also
+// validates its own current capability before issuing a request.
+func (c *Client) ServerToolsTitle() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	s := &c.shelf
+	if !s.NativeManage || c.Offline() || c.Closed() {
+		return ""
+	}
+	if s.Admin {
+		return "Administration"
+	}
+	if s.Upload || s.Convert || s.Install || s.Invite {
+		return "Library tools"
+	}
+	return ""
+}

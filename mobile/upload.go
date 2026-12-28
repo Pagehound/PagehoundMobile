@@ -135,8 +135,11 @@ func (u *Upload) send(route, content string, data []byte, expected int) (*FileRe
 	}
 	if r.Code != expected {
 		switch r.Code {
-		case 401, 403:
-			return nil, errors.New("Server tools expired or access changed. Close and reopen them.")
+		case 401:
+			u.owner.endSession()
+			return nil, expired
+		case 403:
+			return nil, denied
 		case 409:
 			return nil, errors.New("This edition already exists or the draft changed. Check your library.")
 		case 400, 422, 406, 424:

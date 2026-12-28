@@ -154,7 +154,8 @@ internal object Library {
                     Mobile.savedCount(directory).toInt() to Mobile.unsyncedCount(directory).toInt()
                 }
             if (client !== c) return@launch
-            if (files + count == 0) logout(erase = true) else confirming = count
+            if (files + count == 0 && !c.storagePaused()) logout(erase = true)
+            else confirming = count
         }
     }
 
@@ -167,20 +168,25 @@ internal object Library {
         perform(done = done) { it.download(key, save) }
     }
 
-    fun resolve(id: String, choice: String) {
+    fun resolve(id: String, choice: String, review: String) {
         perform(reload = true, write = true, done = { route = "downloads" }) {
-            it.resolveDownload(id, choice)
+            it.resolveDownload(id, choice, review)
         }
     }
 
     fun useDownloads() {
-        if (busy || grant != null) return
+        if (busy || grant != null || blocked) return
         val attempt = epoch
         service?.pause()
         busy = true
         scope.launch {
             ordered.withLock {
                 if (attempt != epoch) return@withLock
+                if (blocked || client?.canLeaveLibrary() == false) {
+                    busy = false
+                    if (error.isEmpty()) error = "Check your last save before opening downloads."
+                    return@withLock
+                }
                 try {
                     val (c, list) =
                         withContext(Dispatchers.IO) {
@@ -229,6 +235,13 @@ internal object Library {
     var unconfirmed by mutableStateOf("")
     private var epoch = 0
 
+    private var downloadOrigin = "account"
+
+    fun showDownloads() {
+        downloadOrigin = route
+        route = "downloads"
+    }
+
     private val visited = ArrayDeque<String>()
 
     fun open(b: Book, related: Boolean = false) {
@@ -255,8 +268,12 @@ internal object Library {
             }
             "read",
             "player" -> route = returnTo
-            "appearance",
-            "downloads" -> route = "account"
+            "appearance" -> route = "account"
+            "downloads" ->
+                route =
+                    if (downloadOrigin == "book" && shelf?.books?.containsKey(selected) == true)
+                        "book"
+                    else "account"
             "tools" -> finishTools()
             else -> route = "home"
         }
@@ -314,7 +331,10 @@ internal object Library {
         }
     }
 
+    private var toolOrigin = "home"
+
     fun tools(target: String) {
+        if (grant == null) toolOrigin = route
         if (target == "/upload") {
             files(target)
             return
@@ -335,6 +355,7 @@ internal object Library {
     fun files(target: String) {
         if (busy || blocked || upload != null) return
         val switching = grant != null
+        if (!switching) toolOrigin = route
         grant = null
         perform(
             reload = true,
@@ -366,6 +387,11 @@ internal object Library {
                 artRevision++
                 appearance.refresh()
                 readPreferences()
+                if (toolOrigin == "administration" && !client?.serverToolsTitle().isNullOrEmpty())
+                    route = toolOrigin
+                else if (toolOrigin == "account") route = toolOrigin
+                else if (toolOrigin == "book" && shelf?.books?.get(selected) != null)
+                    route = toolOrigin
                 error = message
             },
         ) {
@@ -439,12 +465,7 @@ internal object Library {
             try {
                 val listing =
                     withContext(Dispatchers.IO) {
-                        c.openLibrary()
-                            .takeIf { it.isNotEmpty() }
-                            ?.let {
-                                if (directory.isNotBlank()) c.enableDownloads(directory)
-                                Shelf(JSONObject(it))
-                            }
+                        c.openLibrary().takeIf { it.isNotEmpty() }?.let { Shelf(JSONObject(it)) }
                     }
                 if (attempt != epoch || pending !== c) return@launch
                 busy = false
@@ -456,7 +477,26 @@ internal object Library {
                     }
                     return@launch
                 }
+                // The cancelable login ended at the epoch check above.
+                // Do not touch another account's downloads before then.
                 pending = null
+                busy = true
+                withContext(Dispatchers.IO) {
+                    try {
+                        c.enableDownloads(directory)
+                    } catch (e: Exception) {
+                        c.close()
+                        throw e
+                    }
+                }
+                if (attempt != epoch) {
+                    withContext(Dispatchers.IO) { c.close() }
+                    return@launch
+                }
+                busy = false
+                if (c.storagePaused())
+                    error =
+                        "Downloads are paused. You can still stream. Check Downloads in Account."
                 client = c
                 readPreferences()
                 shelf = listing

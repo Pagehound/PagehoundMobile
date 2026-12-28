@@ -139,6 +139,9 @@ func (c *Client) presentPanel(target string, data []byte) (string, error) {
 	if json.Unmarshal(data, &p) != nil || p.Sections == nil || len(p.Sections) > 4096 {
 		return "", invalid
 	}
+	c.mu.RLock()
+	canExport := c.shelf.Download && c.shelf.Convert
+	c.mu.RUnlock()
 	state := management{target, p.Revision, map[string]operation{}, map[string]string{}}
 	for i := range p.Sections {
 		s := &p.Sections[i]
@@ -149,10 +152,21 @@ func (c *Client) presentPanel(target string, data []byte) (string, error) {
 			if area != "activity" && area != "convert" || !keyPattern.MatchString(s.Output) || !slices.Contains([]string{"mp3", "m4b", "opus"}, s.Format) {
 				return "", upgrade
 			}
-			state.outputs[s.Output] = s.Format
+			if canExport {
+				state.outputs[s.Output] = s.Format
+			} else {
+				s.Output = ""
+			}
 		}
 		for j := range s.Actions {
 			a := &s.Actions[j]
+			for k := range a.Fields {
+				f := &a.Fields[k]
+				if f.Kind == "choice" && f.Value != "" && !slices.ContainsFunc(f.Choices, func(o option) bool { return o.Value == f.Value }) {
+					f.Value = ""
+					f.Required = true
+				}
+			}
 			if !a.valid(area) {
 				return "", upgrade
 			}

@@ -124,6 +124,7 @@ enum Route: Hashable {
   case reader(String, Int, Int, Bool)
   case downloads
   case account
+  case administration
   case group(String, String, String, Filters)
   case appearance
   case player
@@ -179,7 +180,7 @@ final class Library: ObservableObject {
     Task { @MainActor in
       let (files, count) = await DeviceStorage.summary()
       guard self.client === c else { return }
-      if files == 0 && count == 0 {
+      if files == 0 && count == 0 && !c.storagePaused() {
         logout(erase: true)
         return
       }
@@ -187,8 +188,8 @@ final class Library: ObservableObject {
       confirmExit = true
     }
   }
-  func resolve(_ id: String, choice: String) {
-    run(reload: true, write: true) { try $0.resolveDownload(id, choice: choice) }
+  func resolve(_ id: String, choice: String, review: String) {
+    run(reload: true, write: true) { try $0.resolveDownload(id, choice: choice, review: review) }
   }
   func download(_ key: String, save: Bool) {
     if !save && audio.current == key {
@@ -198,9 +199,10 @@ final class Library: ObservableObject {
     }
     run { try $0.download(key, save: save) }
   }
-  func leaveDownloads(_ message: String = "") {
+  func leaveDownloads(_ message: String = "", expired: Bool = false) {
     guard let c = client, !busy else { return }
-    audio.pause()
+    if !expired { audio.pause() }
+    guard !busy else { return }
     busy = true
     serial.async {
       DispatchQueue.main.async {
@@ -209,11 +211,21 @@ final class Library: ObservableObject {
     }
   }
   func useDownloads() {
-    guard !busy, grant == nil else { return }
+    guard !busy, grant == nil, !blocked else { return }
+    let current = client
     audio.pause()
+    guard !busy else { return }
     busy = true
     let login = epoch
     serial.async {
+      if let current, !current.canLeaveLibrary() {
+        DispatchQueue.main.async {
+          guard self.epoch == login else { return }
+          self.busy = false
+          if self.error.isEmpty { self.error = "Check your last save before opening downloads." }
+        }
+        return
+      }
       var issue: NSError?
       let c = MobileOpenDownloads(DeviceStorage.root.path, &issue)
       let listing = c.flatMap { try? Self.listing($0) }
@@ -309,7 +321,6 @@ final class Library: ObservableObject {
         let json = c.openLibrary(&issue)
         if let issue { throw issue }
         if json.isEmpty { return nil }
-        try c.enableDownloads(DeviceStorage.prepare())
         return try JSONDecoder().decode(Shelf.self, from: Data(json.utf8))
       }
       DispatchQueue.main.async {
@@ -322,11 +333,35 @@ final class Library: ObservableObject {
             self?.expireRetry()
           }
         case .success(let listing?):
+          // Only a still-current, completely decoded login can take ownership
+          // of this device. The cancel action is gone during this commit.
           self.pending = nil
-          self.client = c
-          self.readPreferences()
-          self.shelf = listing
-          self.syncAppearance()
+          self.busy = true
+          self.serial.async {
+            do {
+              try c.enableDownloads((try? DeviceStorage.prepare()) ?? "")
+              DispatchQueue.main.async {
+                guard self.epoch == login else {
+                  c.close()
+                  return
+                }
+                self.busy = false
+                self.client = c
+                self.readPreferences()
+                self.shelf = listing
+                if c.storagePaused() {
+                  self.error =
+                    "Downloads are paused. You can still stream. Check Downloads in Account."
+                }
+                self.syncAppearance()
+              }
+            } catch {
+              c.close()
+              DispatchQueue.main.async {
+                if self.epoch == login { self.logout(error.localizedDescription) }
+              }
+            }
+          }
         case .failure(let error):
           self.logout(error.localizedDescription)
         }

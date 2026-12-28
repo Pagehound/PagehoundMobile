@@ -124,6 +124,7 @@ internal fun Destinations() {
 }
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 private fun Masthead() {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Image(
@@ -132,12 +133,33 @@ private fun Masthead() {
             Modifier.size(38.dp).clip(RoundedCornerShape(9.dp)),
         )
         Spacer(Modifier.width(10.dp))
-        Heading("Pagehound", 26)
-        Spacer(Modifier.weight(1f))
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            val size = minOf(26, (maxWidth.value / (5.25f * scale)).toInt())
+            if (size >= 17)
+                Text("Pagehound", fontFamily = display, fontSize = size.sp, maxLines = 1)
+        }
         if (app.offline) Hint("Offline")
         else
             IconButton({ app.refresh() }, enabled = !app.busy) {
                 Icon(Icons.Default.Refresh, "Refresh library")
+            }
+        app.client
+            ?.serverToolsTitle()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { label ->
+                TooltipBox(
+                    positionProvider =
+                        TooltipDefaults.rememberTooltipPositionProvider(
+                            TooltipAnchorPosition.Below
+                        ),
+                    tooltip = { PlainTooltip { Text(label) } },
+                    state = rememberTooltipState(),
+                ) {
+                    IconButton({ app.route = "administration" }) {
+                        Icon(painterResource(R.drawable.server_tools), label)
+                    }
+                }
             }
         IconButton({ app.route = "account" }) { Icon(Icons.Default.AccountCircle, "Account") }
     }
@@ -691,8 +713,18 @@ internal fun Browser(s: Shelf) {
         if (data.isEmpty() && (!showHome || active.isEmpty()))
             full {
                 Column {
-                    Text(if (s.books.isEmpty()) "No books yet." else "No matching books.")
-                    if (!showHome) Action("Clear filters") { p.clear() }
+                    val filtered = (query + p.status + p.format + p.order + p.branch).isNotBlank()
+                    Text(
+                        when {
+                            filtered -> "No matches."
+                            p.kind == "Collections" && p.group.isNotEmpty() ->
+                                "No books in this collection."
+                            p.kind == "Collections" -> "No collections yet."
+                            s.books.isEmpty() -> "No books yet."
+                            else -> "No " + p.kind.lowercase() + " yet."
+                        }
+                    )
+                    if (filtered) Action("Clear filters") { p.clear() }
                 }
             }
         items(data, key = { it.getString("ID") }) { Tile(s, p, it, list) }

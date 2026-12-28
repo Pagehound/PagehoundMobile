@@ -48,7 +48,7 @@ The server owner has now specified role flags admin, invite, upload, convert, in
 
 When opening a management area, drain playback and suspend conflicting car commands. Supply only a validated area and optional catalog identifier to POST /v1/manage. The shared client validates bounded replies and keeps revisions and fixed fields behind one-use operation IDs. SwiftUI and Compose render native controls. A failed mutation needs a new query before any retry.
 
-For each row below, verify both clients against the server or identify the exact untested behavior in the packaged evidence. Both use the same paths in the interface. All general functions are native. Tools refer only to the explicit in-app website for advanced workflows.
+For each row below, verify both clients against the server or identify the exact untested behavior in the packaged evidence. Both use the same paths in the interface. All functions use native controls. Management and uploads use the server’s JSON and binary endpoints.
 
 | Web routes or actions | Access | Both client paths |
 |---|---|---|
@@ -87,4 +87,4 @@ The open book, headphones and headphones over an open book mean Read, Listen and
 
 The next shelf starts at the following available volume and wraps around. Select the shelf heading for the full list. Series, author and genre matches use the same rules as Library. Only saved editions appear offline. The fallback shelf shows other available books. Titles, covers, descriptions and chapter names come from Pagehound.
 
-Ratings, collections, edition management and pairing are further down the page. Bookmarks and decisions about conflicting places stay visible. File details and automatic transfers live in Downloads. Account holds library names and server controls. Activity shows progress only for unfinished work.
+Ratings, collections, edition management and pairing are further down the page. Bookmarks and decisions about conflicting places stay visible. File details and automatic transfers live in Downloads. Account holds personal controls. A separate server icon opens Administration or Library tools according to the current grants. Activity shows progress only for unfinished work.

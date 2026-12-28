@@ -18,7 +18,7 @@ The observations below use an isolated HTTPS server with invented titles, people
 | Marks and notes | Bookmark in reader/player, reopen from the book, edit private note, remove, undo before server deadline. Hard deletion on older servers requires confirmation. | UI added marks. Shared tests added, edited and reloaded a note, removed, restored and deleted it. |
 | Activity, conversions and alignment | Native job controls, conversion setup, EPUB inspection and explicit Files export of retained audio copies. | Shared client queried native activity and conversion areas. Conversion export ranges tested with synthetic responses. No real head unit or physical document provider. |
 | Metadata and artwork | Manage editions → Edit metadata, Match or restore metadata, Change cover. Author → Change portrait. | Native image preview in the iPhone simulator. Real server JPEG processing of synthetic cover and portrait input. |
-| Upload | Account → Upload to Pagehound → Choose files → Upload for review. | Native app tests cover review and cancellation. Synthetic tests cover small provider reads, multiple files, chunk boundaries and lost replies. |
+| Upload | Administration or Library tools → Upload to Pagehound → Choose files → Upload for review. | Native app tests cover review and cancellation. Synthetic tests cover small provider reads, multiple files, chunk boundaries and lost replies. |
 | Account | Appearance, library totals, defaults, sessions, sign out. | Native preferences and server permissions tested on the isolated server. |
 | Administration, invitations, themes | Administration, Add reader, Install a theme. | Real admin and theme responses and theme preview. No live invitations or scans. |
 | Downloads | Three independent automatic switches. Book-level download, cancel and remove. | Both platforms played saved audio and displayed verified cues. Tests cover partial transfer, interruption, incorrect bytes, storage reserve, account switch, expired lease, individual and paired offline moves and lost receipt. |
@@ -26,3 +26,7 @@ The observations below use an isolated HTTPS server with invented titles, people
 ## Limits
 
 Test fixtures contain only invented media and readers. Device exports are explicit, user-owned copies. The apps do not import device libraries or derive timing. Network-dependent operations need an authenticated connection. For the offline lease, sign-out behavior and conflict choices see [Downloads](../README.md#downloads).
+
+## Test limits for build 4
+
+Only synthetic data and isolated devices were used for interaction tests. Installation on a phone does not exercise a personal sign-in. Vehicle displays, the CarPlay entitlement, physical iPads, iOS 18.4, standalone VoiceOver and TalkBack walks, and long real-world media transfers remain unverified. Playback tests use short, silent two-track recordings. Expiry, failed writes and uncertain receipts are injected in the shared client. The seven-day lease was not tested by waiting a full week. The source and fixed-rate conversion choices are covered by synthetic native API responses.
