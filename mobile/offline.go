@@ -1,0 +1,432 @@
+package mobile
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// One store per installation. A stale session cannot commit a range, save
+// a place or purge files after another login has taken ownership.
+var disk = struct {
+	sync.Mutex
+	owners map[string]*store
+}{owners: map[string]*store{}}
+var locked = errors.New("Sign in again to renew offline access.")
+var storageError = errors.New("Couldn’t save on this device. Check available storage.")
+var onlineOnly = errors.New("Sign in to Pagehound to use this feature.")
+var noSpace = errors.New("Downloads paused. Keep at least 1 GB free.")
+var bothFiles = errors.New("Download the EPUB and audiobook first.")
+
+const leaseSeconds = 7 * 24 * 3600
+const timingPrefix = "timing:"
+
+type policy struct{ EPUB, Audio, Timing bool }
+type savedBook struct {
+	Book            edition
+	OtherGeneration string
+	OtherBase       int64
+	Size            int64
+}
+type savedMap struct {
+	ID, Audio, EbookGeneration, AudioGeneration string
+	Size                                        int64
+}
+type localPlace struct {
+	Device                                        place
+	Base, OtherBase, PairRevision, FollowRevision int64
+	Pair, OtherGeneration, Request                string
+}
+type manifest struct {
+	Scope        string
+	Until, Last  int64
+	Locked       bool
+	Settings     policy
+	Books        map[string]savedBook
+	Maps         map[string]savedMap
+	Skip, Manual map[string]bool
+	Pending      map[string]localPlace
+}
+type store struct {
+	manifest
+	root                 string
+	local                bool
+	work                 sync.Mutex
+	current              *transfer
+	notice               string
+	retry                time.Time
+	wifi, charging, idle bool
+}
+
+func hashName(key string) string        { return fmt.Sprintf("%x", sha256.Sum256([]byte(key))) }
+func storeRoot(dir string) string       { return filepath.Join(dir, "PagehoundOffline") }
+func (s *store) path(key string) string { return filepath.Join(s.root, s.Scope, hashName(key)) }
+func (s *store) owns() bool             { return s != nil && disk.owners[s.root] == s }
+func (s *store) valid(now int64) bool {
+	return s.owns() && !s.Locked && now >= s.Last-60 && now < s.Until
+}
+func (s *store) save() error {
+	if !s.owns() {
+		return locked
+	}
+	s.Last = max(s.Last, time.Now().Unix())
+	data, err := json.Marshal(&s.manifest)
+	if err != nil || len(data) > 64<<20 {
+		return storageError
+	}
+	p := filepath.Join(s.root, "index")
+	f, err := os.OpenFile(p+".new", os.O_WRONLY|os.O_TRUNC|os.O_CREATE, 0600)
+	if err != nil {
+		return storageError
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil || closeErr != nil || os.Rename(p+".new", p) != nil {
+		return storageError
+	}
+	return nil
+}
+func readStore(dir string) (*store, error) {
+	if !filepath.IsAbs(dir) {
+		return nil, storageError
+	}
+	s := &store{root: storeRoot(dir)}
+	f, err := os.Open(filepath.Join(s.root, "index"))
+	if os.IsNotExist(err) {
+		return s, nil
+	}
+	if err != nil {
+		return nil, storageError
+	}
+	defer f.Close()
+	if json.NewDecoder(io.LimitReader(f, 64<<20)).Decode(&s.manifest) != nil || !hexDigest.MatchString(s.Scope) || s.Books == nil || s.Maps == nil || s.Skip == nil || s.Manual == nil || s.Pending == nil {
+		return nil, storageError
+	}
+	return s, nil
+}
+func (s *store) purge() error {
+	delete(disk.owners, s.root)
+	s.Locked = true
+	if os.RemoveAll(s.root) != nil {
+		return storageError
+	}
+	return nil
+}
+
+// A confirmed sign-out is distinct from session expiry or normal process death.
+func (c *Client) EraseDownloads() error {
+	disk.Lock()
+	defer disk.Unlock()
+	if s := c.cache.Load(); s.owns() {
+		return s.purge()
+	}
+	return nil
+}
+func (c *Client) lockDownloads() {
+	disk.Lock()
+	defer disk.Unlock()
+	if s := c.cache.Load(); s.owns() {
+		s.Locked = true
+		if s.save() != nil {
+			_ = os.Remove(filepath.Join(s.root, "index"))
+		}
+	}
+}
+func (c *Client) Offline() bool { s := c.cache.Load(); return s != nil && s.local }
+func (c *Client) AccessEnded() bool {
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	return s != nil && !s.valid(time.Now().Unix())
+}
+func (c *Client) CheckAccess() error {
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	if s == nil {
+		return nil
+	}
+	now := time.Now().Unix()
+	if !s.valid(now) {
+		if s.owns() && !s.Locked {
+			s.Locked = true
+			_ = s.save()
+		}
+		return locked
+	}
+	if now > s.Last+60 {
+		return s.save()
+	}
+	return nil
+}
+func (c *Client) EnableDownloads(dir string) error {
+	c.writes.Lock()
+	defer c.writes.Unlock()
+	if c.Closed() || c.Offline() || c.stale.Load() || !filepath.IsAbs(dir) {
+		return denied
+	}
+	who := c.sessionInfo().identity
+	scope := hashName(encode([]any{c.origin, who.Instance, who.Generation, who.UserID}))
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.shelf.byID == nil {
+		return denied
+	}
+	disk.Lock()
+	defer disk.Unlock()
+	s, err := readStore(dir)
+	if err != nil {
+		return err
+	}
+	if !c.shelf.Download || s.Scope != scope {
+		if err = s.purge(); err != nil {
+			return err
+		}
+		if !c.shelf.Download {
+			return nil
+		}
+		s.manifest = manifest{Scope: scope, Settings: policy{EPUB: true, Timing: true}, Books: map[string]savedBook{}, Maps: map[string]savedMap{}, Pending: map[string]localPlace{}, Skip: map[string]bool{}, Manual: map[string]bool{}}
+	}
+	if os.MkdirAll(filepath.Join(s.root, s.Scope), 0700) != nil {
+		return storageError
+	}
+	s.Last = time.Now().Unix()
+	s.Until = s.Last + leaseSeconds
+	s.Locked = false
+	disk.owners[s.root] = s
+	c.cache.Store(s)
+	return s.refresh(&c.shelf)
+}
+func (c *Client) refreshDownloads(lib *library) error {
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	if !s.owns() || s.local {
+		return nil
+	}
+	if !lib.Download {
+		c.cache.Store(nil)
+		return s.purge()
+	}
+	return s.refresh(lib)
+}
+func snapshot(b edition, mate *edition, size int64) savedBook {
+	// Retain only the data needed to browse, render, validate and resume this edition.
+	row := edition{ID: b.ID, Generation: b.Generation, Title: b.Title, Author: b.Author, Kind: b.Kind, Pair: b.Pair, Tracks: b.Tracks, Chapters: b.Chapters, TextProfile: b.TextProfile, MapID: b.MapID, Place: b.Place, PairRevision: b.PairRevision, FollowRevision: b.FollowRevision, Follow: b.Follow, Series: b.Series, Number: b.Number}
+	saved := savedBook{Book: row, Size: size}
+	if mate != nil {
+		saved.OtherGeneration = mate.Generation
+		saved.OtherBase = mate.Place.Revision
+	}
+	return saved
+}
+func (m savedMap) matches(e, a *edition) bool {
+	return e != nil && a != nil && m.ID != "" && e.Pair == a.ID && a.Pair == e.ID && e.MapID == m.ID && a.MapID == m.ID && m.Audio == a.ID && m.EbookGeneration == e.Generation && m.AudioGeneration == a.Generation
+}
+func (s *store) refresh(lib *library) error {
+	s.current = nil
+	for id, old := range s.Books {
+		b := lib.find(id)
+		if b == nil || b.Generation != old.Book.Generation || !slices.Equal(b.Tracks, old.Book.Tracks) || !s.complete(*b) {
+			if _, ok := s.Pending[id]; ok {
+				s.notice = "A changed or unavailable book had a place that couldn’t be synced."
+			}
+			delete(s.Pending, id)
+			delete(s.Books, id)
+			continue
+		}
+		s.Books[id] = snapshot(*b, lib.find(b.Pair), old.Size)
+	}
+	for id, m := range s.Maps {
+		e, a := s.Books[id].Book, s.Books[m.Audio].Book
+		if !m.matches(&e, &a) {
+			delete(s.Maps, id)
+		}
+	}
+	for _, set := range []map[string]bool{s.Skip, s.Manual} {
+		for key := range set {
+			if lib.find(strings.TrimPrefix(key, timingPrefix)) == nil {
+				delete(set, key)
+			}
+		}
+	}
+	// Keep resumable staging directories only for the current edition identity.
+	keep := map[string]bool{}
+	for id := range s.Books {
+		keep[hashName(id)] = true
+	}
+	for id := range s.Maps {
+		keep[hashName(timingPrefix+id)] = true
+	}
+	for i := range lib.Items {
+		b := &lib.Items[i]
+		if _, ok := s.Books[b.ID]; !ok && (s.Manual[b.ID] || s.automatic(b.Kind) && !s.Skip[b.ID]) {
+			keep[hashName(stageKey(*b))] = true
+		}
+	}
+	folder := filepath.Join(s.root, s.Scope)
+	list, err := os.ReadDir(folder)
+	if err != nil {
+		return storageError
+	}
+	for _, entry := range list {
+		if !keep[entry.Name()] && os.RemoveAll(filepath.Join(folder, entry.Name())) != nil {
+			return storageError
+		}
+	}
+	return s.save()
+}
+func (s *store) complete(b edition) bool {
+	if len(b.Tracks) == 0 || !keyPattern.MatchString(b.ID) {
+		return false
+	}
+	for i, t := range b.Tracks {
+		st, err := os.Stat(trackPath(s.path(b.ID), i))
+		if err != nil || !st.Mode().IsRegular() || st.Size() != t.Bytes {
+			return false
+		}
+	}
+	return true
+}
+
+// Available before login. No server, account or book data appears on this screen.
+func SavedCount(dir string) int {
+	disk.Lock()
+	defer disk.Unlock()
+	s, err := readStore(dir)
+	if err != nil {
+		return 0
+	}
+	return len(s.Books)
+}
+func UnsyncedCount(dir string) int {
+	disk.Lock()
+	defer disk.Unlock()
+	s, err := readStore(dir)
+	if err != nil {
+		return 0
+	}
+	return len(s.Pending)
+}
+func OpenDownloads(dir string) (*Client, error) {
+	disk.Lock()
+	defer disk.Unlock()
+	s, err := readStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix()
+	if s.Locked || s.Last > now+60 || now >= s.Until {
+		if s.Scope != "" && !s.Locked {
+			s.Locked = true
+			disk.owners[s.root] = s
+			_ = s.save()
+		}
+		return nil, locked
+	}
+	lib := library{Download: true, Username: "Downloads", byID: map[string]int{}}
+	for id, done := range s.Books {
+		b := done.Book
+		if b.ID != id || !s.complete(b) {
+			continue
+		}
+		if move, ok := s.Pending[id]; ok {
+			b.Place = move.Device
+		}
+		b.Timeline = 1
+		lib.byID[id] = len(lib.Items)
+		lib.Items = append(lib.Items, b)
+	}
+	if len(lib.Items) == 0 {
+		return nil, errors.New("No complete downloads on this device.")
+	}
+	for i := range lib.Items {
+		b := &lib.Items[i]
+		if lib.find(b.Pair) == nil {
+			b.Pair = ""
+			b.MapID = ""
+		}
+		e := b
+		if b.Kind == "audio" {
+			e = lib.find(b.Pair)
+		}
+		if e == nil || !s.Maps[e.ID].matches(e, lib.find(e.Pair)) {
+			b.MapID = ""
+		}
+	}
+	s.local = true
+	disk.owners[s.root] = s
+	if err = s.save(); err != nil {
+		return nil, err
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	c := &Client{ctx: ctx, stop: stop, http: &http.Client{}, shelf: lib, timeline: 1}
+	c.cache.Store(s)
+	return c, nil
+}
+func (c *Client) localRange(b edition, index int, start, size int64) ([]byte, error) {
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	if s == nil {
+		return nil, nil
+	}
+	if !s.valid(time.Now().Unix()) {
+		return nil, locked
+	}
+	if saved, ok := s.Books[b.ID]; ok && saved.Book.Generation == b.Generation {
+		f, err := os.Open(trackPath(s.path(b.ID), index))
+		if err == nil {
+			defer f.Close()
+			buf := make([]byte, size)
+			if _, err = f.ReadAt(buf, start); err == nil {
+				return buf, nil
+			}
+		}
+		if s.local {
+			return nil, storageError
+		}
+	}
+	if s.local {
+		return nil, onlineOnly
+	}
+	return nil, nil
+}
+func (c *Client) localMap(e, a edition) (cueMap, bool) {
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	var m cueMap
+	if !s.valid(time.Now().Unix()) || !s.Maps[e.ID].matches(&e, &a) {
+		return m, false
+	}
+	data, err := os.ReadFile(s.path(timingPrefix + e.ID))
+	return m, err == nil && len(data) <= 32<<20 && json.Unmarshal(data, &m) == nil && m.valid(e, a)
+}
+
+func (c *Client) savedCover(id string) ([]byte, error) {
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	if !s.valid(time.Now().Unix()) || s.Books[id].Book.ID == "" {
+		return nil, missing
+	}
+	data, err := os.ReadFile(filepath.Join(s.path(id), "cover"))
+	if err != nil || len(data) > 8<<20 {
+		return nil, missing
+	}
+	return data, nil
+}

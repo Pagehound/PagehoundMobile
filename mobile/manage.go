@@ -67,6 +67,9 @@ func (c *Client) submit(f fields) (receipt, error) {
 // Manage only accepts the fields relevant to each action. base is captured
 // when the form opens, never silently promoted to the latest edit revision.
 func (c *Client) Manage(action, id, value, extra string, base int64) error {
+	if c.Offline() {
+		return onlineOnly
+	}
 	c.writes.Lock()
 	defer c.writes.Unlock()
 	if c.Closed() {

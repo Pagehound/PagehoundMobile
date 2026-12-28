@@ -229,6 +229,25 @@ func TestIsolatedLibrary(t *testing.T) {
 		if _, err = c.Management(path, "", ""); err != nil {
 			t.Fatal(path, err)
 		}
+		if path == "/settings" {
+			submitted := false
+			for handle, a := range c.tools.actions {
+				if a.ID == "preferences" {
+					raw, err := c.Management(path, handle, "{}")
+					check(err)
+					var reply panel
+					check(json.Unmarshal([]byte(raw), &reply))
+					if !reply.Changed {
+						t.Fatal("settings not saved")
+					}
+					submitted = true
+					break
+				}
+			}
+			if !submitted {
+				t.Fatal("missing preferences")
+			}
+		}
 		check(c.CloseTools())
 		check(c.Reload())
 	}

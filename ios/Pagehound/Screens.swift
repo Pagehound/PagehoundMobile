@@ -18,8 +18,8 @@ struct Root: View {
   var body: some View { Shell(sceneID: sceneID, appearance: app.appearance) }
 }
 
-private extension View {
-  func statusBarPaper(_ paper: Color) -> some View {
+extension View {
+  fileprivate func statusBarPaper(_ paper: Color) -> some View {
     overlay {
       GeometryReader { bounds in
         VStack(spacing: 0) {
@@ -52,6 +52,7 @@ private struct Shell: View {
       .navigationDestination(for: Route.self) { destination in
         if let shelf = app.shelf {
           switch destination {
+          case .downloads: DownloadSettings()
           case .account: Account(s: shelf)
           case .group(let kind, let id, let title, let filters):
             Directory(
@@ -103,6 +104,14 @@ private struct Shell: View {
     }
     .environment(\.palette, palette)
     .environment(\.colorScheme, appearance.dark(system) ? .dark : .light)
+    .confirmationDialog(
+      "Sign out and remove downloads? \(app.pendingCount) unsynced places will be lost.",
+      isPresented: $app.confirmExit, titleVisibility: .visible
+    ) {
+      Button("Sign out and remove downloads", role: .destructive) { app.logout(erase: true) }
+      if app.pendingCount > 0 { Button("Review places") { app.path.append(.downloads) } }
+      Button("Cancel", role: .cancel) {}
+    }
     .preferredColorScheme(appearance.override)
   }
 }
@@ -110,6 +119,8 @@ private struct Shell: View {
 private struct SignIn: View {
   @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
+  @State private var saved = 0
+  @State private var unsynced = 0
   @State private var server = ""
   @State private var user = ""
   @State private var password = ""
@@ -155,7 +166,9 @@ private struct SignIn: View {
                 .frame(maxWidth: .infinity)
             } else {
               Text("Your library is still updating. Try again in a moment.")
-              Button { app.retryLibrary() } label: {
+              Button {
+                app.retryLibrary()
+              } label: {
                 Text("Retry library").frame(maxWidth: .infinity)
               }
               .buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
@@ -165,13 +178,23 @@ private struct SignIn: View {
               Button("Sign out") { app.logout() }.frame(maxWidth: .infinity).controlSize(.large)
             }
           } else {
+            if saved > 0 {
+              Button("Open downloads") { app.useDownloads() }.buttonStyle(.bordered).controlSize(
+                .large)
+              Text(
+                "Signing into another account removes these downloads and \(unsynced) unsynced places."
+              ).font(.footnote).foregroundStyle(.secondary)
+            }
             VStack(alignment: .leading, spacing: 6) {
               Text("Server")
-              TextField("", text: $server, prompt: Text("Enter your server address").foregroundColor(.secondary))
-                .keyboardType(.URL).focused($focus, equals: .server)
-                .submitLabel(.next).onSubmit { focus = .user }
-                .onChange(of: server) { if missing == .server { missing = nil } }
-                .accessibilityLabel("Server")
+              TextField(
+                "", text: $server,
+                prompt: Text("Enter your server address").foregroundColor(.secondary)
+              )
+              .keyboardType(.URL).focused($focus, equals: .server)
+              .submitLabel(.next).onSubmit { focus = .user }
+              .onChange(of: server) { if missing == .server { missing = nil } }
+              .accessibilityLabel("Server")
               issue(.server)
               Text("Username").padding(.top, 8)
               TextField("", text: $user).textContentType(.username)
@@ -196,7 +219,7 @@ private struct SignIn: View {
           }
         }.frame(maxWidth: 380).padding(24).frame(maxWidth: .infinity, minHeight: box.size.height)
       }.background(palette.paper)
-    }
+    }.task { (saved, unsynced) = await DeviceStorage.summary() }
   }
   private struct Field: TextFieldStyle {
     @Environment(\.palette) private var palette
@@ -257,13 +280,14 @@ struct BookButtons: View {
     guard s.Download, let e = s.ebook(b) else { return false }
     guard let a = s.audio(b) else { return true }
     if let recent { return !recent.audio }
-    return !e.Place.Finished && e.Place.Updated > 0 &&
-      (a.Place.Finished || e.Place.Updated >= a.Place.Updated)
+    return !e.Place.Finished && e.Place.Updated > 0
+      && (a.Place.Finished || e.Place.Updated >= a.Place.Updated)
   }
   @ViewBuilder var links: some View {
     if let e = s.ebook(b), s.Download {
       if preferRead {
-        Button("Read") { app.read(e) }.buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
+        Button("Read") { app.read(e) }.buttonStyle(.borderedProminent).foregroundStyle(
+          palette.paper)
       } else {
         Button("Read") { app.read(e) }.buttonStyle(.bordered)
       }
@@ -272,7 +296,8 @@ struct BookButtons: View {
       if preferRead {
         Button("Listen") { app.listen(a) }.buttonStyle(.bordered)
       } else {
-        Button("Listen") { app.listen(a) }.buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
+        Button("Listen") { app.listen(a) }.buttonStyle(.borderedProminent).foregroundStyle(
+          palette.paper)
       }
     }
   }
@@ -296,7 +321,8 @@ struct Details: View {
   var body: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 20) {
-        let layout = typeSize.isAccessibilitySize
+        let layout =
+          typeSize.isAccessibilitySize
           ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
           : AnyLayout(HStackLayout(spacing: 20))
         layout {
@@ -313,23 +339,30 @@ struct Details: View {
             "Reading requires download permission on Pagehound. Ask the server administrator for access."
           )
         }
-        HStack(spacing: 0) {
-          ForEach(1...5, id: \.self) { i in
-            Button {
-              app.edit(b, "rating", time: Double(i))
-            } label: {
-              Image(systemName: i <= b.Rating ? "star.fill" : "star").frame(width: 44, height: 44)
-            }.accessibilityLabel("\(i) stars")
+        if s.Download { DownloadPanel(id: b.ID) }
+        if app.offline {
+          if let a = s.audio(b), let e = s.ebook(b), !e.MapID.isEmpty {
+            Narration(e: e, a: a, switching: false)
           }
-          if b.Rating > 0 { Button("Clear") { app.edit(b, "rating", time: 0) } }
+        } else {
+          HStack(spacing: 0) {
+            ForEach(1...5, id: \.self) { i in
+              Button {
+                app.edit(b, "rating", time: Double(i))
+              } label: {
+                Image(systemName: i <= b.Rating ? "star.fill" : "star").frame(width: 44, height: 44)
+              }.accessibilityLabel("\(i) stars")
+            }
+            if b.Rating > 0 { Button("Clear") { app.edit(b, "rating", time: 0) } }
+          }
+          Organize(s: s, b: b)
+          if let a = s.audio(b), let e = s.ebook(b) { Analysis(s: s, e: e, a: a) }
+          if !b.Description.isEmpty {
+            Text(b.Description).font(.custom("Literata-Regular", size: 17)).lineSpacing(6)
+          }
+          bookmarks
+          if s.Manage { pairing }
         }
-        Organize(s: s, b: b)
-        if let a = s.audio(b), let e = s.ebook(b) { Analysis(s: s, e: e, a: a) }
-        if !b.Description.isEmpty {
-          Text(b.Description).font(.custom("Literata-Regular", size: 17)).lineSpacing(6)
-        }
-        bookmarks
-        if s.Manage { pairing }
       }.padding(20).frame(maxWidth: 820)
     }.frame(maxWidth: .infinity).background(palette.paper)
   }

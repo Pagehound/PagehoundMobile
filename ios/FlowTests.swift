@@ -25,6 +25,53 @@ final class FlowTests: XCTestCase {
     return app
   }
 
+  @MainActor func confirmRemoval(_ app: XCUIApplication) {
+    let button = app.buttons["Sign out and remove downloads"].firstMatch
+    if button.waitForExistence(timeout: 2) { button.tap() }
+  }
+
+  @MainActor func testDownloads() throws {
+    let app = signIn()
+    tap(app.buttons["Account"])
+    tap(app.buttons["Downloads"])
+    let audio = app.switches["Audiobooks"].firstMatch
+    XCTAssertTrue(audio.waitForExistence(timeout: 8))
+    XCTAssertEqual(audio.value as? String, "0")
+    XCTAssertEqual(app.switches["EPUBs"].firstMatch.value as? String, "1")
+    XCTAssertEqual(app.switches["Read-along timing"].firstMatch.value as? String, "1")
+    capture("Download settings")
+    audio.tap()
+    Thread.sleep(forTimeInterval: 2)
+    XCTAssertEqual(audio.value as? String, "1")
+    audio.tap()
+    Thread.sleep(forTimeInterval: 1)
+    tap(app.navigationBars.buttons.firstMatch)
+    tap(app.buttons["Bracken"].firstMatch)
+    func save(_ name: String) {
+      let remove = app.buttons["Remove " + name].firstMatch
+      if remove.waitForExistence(timeout: 2) { return }
+      let download = app.buttons["Download " + name].firstMatch
+      tap(download)
+      tap(app.buttons["Download"].firstMatch)
+      XCTAssertTrue(remove.waitForExistence(timeout: 15))
+    }
+    save("EPUB")
+    save("Audiobook")
+    save("Read-along timing")
+    capture("Saved editions")
+    app.terminate()
+    app.launch()
+    tap(app.buttons["Open downloads"].firstMatch)
+    XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 10))
+    capture("Offline library")
+    tap(app.buttons["Bracken"].firstMatch)
+    tap(app.buttons["Read with narration"])
+    XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 12))
+    XCTAssertTrue(app.staticTexts["High tide"].firstMatch.waitForExistence(timeout: 8))
+    capture("Offline narration")
+    tap(app.buttons["Pause"].firstMatch)
+  }
+
   @MainActor func testCatalogRecovery() {
     let app = submitLogin()
     let retry = app.buttons["Retry library"]
@@ -37,6 +84,7 @@ final class FlowTests: XCTestCase {
     }
     tap(app.buttons["Account"])
     tap(app.buttons["Sign out"])
+    confirmRemoval(app)
     XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 5))
   }
 
@@ -72,6 +120,7 @@ final class FlowTests: XCTestCase {
     app.swipeDown()
     tap(app.buttons["Account"])
     tap(app.buttons["Sign out"])
+    confirmRemoval(app)
     XCTAssertTrue(server.waitForExistence(timeout: 5))
   }
 
@@ -176,6 +225,28 @@ final class FlowTests: XCTestCase {
     Thread.sleep(forTimeInterval: 1)
   }
 
+  @MainActor func testNativeSettings() {
+    let app = signIn()
+    tap(app.buttons["Account"])
+    tap(app.buttons["Account settings"])
+    let manage = app.buttons["Account preferences and sessions"].firstMatch
+    if !manage.isHittable { app.swipeUp() }
+    tap(manage)
+    let preferences = app.buttons["Save preferences"].firstMatch
+    tap(preferences)
+    XCTAssertFalse(app.webViews.firstMatch.exists)
+    XCTAssertTrue(
+      app.switches["Mark the narrated paragraph"].firstMatch.waitForExistence(timeout: 8))
+    capture("Native account")
+    let save = app.buttons.matching(identifier: "Save preferences")
+    XCTAssertGreaterThan(save.count, 1)
+    save.element(boundBy: 1).tap()
+    XCTAssertTrue(app.staticTexts["Preferences saved."].firstMatch.waitForExistence(timeout: 10))
+    tap(app.buttons["Done"].firstMatch)
+    XCTAssertTrue(
+      app.buttons["Account preferences and sessions"].firstMatch.waitForExistence(timeout: 8))
+  }
+
   @MainActor func testServerTools() throws {
     let app = signIn()
     tap(app.buttons["Bracken"].firstMatch)
@@ -254,6 +325,7 @@ final class FlowTests: XCTestCase {
     capture("Saved library")
     app.buttons["Account"].tap()
     app.buttons["Sign out"].tap()
+    confirmRemoval(app)
     XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 5))
   }
 
@@ -306,6 +378,7 @@ final class FlowTests: XCTestCase {
     app.navigationBars.buttons.firstMatch.tap()
     app.buttons["Account"].tap()
     app.buttons["Sign out"].tap()
+    confirmRemoval(app)
     XCTAssertTrue(server.waitForExistence(timeout: 5))
   }
 

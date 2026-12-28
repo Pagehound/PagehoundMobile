@@ -42,20 +42,20 @@ struct ToolsScreen: View {
           controls.task { if panel == nil { load() } }
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.paper)
-      .foregroundStyle(palette.ink).tint(palette.spruce)
-      .navigationTitle(panel?.Title ?? "Pagehound").navigationBarTitleDisplayMode(.inline)
-      .toolbarBackground(palette.paper, for: .navigationBar)
-      .toolbarBackground(.visible, for: .navigationBar)
-      .toolbar {
-        if grant.file == nil {
-          ToolbarItem(placement: .topBarLeading) {
-            Button("Reload", systemImage:"arrow.clockwise") { load() }.disabled(loading)
+        .foregroundStyle(palette.ink).tint(palette.spruce)
+        .navigationTitle(panel?.Title ?? "Pagehound").navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(palette.paper, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbar {
+          if grant.file == nil {
+            ToolbarItem(placement: .topBarLeading) {
+              Button("Reload", systemImage: "arrow.clockwise") { load() }.disabled(loading)
+            }
+          }
+          ToolbarItem(placement: .confirmationAction) {
+            Button("Done") { app.finishTools() }.disabled(loading)
           }
         }
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Done") { app.finishTools() }.disabled(loading)
-        }
-      }
     }
   }
   private var controls: some View {
@@ -69,53 +69,59 @@ struct ToolsScreen: View {
         if !notice.isEmpty { Text(notice).textSelection(.enabled) }
         if let panel {
           if client.fileTarget(client.server() + grant.target) == grant.target {
-            Button { app.files(grant.target) } label: {
-              Label(grant.target == "/themes" ? "Choose theme file" : "Choose image", systemImage:"folder")
-            }.frame(minHeight:44)
+            Button {
+              app.files(grant.target)
+            } label: {
+              Label(
+                grant.target == "/themes" ? "Choose theme file" : "Choose image",
+                systemImage: "folder")
+            }.frame(minHeight: 44)
           }
-          ForEach(panel.Sections.indices, id:\.self) { index in
+          ForEach(panel.Sections.indices, id: \.self) { index in
             let group = panel.Sections[index]
-            VStack(alignment:.leading, spacing:12) {
+            VStack(alignment: .leading, spacing: 12) {
               if !group.Title.isEmpty {
                 Text(group.Title).font(.heading(22)).accessibilityAddTraits(.isHeader)
               }
               if !group.Detail.isEmpty { Text(group.Detail).textSelection(.enabled) }
+              if !group.Output.isEmpty { ConversionExport(group: group, client: client) }
               ForEach(group.Actions) { action in
-                ToolEditor(action:action, client:client, submit:load).id(action.ID)
+                ToolEditor(action: action, client: client, submit: load).id(action.ID)
               }
               Divider()
             }
           }
         }
-      }.padding(20).frame(maxWidth:700,alignment:.leading)
+      }.padding(20).frame(maxWidth: 700, alignment: .leading)
     }.scrollDismissesKeyboard(.interactively).disabled(loading)
   }
-  private func load(_ handle:String = "", _ values:[String:String] = [:]) {
-    guard !loading else {return}
+  private func load(_ handle: String = "", _ values: [String: String] = [:]) {
+    guard !loading else { return }
     loading = true
     failure = ""
     notice = ""
     panel = nil
     let target = grant.target
+    let client = self.client
     Task {
       do {
-        let (next,message) = try await Task.detached {
-          func query(_ key:String, _ input:[String:String]) throws -> ToolPanel {
-            let json = String(decoding:try JSONEncoder().encode(input),as:UTF8.self)
-            var error:NSError?
-            let raw = client.management(target, handle:key, raw:json, error:&error)
+        let (next, message) = try await Task.detached {
+          func query(_ key: String, _ input: [String: String]) throws -> ToolPanel {
+            let json = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
+            var error: NSError?
+            let raw = client.management(target, handle: key, raw: json, error: &error)
             if let error { throw error }
-            return try JSONDecoder().decode(ToolPanel.self, from:Data(raw.utf8))
+            return try JSONDecoder().decode(ToolPanel.self, from: Data(raw.utf8))
           }
-          let answer = try query(handle,values)
-          return (try answer.Changed ? query("",[:]) : answer,answer.Message)
+          let answer = try query(handle, values)
+          return (try answer.Changed ? query("", [:]) : answer, answer.Message)
         }.value
-        guard app.client === client, app.grant?.target == target else {return}
+        guard app.client === client, app.grant?.target == target else { return }
         panel = next
         notice = message
       } catch {
         failure = error.localizedDescription
-        if app.client === client && client.closed() {app.logout("Sign in again to continue.")}
+        if app.client === client && client.closed() { app.logout("Sign in again to continue.") }
       }
       loading = false
     }
@@ -123,74 +129,114 @@ struct ToolsScreen: View {
 }
 
 private struct ToolEditor: View {
-  let action:ToolAction
-  let client:MobileClient
-  let submit:(String,[String:String])->Void
-  @State private var values:[String:String] = [:]
+  let action: ToolAction
+  let client: MobileClient
+  let submit: (String, [String: String]) -> Void
+  @State private var values: [String: String] = [:]
   @State private var confirming = false
-  @State private var photo:UIImage?
+  @State private var photo: UIImage?
   @State private var imageFailed = false
   @Environment(\.palette) private var palette
   var body: some View {
-    VStack(alignment:.leading,spacing:12) {
-      if !action.Detail.isEmpty {Text(action.Detail).foregroundStyle(.secondary).textSelection(.enabled)}
+    VStack(alignment: .leading, spacing: 12) {
+      if !action.Detail.isEmpty {
+        Text(action.Detail).foregroundStyle(.secondary).textSelection(.enabled)
+      }
       if !action.Image.isEmpty {
         Group {
-          if let photo { Image(uiImage:photo).resizable().scaledToFit().frame(maxHeight:248).accessibilityLabel("Artwork preview") }
-          else if imageFailed { Text("Preview unavailable. Reload to try again.") }
-          else {ProgressView()}
-        }.task(id:action.ID) {
-          let data = await Task.detached { try? client.artwork(action.ID) }.value
-          photo = data.flatMap { UIImage(data:$0) }
+          if let photo {
+            Image(uiImage: photo).resizable().scaledToFit().frame(maxHeight: 248)
+              .accessibilityLabel("Artwork preview")
+          } else if imageFailed {
+            Text("Preview unavailable. Reload to try again.")
+          } else {
+            ProgressView()
+          }
+        }.task(id: action.ID) {
+          let client = self.client
+          let id = action.ID
+          let data = await Task.detached { try? client.artwork(id) }.value
+          photo = data.flatMap { UIImage(data: $0) }
           imageFailed = photo == nil
         }
       }
       if let swatches = action.Colors, !swatches.isEmpty {
-        HStack(spacing:0) {ForEach(swatches.indices,id:\.self){i in Color(rgb:swatches[i])}}.frame(height:44).accessibilityLabel("Theme preview")
+        HStack(spacing: 0) {
+          ForEach(swatches.indices, id: \.self) { i in Color(rgb: swatches[i]) }
+        }.frame(height: 44).accessibilityLabel("Theme preview")
       }
       if let fields = action.Fields, !fields.isEmpty {
         DisclosureGroup(action.Label) {
-          VStack(alignment:.leading,spacing:16){
-            ForEach(fields,id:\.Key){ field in editor(field) }
+          VStack(alignment: .leading, spacing: 16) {
+            ForEach(fields, id: \.Key) { field in editor(field) }
             send.buttonStyle(.borderedProminent)
-          }.padding(.vertical,12)
-        }.frame(minHeight:44)
-      } else { send }
-    }.confirmationDialog(action.Confirmation.isEmpty ? action.Label : action.Confirmation, isPresented:$confirming,titleVisibility:.visible) {
-      Button(action.Label,role:action.Destructive ? .destructive : nil) {commit()}
-      Button("Cancel",role:.cancel) {clearSecrets()}
+          }.padding(.vertical, 12)
+        }.frame(minHeight: 44)
+      } else {
+        send
+      }
+    }.confirmationDialog(
+      action.Confirmation.isEmpty ? action.Label : action.Confirmation, isPresented: $confirming,
+      titleVisibility: .visible
+    ) {
+      Button(action.Label, role: action.Destructive ? .destructive : nil) { commit() }
+      Button("Cancel", role: .cancel) { clearSecrets() }
     }
   }
   var send: some View {
-    Button(role:action.Destructive ? .destructive : nil) {
-      if action.Destructive || !action.Confirmation.isEmpty {confirming=true} else {commit()}
-    } label: { Text(action.Label).frame(minHeight:44) }
+    Button(role: action.Destructive ? .destructive : nil) {
+      if action.Destructive || !action.Confirmation.isEmpty { confirming = true } else { commit() }
+    } label: {
+      Text(action.Label).frame(minHeight: 44)
+    }
     .disabled(!action.Image.isEmpty && photo == nil)
   }
-  func clearSecrets(){ for field in action.Fields ?? [] where field.Kind=="password" {values[field.Key]=""} }
-  func commit(){let input = values;clearSecrets();submit(action.ID,input)}
-  @ViewBuilder func editor(_ f:ToolInput)->some View {
-    let value = Binding<String>(get:{values[f.Key] ?? f.Value}, set:{values[f.Key]=$0})
+  func clearSecrets() {
+    for field in action.Fields ?? [] where field.Kind == "password" { values[field.Key] = "" }
+  }
+  func commit() {
+    let input = values
+    clearSecrets()
+    submit(action.ID, input)
+  }
+  @ViewBuilder func editor(_ f: ToolInput) -> some View {
+    let value = Binding<String>(get: { values[f.Key] ?? f.Value }, set: { values[f.Key] = $0 })
     let label = f.Label + (f.Required ? " (required)" : "")
     switch f.Kind {
-    case "toggle": Toggle(label,isOn:Binding(get:{value.wrappedValue=="1"},set:{value.wrappedValue=$0 ? "1":"0"}))
+    case "toggle":
+      Toggle(
+        label,
+        isOn: Binding(
+          get: { value.wrappedValue == "1" }, set: { value.wrappedValue = $0 ? "1" : "0" }))
     case "choice":
-      Picker(label,selection:value){ForEach(f.Choices ?? [],id:\.Value){v in Text(v.Label).tag(v.Value)}}
+      Picker(label, selection: value) {
+        ForEach(f.Choices ?? [], id: \.Value) { v in Text(v.Label).tag(v.Value) }
+      }
     case "multi":
       Text(label).font(.headline)
-      ForEach(f.Choices ?? [],id:\.Value) { v in
-        Toggle(v.Label,isOn:Binding(get:{value.wrappedValue.split(separator:",").contains(Substring(v.Value))},set:{selected in
-          var set = Set(value.wrappedValue.split(separator:",").map(String.init))
-          if selected {set.insert(v.Value)} else {set.remove(v.Value)}
-          value.wrappedValue=set.sorted().joined(separator:",")
-        }))
+      ForEach(f.Choices ?? [], id: \.Value) { v in
+        Toggle(
+          v.Label,
+          isOn: Binding(
+            get: { value.wrappedValue.split(separator: ",").contains(Substring(v.Value)) },
+            set: { selected in
+              var set = Set(value.wrappedValue.split(separator: ",").map(String.init))
+              if selected { set.insert(v.Value) } else { set.remove(v.Value) }
+              value.wrappedValue = set.sorted().joined(separator: ",")
+            }))
       }
     default:
-      VStack(alignment:.leading,spacing:6) {
+      VStack(alignment: .leading, spacing: 6) {
         Text(label).font(.subheadline)
-        if f.Kind=="password"{SecureField(label,text:value).textContentType(.newPassword)}
-        else if f.Kind=="multiline"{TextField(label,text:value,axis:.vertical).lineLimit(4...12)}
-        else {TextField(label,text:value).keyboardType(f.Kind=="number" ? .numbersAndPunctuation : .default).textInputAutocapitalization(.never)}
+        if f.Kind == "password" {
+          SecureField(label, text: value).textContentType(.newPassword)
+        } else if f.Kind == "multiline" {
+          TextField(label, text: value, axis: .vertical).lineLimit(4...12)
+        } else {
+          TextField(label, text: value).keyboardType(
+            f.Kind == "number" ? .numbersAndPunctuation : .default
+          ).textInputAutocapitalization(.never)
+        }
       }.textFieldStyle(.roundedBorder)
     }
   }
@@ -428,6 +474,85 @@ private struct FileScreen: View {
               ? "Check the selected file and try again." : error.localizedDescription)
         }
       }
+    }
+  }
+}
+
+private struct ExportFile: Identifiable {
+  let url: URL
+  var id: URL { url }
+}
+private struct ExportPicker: UIViewControllerRepresentable {
+  let url: URL
+  func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+    UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+  }
+  func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}
+private struct ConversionExport: View {
+  let group: ToolGroup, client: MobileClient
+  @State private var file: ExportFile?
+  @State private var directory: URL?
+  @State private var writing: Task<Void, Never>?
+  @State private var failed = false
+  var body: some View {
+    if writing != nil {
+      Button("Cancel export") { writing?.cancel() }
+    } else {
+      Button(group.Format == "m4b" ? "Save M4B to Files" : "Save ZIP to Files") { start() }
+    }
+    if failed {
+      Text("Couldn’t prepare the copy. Reload to check its availability.").foregroundStyle(.red)
+    }
+    Color.clear.frame(height: 0).sheet(item: $file, onDismiss: clear) { ExportPicker(url: $0.url) }
+      .onDisappear {
+        writing?.cancel()
+        if file == nil { clear() }
+      }
+  }
+  private func clear() {
+    if let directory { try? FileManager.default.removeItem(at: directory) }
+    directory = nil
+  }
+  private func start() {
+    failed = false
+    let folder = URL.temporaryDirectory.appending(path: "pagehound-export-" + UUID().uuidString)
+    let dest = folder.appending(path: group.Format == "m4b" ? "Pagehound.m4b" : "Pagehound.zip")
+    directory = folder
+    let client = self.client
+    let jobID = group.Output
+    writing = Task {
+      let job = Task.detached {
+        do {
+          try FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+          guard let output = client.conversion(jobID),
+            FileManager.default.createFile(atPath: dest.path, contents: nil)
+          else { throw URLError(.cannotCreateFile) }
+          let handle = try FileHandle(forWritingTo: dest)
+          defer { try? handle.close() }
+          while output.more() {
+            try Task.checkCancellation()
+            let block = try output.next()
+            try handle.write(contentsOf: block)
+          }
+          try handle.synchronize()
+        } catch {
+          try? FileManager.default.removeItem(at: folder)
+          throw error
+        }
+      }
+      do {
+        try await withTaskCancellationHandler(
+          operation: { try await job.value }, onCancel: { job.cancel() })
+        try Task.checkCancellation()
+        file = ExportFile(url: dest)
+      } catch {
+        failed = !Task.isCancelled
+        clear()
+      }
+      writing = nil
     }
   }
 }

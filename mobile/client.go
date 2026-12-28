@@ -55,6 +55,7 @@ type Client struct {
 	stale     atomic.Bool
 	rejected  map[string]bool // guarded by writes
 	tools     management
+	cache     atomic.Pointer[store]
 }
 
 var (
@@ -227,6 +228,11 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 		return nil, expired
 	case 403:
 		return nil, denied
+	case 400, 413, 422:
+		if route == "/v1/manage" {
+			return nil, errors.New("Check the values and file size, then reload to try again.")
+		}
+		return nil, invalid
 	case 404, 405, 501:
 		return nil, missing
 	case 409:
@@ -260,13 +266,17 @@ func (c *Client) renew(token string) error {
 	return nil
 }
 func (c *Client) request(route, body, span, tag string, limit int64) (*Reply, error) {
+	if c.Offline() {
+		return nil, onlineOnly
+	}
 	token := c.sessionInfo().AccessToken
 	r, err := c.fetch(c.ctx, route, body, token, span, tag, limit)
 	if err == expired && !c.Closed() {
 		if err = c.renew(token); err == nil {
 			r, err = c.fetch(c.ctx, route, body, c.sessionInfo().AccessToken, span, tag, limit)
 		}
-		if err == expired {
+		if err == expired || err == denied {
+			c.lockDownloads()
 			c.Close()
 		}
 	}
@@ -288,7 +298,15 @@ func (c *Client) Cover(id string) ([]byte, error) {
 	if !ok {
 		return nil, missing
 	}
+	if c.Offline() {
+		return c.savedCover(id)
+	}
 	r, err := c.request("/v1/covers/"+id, "", "", "", 8<<20)
+	if err == offline {
+		if data, readErr := c.savedCover(id); readErr == nil {
+			return data, nil
+		}
+	}
 	if err == missing && b.Kind == "audio" && b.Pair != "" {
 		r, err = c.request("/v1/covers/"+b.Pair, "", "", "", 8<<20)
 	}
@@ -312,10 +330,17 @@ func (c *Client) window(b edition, index int, start, size int64) ([]byte, error)
 		return nil, invalid
 	}
 	size = min(size, t.Bytes-start)
+	if data, err := c.localRange(b, index, start, size); data != nil || err != nil {
+		return data, err
+	}
 	route := "playback"
 	if b.Kind == "epub" {
 		route = "files"
 	}
+	return c.remoteRange(b, index, start, size, route)
+}
+func (c *Client) remoteRange(b edition, index int, start, size int64, route string) ([]byte, error) {
+	t := b.Tracks[index]
 	path := fmt.Sprintf("/v1/%s/%s/%d", route, b.ID, index+1)
 	span := fmt.Sprintf("%d-%d", start, start+size-1)
 	tag := "\"" + t.SHA256 + "\""

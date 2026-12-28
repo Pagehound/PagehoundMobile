@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/jpeg"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -41,7 +43,7 @@ var upgrade = errors.New("Update Pagehound to use these controls.")
 var allowedActions = map[string]string{
 	"settings": "preferences revoke", "admin": "general library analysis conversion permissions scan default-theme remove-theme create-user edit-user disable-user enable-user reset-password revoke-user",
 	"add-reader": "invite", "themes": "search preview install remove", "edit": "search match save restore",
-	"covers": "search save restore", "portraits": "search save restore", "convert": "start", "epub": "search read preview add discard", "activity": "pause resume cancel discard",
+	"covers": "search save restore", "portraits": "search save restore", "convert": "start discard", "epub": "search read preview add discard", "activity": "pause resume cancel discard",
 }
 
 func resource(target string) (string, string) {
@@ -238,5 +240,48 @@ func (c *Client) artwork(nonce string) ([]byte, error) {
 	if err != nil || info.Width > 4096 || info.Height > 4096 || info.Width*info.Height > 4000000 {
 		return nil, invalid
 	}
+	return r.Data, nil
+}
+
+// Output exposes one explicitly selected, completed conversion to the
+// native document picker. It cannot address arbitrary server paths.
+type Output struct {
+	client        *Client
+	job           string
+	offset, total int64
+}
+
+func (c *Client) Conversion(job string) *Output {
+	c.writes.Lock()
+	defer c.writes.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !keyPattern.MatchString(job) || c.tools.outputs[job] == "" || !c.shelf.Convert || !c.shelf.Download || !c.stale.Load() {
+		return nil
+	}
+	return &Output{client: c, job: job}
+}
+func (o *Output) More() bool { return o.total == 0 || o.offset < o.total }
+func (o *Output) Next() ([]byte, error) {
+	c := o.client
+	c.writes.Lock()
+	defer c.writes.Unlock()
+	if c.Closed() || !o.More() || !c.stale.Load() || c.tools.outputs[o.job] == "" {
+		return nil, denied
+	}
+	tag := "\"" + o.job + "\""
+	span := fmt.Sprintf("bytes=%d-%d", o.offset, o.offset+blockSize-1)
+	r, err := c.request("/v1/output/"+o.job, "", span, tag, blockSize)
+	if err != nil {
+		return nil, err
+	}
+	_, raw, ok := strings.Cut(r.Span, "/")
+	size, err := strconv.ParseInt(raw, 10, 64)
+	end := min(o.offset+blockSize, size)
+	if !ok || err != nil || r.Tag != tag || size <= o.offset || size > 1<<42 || o.total != 0 && o.total != size || int64(len(r.Data)) != end-o.offset || r.Span != fmt.Sprintf("bytes %d-%d/%d", o.offset, end-1, size) {
+		return nil, invalid
+	}
+	o.offset = end
+	o.total = size
 	return r.Data, nil
 }

@@ -379,8 +379,27 @@ private struct EditionActions: View {
     }
   }
 }
+private struct AccountLink: View {
+  let title: String
+  let destination: String
+  @Environment(\.openServerTools) private var open
+  init(_ title: String, _ destination: String) {
+    self.title = title
+    self.destination = destination
+  }
+  var body: some View {
+    Button {
+      open(destination)
+    } label: {
+      HStack {
+        Text(title).multilineTextAlignment(.leading)
+        Spacer()
+        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+      }.frame(minHeight: 48).contentShape(Rectangle())
+    }.accessibilityLabel(title)
+  }
+}
 struct Account: View {
-  @Environment(\.openServerTools) private var openServerTools
   @EnvironmentObject var app: Library
   @Environment(\.palette) var palette
   let s: Shelf
@@ -390,52 +409,73 @@ struct Account: View {
         Text("Account").font(.heading(30))
         Text(s.Username)
         Text(app.client?.server() ?? "").textSelection(.enabled)
-        HStack {
-          Button("Appearance") { app.path.append(.appearance) }
-          Spacer()
-          Button("Sign out") { app.logout() }
-        }
-        Text("Reading and listening").font(.heading(22))
-        if let pref = app.preferences {
-          Text("When switching formats")
-          Picker(
-            "When switching formats",
-            selection: Binding(
-              get: { pref.Follow }, set: { app.changePreferences($0, pref.Highlight) })
-          ) {
-            Text("Ask me").tag("ask")
-            Text("Together").tag("together")
-            Text("Separate").tag("apart")
-          }.pickerStyle(.segmented)
-          Toggle(
-            "Mark the narrated paragraph",
-            isOn: Binding(get: { pref.Highlight }, set: { app.changePreferences(pref.Follow, $0) }))
-        }
-        Toggle(
-          "Mark the ebook as read when I finish listening",
-          isOn: Binding(
-            get: { s.MarkRead },
-            set: { app.manage("finishPreference", "", String($0), "", s.FinishRevision) }))
-        Text("Libraries").font(.heading(22))
-        ForEach(s.Libraries ?? []) { lib in
-          let books = s.Items.filter { $0.Library == lib.ID }
-          VStack(alignment: .leading) {
-            Text(lib.Name)
-            Text(
-              "\(books.filter{!$0.audio}.count) ebooks, \(books.filter{$0.audio}.count) audiobooks"
-            ).foregroundStyle(.secondary)
+        if s.Download {
+          Button {
+            app.path.append(.downloads)
+          } label: {
+            HStack {
+              Label("Downloads", systemImage: "arrow.down.circle")
+              Spacer()
+              Image(systemName: "chevron.right").font(.footnote)
+            }.frame(minHeight: 48).contentShape(Rectangle())
           }
         }
-        if s.NativeManage {
-          Text("Manage Pagehound").font(.heading(22))
-          Button("Account preferences and sessions") { openServerTools("/settings") }
-          if s.Upload { Button("Upload to Pagehound") { openServerTools("/upload") } }
-          if s.Convert { Button("Convert to EPUB") { openServerTools("/epub") } }
-          if s.Install { Button("Install a theme") { openServerTools("/themes") } }
-          if s.Admin {
-            Button("Administration") { openServerTools("/admin") }
-          } else if s.Invite {
-            Button("Add reader") { openServerTools("/add-reader") }
+        if app.offline {
+          Button("Sign in to sync") { app.leaveDownloads() }
+        } else {
+          HStack {
+            Button("Appearance") { app.path.append(.appearance) }
+            Spacer()
+            Button("Sign out") { app.requestExit() }
+          }
+          Text("Reading and listening").font(.heading(22))
+          if let pref = app.preferences {
+            Text("When switching formats")
+            Picker(
+              "When switching formats",
+              selection: Binding(
+                get: { pref.Follow }, set: { app.changePreferences($0, pref.Highlight) })
+            ) {
+              Text("Ask me").tag("ask")
+              Text("Together").tag("together")
+              Text("Separate").tag("apart")
+            }.pickerStyle(.segmented)
+            Toggle(
+              "Mark the narrated paragraph",
+              isOn: Binding(
+                get: { pref.Highlight }, set: { app.changePreferences(pref.Follow, $0) }))
+          }
+          Toggle(
+            "Mark the ebook as read when I finish listening",
+            isOn: Binding(
+              get: { s.MarkRead },
+              set: { app.manage("finishPreference", "", String($0), "", s.FinishRevision) }))
+          Text("Libraries").font(.heading(22))
+          ForEach(s.Libraries ?? []) { lib in
+            let books = s.Items.filter { $0.Library == lib.ID }
+            VStack(alignment: .leading) {
+              Text(lib.Name)
+              Text(
+                "\(books.filter{!$0.audio}.count) ebooks, \(books.filter{$0.audio}.count) audiobooks"
+              ).foregroundStyle(.secondary)
+            }
+          }
+          if s.NativeManage {
+            Text("Manage Pagehound").font(.heading(22))
+            VStack(spacing: 4) {
+              AccountLink("Account preferences and sessions", "/settings")
+              if s.Upload { AccountLink("Upload to Pagehound", "/upload") }
+              if s.Convert { AccountLink("Convert to EPUB", "/epub") }
+              if s.Install { AccountLink("Install a theme", "/themes") }
+              if s.Admin {
+                AccountLink("Administration", "/admin")
+              } else if s.Invite {
+                AccountLink("Add reader", "/add-reader")
+              }
+            }
+          } else {
+            Text("Update Pagehound on the server and sign in again for account management.").font(
+              .footnote)
           }
         }
       }.padding(20).frame(maxWidth: 700, alignment: .leading)

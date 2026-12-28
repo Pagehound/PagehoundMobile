@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -284,20 +285,14 @@ internal fun Organize(s: Shelf, b: Book) {
                     val name = a.getString("Name")
                     Action((name + " " + a.getString("Number")).trim()) {
                         app.browser.push(
-                            Section(
-                                "Series",
-                                a.getString("ID").ifEmpty { "name:" + name },
-                                name,
-                            )
+                            Section("Series", a.getString("ID").ifEmpty { "name:" + name }, name)
                         )
                     }
                 }
             editions
                 .flatMap { it.raw.strings("Genres") }
                 .distinctBy { it.lowercase() }
-                .forEach { g ->
-                    Action(g) { app.browser.push(Section("Genres", g, g)) }
-                }
+                .forEach { g -> Action(g) { app.browser.push(Section("Genres", g, g)) } }
         }
         s.audio(b)
             ?.raw
@@ -520,12 +515,23 @@ internal fun Jobs(s: Shelf) {
                     )
                     if (state in listOf("running", "queued", "paused")) {
                         val n = j.getInt("Progress")
-                        LinearProgressIndicator({ n / 100f },Modifier.fillMaxWidth())
+                        LinearProgressIndicator({ n / 100f }, Modifier.fillMaxWidth())
                         Hint("$n%")
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AccountLink(title: String, go: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = go).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f), color = colors.primary)
+        Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
     }
 }
 
@@ -540,11 +546,15 @@ internal fun Account(s: Shelf) {
             Heading("Account")
             Text(d.getString("Username"))
             SelectionAddress()
-            FlowRow {
-                Action("Appearance") { app.route = "appearance" }
-                Action("Sign out") { app.logout() }
-            }
+            if (s.download) AccountLink("Downloads") { app.route = "downloads" }
+            if (app.offline) Action("Sign in to sync") { app.leaveDownloads() }
+            else
+                FlowRow {
+                    Action("Appearance") { app.route = "appearance" }
+                    Action("Sign out") { app.requestExit() }
+                }
         }
+        if (app.offline) return@LazyColumn
         item {
             Heading("Reading and listening", 22)
             app.preferences?.let { pref ->
@@ -585,18 +595,24 @@ internal fun Account(s: Shelf) {
                 Hint("${books.count{!it.audio}} ebooks, ${books.count{it.audio}} audiobooks")
             }
         }
+        if (!d.optBoolean("NativeManage"))
+            item {
+                Hint("Update Pagehound on the server and sign in again for account management.")
+            }
         if (d.optBoolean("NativeManage"))
             item {
                 Heading("Manage Pagehound", 22)
                 Column {
-                    Action("Account preferences and sessions") { app.tools("/settings") }
+                    AccountLink("Account preferences and sessions") { app.tools("/settings") }
                     if (d.optBoolean("Upload"))
-                        Action("Upload to Pagehound") { app.tools("/upload") }
-                    if (d.optBoolean("Convert")) Action("Convert to EPUB") { app.tools("/epub") }
-                    if (d.optBoolean("Install")) Action("Install a theme") { app.tools("/themes") }
-                    if (d.optBoolean("Admin")) Action("Administration") { app.tools("/admin") }
+                        AccountLink("Upload to Pagehound") { app.tools("/upload") }
+                    if (d.optBoolean("Convert"))
+                        AccountLink("Convert to EPUB") { app.tools("/epub") }
+                    if (d.optBoolean("Install"))
+                        AccountLink("Install a theme") { app.tools("/themes") }
+                    if (d.optBoolean("Admin")) AccountLink("Administration") { app.tools("/admin") }
                     else if (d.optBoolean("Invite"))
-                        Action("Add reader") { app.tools("/add-reader") }
+                        AccountLink("Add reader") { app.tools("/add-reader") }
                 }
             }
     }

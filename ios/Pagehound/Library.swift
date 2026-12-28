@@ -122,6 +122,7 @@ struct Shelf: Decodable {
 enum Route: Hashable {
   case detail(String)
   case reader(String, Int, Int, Bool)
+  case downloads
   case account
   case group(String, String, String, Filters)
   case appearance
@@ -137,6 +138,16 @@ struct Page: Decodable {
 
 final class Library: ObservableObject {
   static let shared = Library()
+  private init() {
+    // A terminated export never survives the next process launch.
+    let fm = FileManager.default
+    for file
+      in (try? fm.contentsOfDirectory(at: .temporaryDirectory, includingPropertiesForKeys: nil))
+      ?? [] where file.lastPathComponent.hasPrefix("pagehound-export-")
+    {
+      try? fm.removeItem(at: file)
+    }
+  }
   @Published private(set) var client: MobileClient?
   @Published private var pending: MobileClient?
   private var retryUntil: ContinuousClock.Instant?
@@ -159,6 +170,71 @@ final class Library: ObservableObject {
   private var activeScenes = Set<String>()
   private var appearanceTimer: Timer?
   let audio = Audio()
+  private let worker = DownloadWorker()
+  var offline: Bool { client?.offline() == true }
+  @Published var confirmExit = false
+  @Published var pendingCount = 0
+  func requestExit() {
+    guard let c = client else { return }
+    Task { @MainActor in
+      let (files, count) = await DeviceStorage.summary()
+      guard self.client === c else { return }
+      if files == 0 && count == 0 {
+        logout(erase: true)
+        return
+      }
+      pendingCount = count
+      confirmExit = true
+    }
+  }
+  func resolve(_ id: String, choice: String) {
+    run(reload: true, write: true) { try $0.resolveDownload(id, choice: choice) }
+  }
+  func download(_ key: String, save: Bool) {
+    if !save && audio.current == key {
+      audio.pause()
+      audio.clear()
+      path.removeAll { $0 == .player }
+    }
+    run { try $0.download(key, save: save) }
+  }
+  func leaveDownloads(_ message: String = "") {
+    guard let c = client, !busy else { return }
+    audio.pause()
+    busy = true
+    serial.async {
+      DispatchQueue.main.async {
+        if self.client === c { self.logout(message) }
+      }
+    }
+  }
+  func useDownloads() {
+    guard !busy, grant == nil else { return }
+    audio.pause()
+    busy = true
+    let login = epoch
+    serial.async {
+      var issue: NSError?
+      let c = MobileOpenDownloads(DeviceStorage.root.path, &issue)
+      let listing = c.flatMap { try? Self.listing($0) }
+      let failure = issue?.localizedDescription
+      DispatchQueue.main.async {
+        guard login == self.epoch else {
+          c?.close()
+          return
+        }
+        self.busy = false
+        guard let c, let listing else {
+          self.error = failure ?? "Couldn’t open downloads."
+          return
+        }
+        self.logout()
+        self.client = c
+        self.shelf = listing
+        self.syncAppearance()
+      }
+    }
+  }
 
   // UIKit owns the window scenes, including a separate CarPlay scene. Poll
   // only while at least one reader window is active, once per process.
@@ -171,7 +247,8 @@ final class Library: ObservableObject {
   private func syncAppearance() {
     appearanceTimer?.invalidate()
     appearanceTimer = nil
-    guard !activeScenes.isEmpty, client != nil else { return }
+    Task { @MainActor in self.worker.update(self, active: !self.activeScenes.isEmpty) }
+    guard !activeScenes.isEmpty, client != nil, !offline else { return }
     appearance.refresh()
     appearanceTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
       self?.appearance.refresh()
@@ -232,6 +309,7 @@ final class Library: ObservableObject {
         let json = c.openLibrary(&issue)
         if let issue { throw issue }
         if json.isEmpty { return nil }
+        try c.enableDownloads(DeviceStorage.prepare())
         return try JSONDecoder().decode(Shelf.self, from: Data(json.utf8))
       }
       DispatchQueue.main.async {
@@ -256,7 +334,7 @@ final class Library: ObservableObject {
     }
   }
 
-  func logout(_ message: String = "") {
+  func logout(_ message: String = "", erase: Bool = false) {
     let transfer = upload
     upload = nil
     transfer?.stop()
@@ -279,7 +357,20 @@ final class Library: ObservableObject {
     busy = false
     blocked = false
     error = message
-    DispatchQueue.global().async {
+    confirmExit = false
+    if erase { busy = true }
+    serial.async {
+      if erase {
+        do {
+          try old?.eraseDownloads()
+          DispatchQueue.main.async { self.busy = false }
+        } catch {
+          DispatchQueue.main.async {
+            self.busy = false
+            self.error = error.localizedDescription
+          }
+        }
+      }
       transfer?.close()
       old?.close()
     }
@@ -358,8 +449,10 @@ final class Library: ObservableObject {
       return
     }
     var destination: ToolGrant?
-    run(reload: true, write: true, done: { self.present(destination) }, failed: { self.toolOwner = nil })
-    {
+    run(
+      reload: true, write: true, done: { self.present(destination) },
+      failed: { self.toolOwner = nil }
+    ) {
       var e: NSError?
       let text = $0.openTools(target, error: &e)
       if let e { throw e }

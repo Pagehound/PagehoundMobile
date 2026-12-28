@@ -10,15 +10,30 @@ The library groups paired editions. Search by title, author or series, open a co
 
 The Android client uses Kotlin, Compose and a Media3 library service. The Apple client uses SwiftUI, AVPlayer and a CarPlay audio scene. The Go package shares the protocol, range reader and map validation. See [the design decision](PLAN.md) and [server probes](docs/API.md).
 
-For edition details, metadata and artwork open **Manage editions**. Open **Account** for reading defaults, libraries, server uploads and permission-dependent tools. Advanced functions require a Pagehound server with scoped tools sessions. The app supports Android 8+ and iOS/iPadOS 18.4+. See the [feature audit and verification limits](docs/Parity.md).
+For edition details, metadata and artwork open **Manage editions**. Open **Account** for reading defaults, libraries, server uploads and permission-dependent tools. Advanced functions require a Pagehound server advertising `nativeManage`. The app supports Android 8+ and iOS/iPadOS 18.4+. See the [feature audit and verification limits](docs/Parity.md).
+
+## Downloads
+
+On the phone or tablet go to **Account → Downloads**. These choices apply to this device and the current account. Only users with download permission can save media.
+
+| Switch | Default | When off |
+|---|---|---|
+| EPUBs | On | Read the current section from the server as you go. |
+| Audiobooks | Off | Stream from Pagehound. |
+| Read-along timing | On | Request verified timing from Pagehound when you read along. |
+
+Automatic downloads run while Pagehound is open, idle and on unmetered Wi-Fi. Automatic timing also waits for power and both editions to be saved. Streaming alone never saves timing. Choose **Download** on a book for an immediate transfer over the current connection. Timing needs a downloaded pair and a completed server map. Pagehound performs all analysis.
+
+Turn all three off for on-demand use, or turn all three on to save the library as space permits. Turning a switch off keeps existing copies. Choose **Remove** on a book to stop using a saved copy. Removed items stay excluded from automatic downloads until you choose Download again. Removing either edition removes that pair’s timing.
+
+**Open downloads** on the sign-in screen or in Downloads opens just the saved editions, without a server connection. To go back online choose **Sign in to sync** and sign in with the same account. Review saved places in Downloads. You can keep the server place or apply the device place separately for each edition. If the reply was lost, **Retry same save** reuses the exact request. Ratings, edits, bookmarks, job management and matching one edition’s position to the other require an online session.
 
 ## Session and data boundaries
 
-* Authentication, draft settings, active catalog, section text and stream buffers live in memory. There is no saved sign-in. Closing a screen can leave background playback running. Signing out stops playback and closes the session. After process termination sign in again on the phone while parked. Media controls and Now Playing expose the title, author and playback state to the OS.
-* Only Pagehound can supply content, positions, themes and read-along timing. There is no local import, offline queue or media cache. The app requests byte ranges for EPUBs and audio. Reading uses linear EPUB text and needs the server's download grant. Stream-only users can play audio. An unavailable map, missing match or failed text check leaves the text readable without a marker.
-* Updates use revision checks. Conflicts and uncertain writes require a refresh. Unexpected termination or network loss may lose recent unconfirmed progress. A server without the appearance endpoint keeps the system light or dark palette. Device time zone suffices for Day & Night.
-* Advanced tools use a private session of the same server. Only a user-selected system document can be sent for upload. A stopped process may leave an unpublished draft on the server for up to the idle timeout. Check the server before repeating an interrupted publication.
-* Android Auto browses the audio library through Media3. CarPlay uses Apple's list and Now Playing templates. A new process has no credentials. Both surfaces direct the driver to sign in on the phone while parked.
+* Sign-in credentials, active session tokens and the full catalog stay in memory. **Sign out** removes the device’s downloads and pending places. Switching accounts or losing download permission removes them too. Expiry locks downloads until a new sign-in. Offline access lasts seven days from a verified login. Revocations cannot take effect on a disconnected device until it reconnects or the lease expires.
+* The private, backup-excluded folder holds saved files, jackets, server timing, the information needed to open those editions, device settings and pending places. A transfer leaves at least 1 GiB free and verifies every track before making a book available. No local import or on-device analysis. Stream-only accounts can listen via the server.
+* Car audio requires opening the online or offline library on the phone first. Close a screen to keep listening in the background. Now Playing and media controls share title, author and playback state with the OS.
+* Native management uses the same Pagehound login. Only a selected system document can be sent for upload. An interrupted upload can leave a temporary server draft. Check the server before repeating an interrupted publication. A converted copy explicitly exported through Files is independent of the private library and survives sign-out.
 
 ## Build
 
@@ -46,7 +61,7 @@ The debug APK is under android/app/build/outputs/apk/debug. Release output is un
 
 ### iPhone and iPad
 
-Use a Mac with Xcode and the iOS SDK (tested on Xcode 27). Deployment starts at iOS and iPadOS 18.4 for native WebKit file-panel denial. Open the Xcode project after binding, or build from the project root.
+Use a Mac with Xcode and the iOS SDK (tested on Xcode 27). Deployment starts at iOS and iPadOS 18.4 for the Apple app. Open the Xcode project after binding, or build from the project root.
 
 ```sh
 scripts/bind ios

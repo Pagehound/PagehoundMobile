@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        app.directory = noBackupFilesDir.absolutePath
         enableEdgeToEdge()
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0)
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -188,7 +189,8 @@ internal fun Cover(b: Book, modifier: Modifier) {
 @Composable
 private fun Pagehound() {
     val dark = isSystemInDarkTheme()
-    WatchAppearance()
+    if (!app.offline) WatchAppearance()
+    DownloadWorker()
     val scheme = app.appearance.scheme(dark)
     val activity = androidx.activity.compose.LocalActivity.current
     SideEffect {
@@ -218,6 +220,24 @@ private fun Pagehound() {
                 if (s == null) SignIn()
                 else
                     key(app.client) {
+                        app.confirming?.let { n ->
+                            AlertDialog(
+                                onDismissRequest = { app.confirming = null },
+                                title = { Text("Sign out and remove downloads?") },
+                                text = { Text("$n unsynced places will be lost.") },
+                                confirmButton = {
+                                    Action("Sign out and remove downloads") {
+                                        app.logout(erase = true)
+                                    }
+                                },
+                                dismissButton = {
+                                    Action(if (n > 0) "Review places" else "Cancel") {
+                                        app.confirming = null
+                                        if (n > 0) app.route = "downloads"
+                                    }
+                                },
+                            )
+                        }
                         val b = s.books[app.selected]
                         val active = s.books[app.current]
                         val back = { app.back() }
@@ -232,24 +252,32 @@ private fun Pagehound() {
                                 }
                                 Spacer(Modifier.weight(1f))
                                 if (app.route == "tools") {
-                                    if(!app.toolBusy) Action("Done") { app.finishTools() }
+                                    if (!app.toolBusy) Action("Done") { app.finishTools() }
                                 }
                                 if (app.route == "read" && b != null) {
                                     IconButton({ app.type.menu = true }) {
-                                        Icon(Icons.Default.Menu, "Reading options")
+                                        Text(
+                                            "Aa",
+                                            Modifier.semantics {
+                                                contentDescription = "Reading options"
+                                            },
+                                            fontFamily = display,
+                                            fontSize = 19.sp,
+                                        )
                                     }
                                     if (app.client?.canFollow(b.id) == true)
                                         Action(if (app.marker) "Hide marker" else "Show marker") {
                                             app.marker = !app.marker
                                         }
-                                    Action("Bookmark") {
-                                        app.edit(
-                                            b.id,
-                                            "bookmark",
-                                            spine = app.section,
-                                            paragraph = app.para,
-                                        )
-                                    }
+                                    if (!app.offline)
+                                        Action("Bookmark") {
+                                            app.edit(
+                                                b.id,
+                                                "bookmark",
+                                                spine = app.section,
+                                                paragraph = app.para,
+                                            )
+                                        }
                                 }
                             }
                         Box(
@@ -257,6 +285,7 @@ private fun Pagehound() {
                             contentAlignment = Alignment.TopCenter,
                         ) {
                             when {
+                                app.route == "downloads" -> DownloadSettings()
                                 app.route == "appearance" -> app.appearance.Screen()
                                 app.route == "book" && b != null -> Details(s, b)
                                 app.route == "read" && b != null -> Reader(s, b)
@@ -309,12 +338,13 @@ private fun SignIn() {
     fun connect() {
         if (checking || app.busy || app.openingLibrary) return
         app.error = ""
-        missing = when {
-            address.isBlank() -> LoginField.SERVER
-            name.isBlank() -> LoginField.NAME
-            pass.isEmpty() -> LoginField.PASSWORD
-            else -> null
-        }
+        missing =
+            when {
+                address.isBlank() -> LoginField.SERVER
+                name.isBlank() -> LoginField.NAME
+                pass.isEmpty() -> LoginField.PASSWORD
+                else -> null
+            }
         missing?.let {
             focus.getValue(it).requestFocus()
             return
@@ -366,6 +396,7 @@ private fun SignIn() {
                 if (app.openingLibrary) TextButton({ app.logout() }, field) { Text("Sign out") }
                 return@form
             }
+            SavedSignIn()
             @Composable
             fun issue(fieldName: LoginField) {
                 if (missing == fieldName)
@@ -428,11 +459,7 @@ private fun SignIn() {
                 keyboardActions = KeyboardActions(onGo = { connect() }),
             )
             issue(LoginField.PASSWORD)
-            Button(
-                { connect() },
-                field.heightIn(min = 48.dp),
-                enabled = !checking && !app.busy,
-            ) {
+            Button({ connect() }, field.heightIn(min = 48.dp), enabled = !checking && !app.busy) {
                 Text(if (app.busy || checking) "Signing in…" else "Sign in")
             }
         }

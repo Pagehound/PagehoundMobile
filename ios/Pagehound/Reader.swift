@@ -28,12 +28,16 @@ struct Wave: View {
           let x = chapter.Start / duration * size.width
           if x - last < 8 || x > size.width - 3 { continue }
           last = x
-          context.fill(Path(ellipseIn: CGRect(x: x - 1.5, y: 1, width: 3, height: 3)),
-                       with: .color(palette.ink.opacity(0.55)))
+          context.fill(
+            Path(ellipseIn: CGRect(x: x - 1.5, y: 1, width: 3, height: 3)),
+            with: .color(palette.ink.opacity(0.55)))
         }
         let x = min(size.width - 1, max(1, size.width * progress))
-        context.fill(Path(roundedRect: CGRect(x: x - 1, y: 6, width: 2, height: size.height - 12), cornerRadius: 1),
-                     with: .color(palette.spruce))
+        context.fill(
+          Path(
+            roundedRect: CGRect(x: x - 1, y: 6, width: 2, height: size.height - 12), cornerRadius: 1
+          ),
+          with: .color(palette.spruce))
       }
     }.accessibilityHidden(true)
   }
@@ -53,7 +57,9 @@ private struct TransportButtons: View {
       audio.toggle()
     } label: {
       Image(systemName: audio.playing ? "pause.fill" : "play.fill")
-        .font(expanded ? .title2 : .body).frame(width: expanded ? 56 : 48, height: expanded ? 56 : 48)
+        .font(expanded ? .title2 : .body).frame(
+          width: expanded ? 56 : 48, height: expanded ? 56 : 48
+        )
         .foregroundStyle(palette.paper).background(palette.spruce, in: Circle())
     }.accessibilityLabel(audio.playing ? "Pause" : "Play")
     Button {
@@ -77,7 +83,8 @@ struct MiniPlayer: View {
         } label: {
           VStack(alignment: .leading, spacing: 4) {
             Text(b.Title).font(.heading(17)).lineLimit(1)
-            Text(clock(audio.at) + " of " + clock(b.duration)).font(.footnote).monospacedDigit().foregroundStyle(.secondary)
+            Text(clock(audio.at) + " of " + clock(b.duration)).font(.footnote).monospacedDigit()
+              .foregroundStyle(.secondary)
           }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain)
         TransportButtons(audio: audio)
@@ -112,7 +119,8 @@ struct PlayerScreen: View {
                 } label: {
                   HStack {
                     if current == chapter.Start {
-                      Image(systemName: "waveform").foregroundStyle(palette.spruce).accessibilityHidden(true)
+                      Image(systemName: "waveform").foregroundStyle(palette.spruce)
+                        .accessibilityHidden(true)
                     }
                     Text(chapter.Title).multilineTextAlignment(.leading)
                     Spacer()
@@ -120,8 +128,9 @@ struct PlayerScreen: View {
                   }.padding(12).contentShape(Rectangle())
                 }.buttonStyle(.plain).background(
                   current == chapter.Start ? palette.wash : Color.clear,
-                  in: .rect(cornerRadius: 8))
-                  .accessibilityAddTraits(current == chapter.Start ? .isSelected : [])
+                  in: .rect(cornerRadius: 8)
+                )
+                .accessibilityAddTraits(current == chapter.Start ? .isSelected : [])
               }
             }.frame(maxWidth: .infinity)
           }.frame(maxWidth: 1080).padding(20)
@@ -142,7 +151,9 @@ struct PlayerScreen: View {
       VStack(spacing: 4) {
         Text(b.Title).font(.heading(28))
         Text(b.Author).foregroundStyle(.secondary)
-        if let ch = b.chapter(at), ch != b.Title { Text(ch).font(.subheadline).foregroundStyle(palette.spruce) }
+        if let ch = b.chapter(at), ch != b.Title {
+          Text(ch).font(.subheadline).foregroundStyle(palette.spruce)
+        }
       }.multilineTextAlignment(.center)
       VStack(spacing: 4) {
         GeometryReader { box in
@@ -183,7 +194,7 @@ struct PlayerScreen: View {
         } label: {
           Image(systemName: "bookmark").frame(width: 44, height: 44)
         }
-        .accessibilityLabel("Bookmark position")
+        .accessibilityLabel("Bookmark position").disabled(app.offline)
       }.font(.title3)
       if let e = s.ebook(b), s.Download {
         Narration(e: e, a: b, switching: true)
@@ -202,7 +213,8 @@ struct Narration: View {
         app.read(e)
         return
       }
-      if !e.Tied && e.Place.Revision > 0 && e.Place.Spine != nil && !e.Place.Finished
+      if !app.offline && !e.Tied && e.Place.Revision > 0 && e.Place.Spine != nil
+        && !e.Place.Finished
         && !a.Place.Finished
       {
         choosing = true
@@ -315,7 +327,7 @@ struct Reader: View {
         options = true
       } label: {
         Image(systemName: "textformat.size")
-      }.accessibilityLabel("Reading options").disabled(page == nil)
+      }.accessibilityLabel("Reading options").disabled(page == nil || app.offline)
       if c.canFollow(b.id) {
         Button(app.marker ? "Hide marker" : "Show marker") { app.marker.toggle() }
       }
@@ -324,7 +336,7 @@ struct Reader: View {
       } label: {
         Image(systemName: "bookmark")
       }
-      .accessibilityLabel("Bookmark page").disabled(page == nil)
+      .accessibilityLabel("Bookmark page").disabled(page == nil || app.offline)
     }
     .task(id: requestID) {
       failed = false
@@ -368,7 +380,7 @@ struct Reader: View {
   func footer(_ page: Page) -> some View {
     VStack(spacing: 16) {
       Text("Section \(index+1) of \(page.Count)").font(.footnote)
-      if page.Ready && c.canFollow(b.id) {
+      if !app.offline && page.Ready && c.canFollow(b.id) {
         Button("Use this reading position") {
           pending?.cancel()
           audio.pause()

@@ -206,9 +206,13 @@ func (c *Client) walkCatalog() error {
 			Snapshot, Cursor string
 		}
 		if err := c.get(path, 8<<20, &page); err != nil {
+			if err == denied {
+				c.lockDownloads()
+			}
 			return err
 		}
 		if page.identity != c.sessionInfo().identity {
+			c.lockDownloads()
 			c.Close()
 			return expired
 		}
@@ -262,6 +266,9 @@ func (c *Client) walkCatalog() error {
 			for i := range s.Items {
 				s.Items[i].Timeline = c.timeline
 			}
+			if err := c.refreshDownloads(&s); err != nil {
+				return err
+			}
 			c.shelf = s
 			c.stale.Store(false)
 			c.rejected = nil
@@ -305,6 +312,7 @@ func (c *Client) updateJob(b edition) error {
 	if c.Closed() {
 		return expired
 	}
+	changed := b.MapID != fresh.MapID
 	for _, id := range []string{b.ID, b.Pair} {
 		if row := c.shelf.find(id); row != nil {
 			if row.MapID != fresh.MapID {
@@ -317,6 +325,9 @@ func (c *Client) updateJob(b edition) error {
 				row.TextProfile = fresh.TextProfile
 			}
 		}
+	}
+	if changed {
+		return c.refreshDownloads(&c.shelf)
 	}
 	return nil
 }
@@ -370,6 +381,9 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		return missing
 	}
 	mate, _ := c.item(b.Pair)
+	if c.Offline() && kind != "place" {
+		return onlineOnly
+	}
 	if kind == "join" {
 		mate, ok = c.item(value)
 		if !ok || mate.Pair != "" || b.Pair != "" || mate.Kind == b.Kind {
@@ -440,6 +454,15 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			f["base"] = b.BookmarksRevision
 			f["label"] = value
 			break
+		}
+		if !c.Offline() && (c.hasPending(id) || c.hasPending(b.Pair)) {
+			return errors.New("Review saved places in Downloads before continuing online.")
+		}
+		if c.Offline() {
+			if value == "consent" {
+				return onlineOnly
+			}
+			return c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished"))
 		}
 		f["base"] = b.Place.Revision
 		f["finished"] = value == "finished"
@@ -527,6 +550,9 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 				}
 			}
 		}
+		if err := c.rememberConfirmed(row, other); err != nil {
+			return err
+		}
 	case "bookmark":
 		row.Removed = nil
 		row.BookmarksRevision = result.Revision
@@ -551,4 +577,15 @@ func (c *Client) TrackAt(id string, seconds float64) int {
 		return -1
 	}
 	return max(0, sort.Search(len(b.Tracks), func(i int) bool { return b.Tracks[i].Offset > seconds })-1)
+}
+
+func devicePlace(b edition, seconds float64, spine, paragraph int, finished bool) place {
+	p := place{Finished: finished}
+	if b.Kind == "audio" {
+		p.Seconds = min(seconds, b.duration())
+	} else {
+		p.Spine = &spine
+		p.Paragraph = paragraph
+	}
+	return p
 }

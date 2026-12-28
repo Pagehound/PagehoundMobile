@@ -79,6 +79,65 @@ class AudioBrowserTest {
     }
 
     @Test
+    fun downloadedPlayback() {
+        val context = instrumentation.targetContext
+        val parent =
+            java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "fixture")
+        val future = main {
+            Library.directory = parent.toString()
+            MediaBrowser.Builder(
+                    context,
+                    SessionToken(context, ComponentName(context, AudioService::class.java)),
+                )
+                .buildAsync()
+        }
+        val browser = future.get(10, TimeUnit.SECONDS)
+        try {
+            main { Library.login("127.0.0.1:29432", "reader", "synthetic-fixture") }
+            until { !Library.busy }
+            val client = main { Library.client!! }
+            val audio = main { Library.shelf!!.recordings.first { it.title == "Bracken" } }
+            val opts = org.json.JSONObject(client.downloads("")).getJSONObject("Settings")
+            assertTrue(opts.getBoolean("EPUB"))
+            assertFalse(opts.getBoolean("Audio"))
+            assertTrue(opts.getBoolean("Timing"))
+            client.setAutomatic("epub", false)
+            client.setAutomatic("timing", false)
+            fun drain() {
+                repeat(80) { if (!client.runDownloads(false, false, false)) return }
+                fail("queue timeout")
+            }
+            client.download(audio.pair, true)
+            client.download(audio.id, true)
+            drain()
+            client.download("timing:" + audio.pair, true)
+            drain()
+            main { Library.useDownloads() }
+            until { !Library.busy && Library.offline }
+            val local = main { Library.client!! }
+            assertTrue(org.json.JSONObject(local.section(audio.pair, 0)).getBoolean("Ready"))
+            assertEquals(2L, local.cue(audio.id, 9.0))
+            main {
+                browser.setMediaItem(MediaItem.Builder().setMediaId(audio.id).build())
+                browser.prepare()
+                browser.play()
+            }
+            until { browser.isPlaying }
+            main { browser.seekTo(1, 1000) }
+            until { browser.currentMediaItemIndex == 1 && Library.at > 34 }
+            main { browser.pause() }
+            until { mobile.Mobile.unsyncedCount(parent.toString()).toInt() > 0 }
+        } finally {
+            main {
+                browser.release()
+                Library.logout()
+                Library.directory = ""
+            }
+            parent.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun browseAndPlayById() {
         val context = instrumentation.targetContext
         val future = main {

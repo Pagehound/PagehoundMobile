@@ -54,9 +54,7 @@ internal class FileHTTP : FileTransport {
         }
         return http
             .newCall(req.build())
-            .apply {
-                if (address.endsWith("/cancel")) timeout().timeout(4, TimeUnit.SECONDS)
-            }
+            .apply { if (address.endsWith("/cancel")) timeout().timeout(4, TimeUnit.SECONDS) }
             .execute()
             .use { r ->
                 require(
@@ -167,9 +165,7 @@ internal fun FileScreen(target: String) {
     fun run(publishing: Boolean) {
         if (busy || app.grant !== grant) return
         val transfer =
-            app.upload
-                ?: client.uploader(target, FileHTTP())?.also { app.upload = it }
-                ?: return
+            app.upload ?: client.uploader(target, FileHTTP())?.also { app.upload = it } ?: return
         busy = true
         owner.launch {
             try {

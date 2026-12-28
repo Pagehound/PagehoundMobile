@@ -51,27 +51,29 @@ internal class Network : Transport {
                     }
                 }
                 .build()
-        return http.newCall(request).apply { if(address.endsWith("/v1/manage")) timeout().timeout(15,TimeUnit.MINUTES) }.execute().use { response ->
-            Reply().apply {
-                code = response.code.toLong()
-                this.span = response.header("Content-Range").orEmpty()
-                this.tag = response.header("ETag").orEmpty()
-                if (code == (if (span.isEmpty()) 200L else 206L)) {
-                    val source = response.body.source()
-                    require(response.body.contentLength() <= limit && !source.request(limit + 1))
-                    data = source.readByteArray()
+        return http
+            .newCall(request)
+            .apply { if (address.endsWith("/v1/manage")) timeout().timeout(15, TimeUnit.MINUTES) }
+            .execute()
+            .use { response ->
+                Reply().apply {
+                    code = response.code.toLong()
+                    this.span = response.header("Content-Range").orEmpty()
+                    this.tag = response.header("ETag").orEmpty()
+                    if (code == (if (span.isEmpty()) 200L else 206L)) {
+                        val source = response.body.source()
+                        require(
+                            response.body.contentLength() <= limit && !source.request(limit + 1)
+                        )
+                        data = source.readByteArray()
+                    }
                 }
             }
-        }
     }
 }
 
 internal fun JSONObject.list(key: String) =
-    optJSONArray(key)
-        ?.let { a ->
-            List(a.length()) { a.getJSONObject(it) }
-        }
-        .orEmpty()
+    optJSONArray(key)?.let { a -> List(a.length()) { a.getJSONObject(it) } }.orEmpty()
 
 internal class Book(val raw: JSONObject) {
     val id = raw.getString("ID")
@@ -90,7 +92,12 @@ internal class Book(val raw: JSONObject) {
     val marks = raw.list("Bookmarks")
     val job = raw.optJSONObject("Analysis")
 
-    val location get()=if(audio) time(duration-seconds)+" left" else if(!place.isNull("Spine")) "Section "+(1+place.optInt("Spine")) else "In progress"
+    val location
+        get() =
+            if (audio) time(duration - seconds) + " left"
+            else if (!place.isNull("Spine")) "Section " + (1 + place.optInt("Spine"))
+            else "In progress"
+
     fun chapter(at: Double) =
         chapters.lastOrNull { it.getDouble("Start") <= at }?.getString("Title")
 }
@@ -133,6 +140,79 @@ internal object Library {
     var playing by mutableStateOf(false)
     var speed by mutableFloatStateOf(1f)
     var route by mutableStateOf("home")
+    var directory = ""
+    val offline
+        get() = client?.offline() == true
+
+    var confirming by mutableStateOf<Int?>(null)
+
+    fun requestExit() {
+        val c = client ?: return
+        scope.launch {
+            val (files, count) =
+                withContext(Dispatchers.IO) {
+                    Mobile.savedCount(directory).toInt() to Mobile.unsyncedCount(directory).toInt()
+                }
+            if (client !== c) return@launch
+            if (files + count == 0) logout(erase = true) else confirming = count
+        }
+    }
+
+    fun download(key: String, save: Boolean, done: () -> Unit) {
+        if (!save && current == key) {
+            service?.pause()
+            service?.clear()
+            current = ""
+        }
+        perform(done = done) { it.download(key, save) }
+    }
+
+    fun resolve(id: String, choice: String) {
+        perform(reload = true, write = true, done = { route = "downloads" }) {
+            it.resolveDownload(id, choice)
+        }
+    }
+
+    fun useDownloads() {
+        if (busy || grant != null) return
+        val attempt = epoch
+        service?.pause()
+        busy = true
+        scope.launch {
+            ordered.withLock {
+                if (attempt != epoch) return@withLock
+                try {
+                    val (c, list) =
+                        withContext(Dispatchers.IO) {
+                            val local = checkNotNull(Mobile.openDownloads(directory))
+                            local to Shelf(JSONObject(local.view()))
+                        }
+                    if (attempt != epoch) {
+                        withContext(Dispatchers.IO) { c.close() }
+                        return@withLock
+                    }
+                    logout()
+                    client = c
+                    shelf = list
+                    service?.changed()
+                } catch (e: Exception) {
+                    if (attempt == epoch) {
+                        busy = false
+                        error = e.message ?: "Couldn’t open downloads."
+                    }
+                }
+            }
+        }
+    }
+
+    fun leaveDownloads(message: String = "") {
+        val c = client ?: return
+        if (busy) return
+        service?.pause()
+        busy = true
+        scope.launch { ordered.withLock { if (client === c) logout(message) } }
+    }
+
     var search by mutableStateOf("")
     var selected by mutableStateOf("")
     var section by mutableIntStateOf(0)
@@ -159,7 +239,8 @@ internal object Library {
             "home" -> browser.back()
             "read",
             "player" -> route = returnTo
-            "appearance" -> route = "account"
+            "appearance",
+            "downloads" -> route = "account"
             "tools" -> finishTools()
             else -> route = "home"
         }
@@ -295,7 +376,8 @@ internal object Library {
 
     private var pending by mutableStateOf<Client?>(null)
     private var retryUntil: Long? = null
-    val openingLibrary get() = pending != null
+    val openingLibrary
+        get() = pending != null
 
     fun login(address: String, name: String, password: String) {
         if (busy || pending != null || client != null) return
@@ -304,9 +386,10 @@ internal object Library {
         error = ""
         scope.launch {
             try {
-                val c = withContext(Dispatchers.IO) {
-                    Mobile.connect(address, name, password, Network())
-                }
+                val c =
+                    withContext(Dispatchers.IO) {
+                        Mobile.connect(address, name, password, Network())
+                    }
                 if (attempt != epoch) {
                     withContext(Dispatchers.IO) { c.close() }
                     return@launch
@@ -338,9 +421,15 @@ internal object Library {
         retryUntil = null
         scope.launch {
             try {
-                val listing = withContext(Dispatchers.IO) {
-                    c.openLibrary().takeIf { it.isNotEmpty() }?.let { Shelf(JSONObject(it)) }
-                }
+                val listing =
+                    withContext(Dispatchers.IO) {
+                        c.openLibrary()
+                            .takeIf { it.isNotEmpty() }
+                            ?.let {
+                                if (directory.isNotBlank()) c.enableDownloads(directory)
+                                Shelf(JSONObject(it))
+                            }
+                    }
                 if (attempt != epoch || pending !== c) return@launch
                 busy = false
                 if (listing == null) {
@@ -362,7 +451,8 @@ internal object Library {
         }
     }
 
-    fun logout(reason: String = "") {
+    fun logout(reason: String = "", erase: Boolean = false) {
+        confirming = null
         toolBusy = false
         epoch++
         val transfer = upload
@@ -394,7 +484,15 @@ internal object Library {
         error = reason
         route = "home"
         service?.changed()
+        if (erase) busy = true
         scope.launch(Dispatchers.IO) {
+            if (erase) {
+                val issue = runCatching { old?.eraseDownloads() }.exceptionOrNull()
+                withContext(Dispatchers.Main) {
+                    busy = false
+                    if (issue != null) error = "Couldn’t remove downloads."
+                }
+            }
             transfer?.close()
             old?.close()
         }

@@ -68,9 +68,11 @@ func (c *Client) prepare(e, a edition) error {
 	if c.hasMap(e.MapID) {
 		return nil
 	}
-	var m cueMap
-	if err := c.get("/v1/maps/"+e.MapID, 32<<20, &m); err != nil {
-		return err
+	m, local := c.localMap(e, a)
+	if !local {
+		if err := c.get("/v1/maps/"+e.MapID, 32<<20, &m); err != nil {
+			return err
+		}
 	}
 	if !m.valid(e, a) {
 		return invalid
@@ -161,6 +163,9 @@ func (c *Client) CanFollow(id string) bool {
 // StartAlong is explicit consent to move the other edition. Read the selected
 // place after draining the player. Verify the exact passage before writing.
 func (c *Client) StartAlong(id string, fromText bool) error {
+	if c.Offline() {
+		return onlineOnly
+	}
 	c.writes.Lock()
 	defer c.writes.Unlock()
 	if c.stale.Load() || !c.CanFollow(id) {

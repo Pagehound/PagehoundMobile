@@ -56,7 +56,10 @@ struct Browser: View {
           .id(tab)
       }
       HStack(spacing: 0) {
-        ForEach(["Home", "Library", "Collections", "Activity"], id: \.self) { title in
+        ForEach(
+          app.offline ? ["Home", "Library"] : ["Home", "Library", "Collections", "Activity"],
+          id: \.self
+        ) { title in
           Button {
             tab = title
           } label: {
@@ -86,15 +89,24 @@ struct Masthead: View {
         .accessibilityHidden(true)
       Text("Pagehound").font(.heading(27)).minimumScaleFactor(0.75)
       Spacer()
-      Button {
-        app.reload()
-      } label: {
-        Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
-      }.accessibilityLabel("Refresh library").disabled(app.busy)
+      if app.offline {
+        Text("Offline").font(.footnote)
+      } else {
+        Button {
+          app.reload()
+        } label: {
+          Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
+        }.accessibilityLabel("Refresh library").disabled(app.busy)
+      }
       Menu {
         Button("Account settings") { app.path.append(.account) }
-        Button("Appearance") { app.path.append(.appearance) }
-        Button("Sign out") { app.logout() }
+        if app.shelf?.Download == true { Button("Downloads") { app.path.append(.downloads) } }
+        if app.offline {
+          Button("Sign in to sync") { app.leaveDownloads() }
+        } else {
+          Button("Appearance") { app.path.append(.appearance) }
+          Button("Sign out") { app.requestExit() }
+        }
       } label: {
         Image(systemName: "person.crop.circle").font(.title2).frame(width: 44, height: 44)
       }
@@ -318,7 +330,8 @@ struct Directory: View {
     if let r = current.first, let b = s.book(r.id) {
       let recent = s.book(r.RecentID) ?? b
       let stacked = typeSize.isAccessibilitySize
-      let layout = stacked
+      let layout =
+        stacked
         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
         : AnyLayout(HStackLayout(spacing: 20))
       layout {
@@ -344,7 +357,8 @@ struct Directory: View {
               }
               Wave(progress: recent.Place.Seconds / recent.duration).frame(height: 32)
             }
-            Text(recent.location).font(.subheadline).monospacedDigit().foregroundStyle(palette.spruce)
+            Text(recent.location).font(.subheadline).monospacedDigit().foregroundStyle(
+              palette.spruce)
           }
           BookButtons(s: s, b: b, recent: recent)
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -414,7 +428,8 @@ private struct BookRow: View {
               ZStack {
                 ForEach(Array(books.indices.reversed()), id: \.self) { i in
                   let book = books[i]
-                  let side: CGFloat = books.count == 2 ? (i == 0 ? -1 : 1) : (i == 0 ? 0 : i == 1 ? -1 : 1)
+                  let side: CGFloat =
+                    books.count == 2 ? (i == 0 ? -1 : 1) : (i == 0 ? 0 : i == 1 ? -1 : 1)
                   let shift: CGFloat = books.count == 2 ? 0.11 : 0.18
                   let inset: CGFloat = book.audio ? 0.03 : 0
                   Cover(b: book)

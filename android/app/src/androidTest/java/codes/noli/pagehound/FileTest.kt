@@ -27,6 +27,23 @@ class FileTest {
     }
 
     @Test
+    fun nativePanels() {
+        val c = Mobile.connect("127.0.0.1:29432", "reader", "synthetic-fixture", Network())
+        try {
+            c.reload()
+            for (target in listOf("/settings", "/admin", "/themes", "/activity", "/epub")) {
+                c.openTools(target)
+                val panel = JSONObject(c.management(target, "", "{}"))
+                assertTrue(panel.getString("Title").isNotEmpty())
+                c.closeTools()
+                c.reload()
+            }
+        } finally {
+            c.close()
+        }
+    }
+
+    @Test
     fun reviewAndCloseTheme() {
         val c = Mobile.connect("127.0.0.1:29432", "reader", "synthetic-fixture", Network())
         try {

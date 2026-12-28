@@ -103,6 +103,7 @@ internal fun Destinations() {
                 "Collections" to R.drawable.shelves,
                 "Activity" to R.drawable.pulse,
             )
+            .take(if (app.offline) 2 else 4)
             .forEach { (title, icon) ->
                 NavigationBarItem(
                     state.tab == title,
@@ -125,9 +126,11 @@ private fun Masthead() {
         Spacer(Modifier.width(10.dp))
         Heading("Pagehound", 26)
         Spacer(Modifier.weight(1f))
-        IconButton({ app.refresh() }, enabled = !app.busy) {
-            Icon(Icons.Default.Refresh, "Refresh library")
-        }
+        if (app.offline) Hint("Offline")
+        else
+            IconButton({ app.refresh() }, enabled = !app.busy) {
+                Icon(Icons.Default.Refresh, "Refresh library")
+            }
         IconButton({ app.route = "account" }) { Icon(Icons.Default.AccountCircle, "Account") }
     }
 }
@@ -140,13 +143,14 @@ internal fun Portrait(id: String, name: String, modifier: Modifier) {
             value =
                 withContext(Dispatchers.IO) {
                     runCatching {
-                        val data = c.portrait(id)
-                        val op = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeByteArray(data, 0, data.size, op)
-                        op.inSampleSize = (maxOf(op.outHeight, op.outWidth) / 430).coerceAtLeast(1)
-                        op.inJustDecodeBounds = false
-                        BitmapFactory.decodeByteArray(data, 0, data.size, op)?.asImageBitmap()
-                    }
+                            val data = c.portrait(id)
+                            val op = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeByteArray(data, 0, data.size, op)
+                            op.inSampleSize =
+                                (maxOf(op.outHeight, op.outWidth) / 430).coerceAtLeast(1)
+                            op.inJustDecodeBounds = false
+                            BitmapFactory.decodeByteArray(data, 0, data.size, op)?.asImageBitmap()
+                        }
                         .getOrNull()
                 }
         }
@@ -169,12 +173,13 @@ private fun GroupArt(s: Shelf, row: JSONObject, author: Boolean, modifier: Modif
         else
             covers.indices.reversed().forEach { n ->
                 val book = covers[n]
-                val side = when {
-                    covers.size == 2 -> if (n == 0) -1f else 1f
-                    n == 0 -> 0f
-                    n == 1 -> -1f
-                    else -> 1f
-                }
+                val side =
+                    when {
+                        covers.size == 2 -> if (n == 0) -1f else 1f
+                        n == 0 -> 0f
+                        n == 1 -> -1f
+                        else -> 1f
+                    }
                 val shift = if (covers.size == 2) .11f else .18f
                 val inset = if (book.audio) .03f else 0f
                 Cover(
@@ -232,14 +237,15 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
         TextPair(title, info, centered = directory && !list)
         if (book != null) {
             val status = row.optString("Status")
-            val caption = when {
-                status=="Finished" -> status
-                status=="In progress" -> (s.books[row.optString("RecentID")] ?: book).location
-                book.pair.isNotEmpty() && s.download -> "Read and listen"
-                list -> if(book.audio)"Audiobook" else "Ebook"
-                else -> ""
-            }
-            if(caption.isNotEmpty()) Text(caption,fontSize=13.sp,color=colors.primary)
+            val caption =
+                when {
+                    status == "Finished" -> status
+                    status == "In progress" -> (s.books[row.optString("RecentID")] ?: book).location
+                    book.pair.isNotEmpty() && s.download -> "Read and listen"
+                    list -> if (book.audio) "Audiobook" else "Ebook"
+                    else -> ""
+                }
+            if (caption.isNotEmpty()) Text(caption, fontSize = 13.sp, color = colors.primary)
         }
     }
     val base =
@@ -283,9 +289,9 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
 @Composable
 private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
     val a = s.audio(b)
-    val listening = a!=null && (row.optString("RecentID")==a.id || !s.download || b.audio)
-    val words:@Composable ()->Unit={
-        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+    val listening = a != null && (row.optString("RecentID") == a.id || !s.download || b.audio)
+    val words: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Heading(b.title, if (wide) 36 else 25)
             Hint(b.author)
             if (a != null && row.optString("RecentID") == a.id) {
@@ -297,22 +303,28 @@ private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
                     "Section " +
                         ((s.books[row.optString("RecentID")] ?: b).place.optInt("Spine") + 1)
                 )
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                if(listening && a!=null) Action("Listen",true){app.listen(a)}
-                if(!b.audio && s.download) Action("Read",!listening){app.read(b)}
-                if(!listening && a!=null) Action("Listen"){app.listen(a)}
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (listening && a != null) Action("Listen", true) { app.listen(a) }
+                if (!b.audio && s.download) Action("Read", !listening) { app.read(b) }
+                if (!listening && a != null) Action("Listen") { app.listen(a) }
             }
         }
     }
-    val open=Modifier.fillMaxWidth().clickable{app.open(b)}
-    if(androidx.compose.ui.platform.LocalDensity.current.fontScale>1.35f && !wide)
-        Column(open,verticalArrangement=Arrangement.spacedBy(16.dp)){
-            Cover(b, Modifier.width(142.dp));words()
+    val open = Modifier.fillMaxWidth().clickable { app.open(b) }
+    if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.35f && !wide)
+        Column(open, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Cover(b, Modifier.width(142.dp))
+            words()
         }
-    else Row(open,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(20.dp)){
-        Cover(b,Modifier.width(if(wide)184.dp else 120.dp))
-        Box(Modifier.weight(1f)){words()}
-    }
+    else
+        Row(
+            open,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Cover(b, Modifier.width(if (wide) 184.dp else 120.dp))
+            Box(Modifier.weight(1f)) { words() }
+        }
 }
 
 @Composable
@@ -600,8 +612,8 @@ internal fun Browser(s: Shelf) {
                             filter = true
                         }
                         IconButton({ nav.list = !nav.list }) {
-                            if(list) Icon(painterResource(R.drawable.covers),"Show covers")
-                            else Icon(Icons.AutoMirrored.Filled.List,"Show list")
+                            if (list) Icon(painterResource(R.drawable.covers), "Show covers")
+                            else Icon(Icons.AutoMirrored.Filled.List, "Show list")
                         }
                     }
                 }

@@ -104,6 +104,11 @@ class AudioService : MediaLibraryService(), Player.Listener {
             while (isActive) {
                 if (player.isPlaying) {
                     tick()
+                    if (lib.client?.accessEnded() == true) {
+                        lib.leaveDownloads("Sign in to renew your downloads.")
+                        delay(1000)
+                        continue
+                    }
                     if (android.os.SystemClock.elapsedRealtime() - savedAt >= 15000) save()
                 }
                 delay(250)
@@ -111,9 +116,8 @@ class AudioService : MediaLibraryService(), Player.Listener {
         }
     }
 
-    override fun onGetSession(controllerInfo: ControllerInfo) = session.takeIf {
-        controllerInfo.isTrusted || controllerInfo.uid == applicationInfo.uid
-    }
+    override fun onGetSession(controllerInfo: ControllerInfo) =
+        session.takeIf { controllerInfo.isTrusted || controllerInfo.uid == applicationInfo.uid }
 
     private fun item(b: Book, index: Int? = null): MediaItem {
         val builder =
@@ -186,9 +190,10 @@ class AudioService : MediaLibraryService(), Player.Listener {
                 else -> emptyList()
             }
 
-        private fun results(q: String) = audio.filter {
-            q.isBlank() || it.title.contains(q, true) || it.author.contains(q, true)
-        }
+        private fun results(q: String) =
+            audio.filter {
+                q.isBlank() || it.title.contains(q, true) || it.author.contains(q, true)
+            }
 
         private fun List<MediaItem>.page(page: Int, size: Int) =
             drop((page.toLong() * size).coerceIn(0, this.size.toLong()).toInt())
