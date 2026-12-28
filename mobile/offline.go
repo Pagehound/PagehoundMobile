@@ -244,7 +244,23 @@ func (c *Client) CheckAccess() error {
 	}
 	return nil
 }
+func (c *Client) HasDownloads() bool {
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	return s.valid(time.Now().Unix()) && !s.local && len(s.Books) != 0
+}
+
 func (c *Client) EnableDownloads(dir string) error {
+	return c.enableDownloads(dir, true)
+}
+
+// The OS could not establish protection or backup exclusion. Still revoke
+// other accounts and retain the real directory for recovery or sign-out.
+func (c *Client) StorageUnavailable(dir string) error {
+	return c.enableDownloads(dir, false)
+}
+func (c *Client) enableDownloads(dir string, prepared bool) error {
 	c.writes.Lock()
 	defer c.writes.Unlock()
 	if c.Closed() || c.Offline() || c.stale.Load() {
@@ -260,28 +276,24 @@ func (c *Client) EnableDownloads(dir string) error {
 	disk.Lock()
 	defer disk.Unlock()
 	if !filepath.IsAbs(dir) {
-		c.pauseStorage(&store{})
-		return nil
+		return storageError
 	}
 	s, err := readStore(dir)
 	if err != nil {
-		c.pauseStorage(&store{root: storeRoot(dir)})
-		return nil
+		return c.pauseLoginStorage(&store{root: storeRoot(dir)})
 	}
 	c.recovery.Store(nil)
 	if !c.shelf.Download || s.Scope != scope {
 		if err = s.purge(); err != nil {
-			c.pauseStorage(s)
-			return nil
+			return c.pauseLoginStorage(s)
 		}
 		if !c.shelf.Download {
 			return nil
 		}
 		s.manifest = manifest{Scope: scope, Settings: policy{EPUB: true, Timing: true}, Books: map[string]savedBook{}, Maps: map[string]savedMap{}, Pending: map[string]localPlace{}, Skip: map[string]bool{}, Manual: map[string]bool{}}
 	}
-	if os.MkdirAll(filepath.Join(s.root, s.Scope), 0700) != nil {
-		c.pauseStorage(s)
-		return nil
+	if !prepared || os.MkdirAll(filepath.Join(s.root, s.Scope), 0700) != nil {
+		return c.pauseLoginStorage(s)
 	}
 	s.Last = time.Now().Unix()
 	s.Until = s.Last + leaseSeconds
@@ -289,7 +301,15 @@ func (c *Client) EnableDownloads(dir string) error {
 	s.claim()
 	c.cache.Store(s)
 	if err = s.refresh(&c.shelf); err != nil {
-		c.pauseStorage(s)
+		return c.pauseLoginStorage(s)
+	}
+	return nil
+}
+func (c *Client) pauseLoginStorage(s *store) error {
+	c.pauseStorage(s)
+	// Never finish switching accounts with a still-open manifest.
+	if _, err := os.Stat(filepath.Join(s.root, "index")); !os.IsNotExist(err) {
+		return storageError
 	}
 	return nil
 }

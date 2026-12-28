@@ -205,18 +205,65 @@ private fun Pagehound() {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().imePadding()) {
                 val s = app.shelf
-                if (app.error.isNotEmpty())
-                    Row(pad.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (app.error.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         Text(
                             listOf(app.error, app.unconfirmed)
                                 .filter { it.isNotBlank() }
                                 .joinToString(" "),
-                            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             color = colors.error,
                         )
-                        if (app.blocked) Action("Discard and refresh") { app.refresh() }
-                        else Action("Dismiss") { app.error = "" }
+                        if (app.blocked) {
+                            val c = app.client
+                            val saved by
+                                produceState(false, c) {
+                                    value =
+                                        withContext(Dispatchers.IO) { c?.hasDownloads() == true }
+                                }
+                            FlowRow {
+                                if (saved && app.route != "downloads")
+                                    TextButton({ app.useDownloads() }, enabled = !app.busy) {
+                                        Text("Open downloads")
+                                    }
+                                TextButton({ app.refresh() }, enabled = !app.busy) {
+                                    Text("Discard and refresh")
+                                }
+                            }
+                        } else Action("Dismiss") { app.error = "" }
                     }
+                }
+                if (app.confirmSwitch) {
+                    AlertDialog(
+                        onDismissRequest = { app.confirmSwitch = false },
+                        title = {
+                            Text(
+                                if (app.offline) "Leave without saving this place?"
+                                else "Open downloads without saving?"
+                            )
+                        },
+                        text = {
+                            Text(
+                                listOf(
+                                        app.unconfirmed,
+                                        "Your last change is unconfirmed. Previously saved places will stay on this device.",
+                                    )
+                                    .filter { it.isNotBlank() }
+                                    .joinToString("\n")
+                            )
+                        },
+                        dismissButton = { Action("Cancel") { app.confirmSwitch = false } },
+                        confirmButton = {
+                            Action(
+                                if (app.offline) "Leave without saving" else "Open without saving"
+                            ) {
+                                app.confirmSwitch = false
+                                if (app.offline) app.leaveDownloads(discard = true)
+                                else app.useDownloads(discard = true)
+                            }
+                        },
+                    )
+                }
                 if (s == null) SignIn()
                 else
                     key(app.client) {

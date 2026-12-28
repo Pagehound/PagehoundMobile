@@ -34,6 +34,7 @@ extension View {
 }
 
 private struct Shell: View {
+  @State private var savedBooks = false
   let sceneID: String
   @ObservedObject var appearance: Appearance
   @Environment(\.colorScheme) private var system
@@ -74,16 +75,24 @@ private struct Shell: View {
     }
     .safeAreaInset(edge: .top, spacing: 0) {
       if !app.error.isEmpty {
-        HStack {
+        VStack(alignment: .leading, spacing: 4) {
           Text([app.error, app.unconfirmed].filter { !$0.isEmpty }.joined(separator: " "))
             .foregroundStyle(.red)
-          Spacer()
           if app.blocked {
-            Button("Discard and refresh") { app.reload() }
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 16) { recoveryActions }.fixedSize(horizontal: true, vertical: false)
+              VStack(alignment: .leading) { recoveryActions }
+            }.disabled(app.busy)
+              .task(id: app.blocked) {
+                guard let client = app.client else { return }
+                let available = await Task.detached { client.hasDownloads() }.value
+                if app.client === client { savedBooks = available }
+              }.onDisappear { savedBooks = false }
           } else {
-            Button("Dismiss") { app.error = "" }
+            Button("Dismiss") { app.error = "" }.frame(minHeight: 44)
           }
-        }.padding().background(palette.paper)
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).background(
+          palette.paper)
       }
     }
     .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -113,7 +122,33 @@ private struct Shell: View {
       if app.pendingCount > 0 { Button("Review places") { app.path.append(.downloads) } }
       Button("Cancel", role: .cancel) {}
     }
+    .alert(
+      app.offline ? "Leave without saving this place?" : "Open downloads without saving?",
+      isPresented: $app.confirmSwitch
+    ) {
+      Button("Cancel", role: .cancel) {}
+      Button(app.offline ? "Leave without saving" : "Open without saving", role: .destructive) {
+        if app.offline {
+          app.leaveDownloads(discard: true)
+        } else {
+          app.useDownloads(discard: true)
+        }
+      }
+    } message: {
+      Text(
+        [
+          app.unconfirmed,
+          "Your last change is unconfirmed. Previously saved places will stay on this device.",
+        ].filter { !$0.isEmpty }.joined(separator: "\n"))
+    }
     .preferredColorScheme(appearance.override)
+  }
+
+  @ViewBuilder private var recoveryActions: some View {
+    if savedBooks && app.path.last != .downloads {
+      Button("Open downloads") { app.useDownloads() }.frame(minHeight: 44)
+    }
+    Button("Discard and refresh") { app.reload() }.frame(minHeight: 44)
   }
 }
 

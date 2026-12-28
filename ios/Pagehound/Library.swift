@@ -159,6 +159,7 @@ final class Library: ObservableObject {
   @Published var error = ""
   @Published var busy = false
   @Published var blocked = false
+  @Published var confirmSwitch = false
   @Published var path: [Route] = []
   @Published var marker = true
   @Published var preferences: ReadingSettings?
@@ -199,30 +200,38 @@ final class Library: ObservableObject {
     }
     run { try $0.download(key, save: save) }
   }
-  func leaveDownloads(_ message: String = "", expired: Bool = false) {
+  func leaveDownloads(_ message: String = "", expired: Bool = false, discard: Bool = false) {
     guard let c = client, !busy else { return }
-    if !expired { audio.pause() }
+    if !expired && !discard { audio.pause() }
     guard !busy else { return }
     busy = true
     serial.async {
+      let ready = expired || discard || c.canLeaveLibrary()
       DispatchQueue.main.async {
-        if self.client === c { self.logout(message) }
+        guard self.client === c else { return }
+        if ready || c.accessEnded() {
+          self.logout(message)
+        } else {
+          self.busy = false
+          self.confirmSwitch = true
+        }
       }
     }
   }
-  func useDownloads() {
-    guard !busy, grant == nil, !blocked else { return }
+  func useDownloads(discard: Bool = false) {
+    guard !busy, grant == nil else { return }
     let current = client
-    audio.pause()
+    if !blocked && !discard { audio.pause() }
     guard !busy else { return }
     busy = true
     let login = epoch
+    let wasBlocked = blocked
     serial.async {
-      if let current, !current.canLeaveLibrary() {
+      if let current, !discard && (wasBlocked || !current.canLeaveLibrary()) {
         DispatchQueue.main.async {
           guard self.epoch == login else { return }
           self.busy = false
-          if self.error.isEmpty { self.error = "Check your last save before opening downloads." }
+          self.confirmSwitch = true
         }
         return
       }
@@ -339,7 +348,11 @@ final class Library: ObservableObject {
           self.busy = true
           self.serial.async {
             do {
-              try c.enableDownloads((try? DeviceStorage.prepare()) ?? "")
+              if let root = try? DeviceStorage.prepare() {
+                try c.enableDownloads(root)
+              } else {
+                try c.storageUnavailable(DeviceStorage.root.path)
+              }
               DispatchQueue.main.async {
                 guard self.epoch == login else {
                   c.close()
@@ -393,6 +406,7 @@ final class Library: ObservableObject {
     blocked = false
     error = message
     confirmExit = false
+    confirmSwitch = false
     if erase { busy = true }
     serial.async {
       if erase {
@@ -547,7 +561,7 @@ final class Library: ObservableObject {
     run(
       reload: pairing, write: true, source: kind == "place" ? b.id : nil,
       failed: {
-        if kind == "place" && self.blocked {
+        if kind == "place" && value != "consent" {
           self.unconfirmed =
             b.audio
             ? "Unsaved time " + clock(time) : "Unsaved section \(spine+1), paragraph \(paragraph+1)"

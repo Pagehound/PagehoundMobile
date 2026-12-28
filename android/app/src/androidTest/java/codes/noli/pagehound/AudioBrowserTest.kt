@@ -9,7 +9,9 @@ import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.TimeUnit
+import org.junit.After
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -17,6 +19,29 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AudioBrowserTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+    // The controller tests have no MainActivity to supply the storage root.
+    private lateinit var parent: java.nio.file.Path
+    private var previousDirectory = ""
+
+    @Before
+    fun prepareStorage() {
+        parent =
+            java.nio.file.Files.createTempDirectory(
+                instrumentation.targetContext.noBackupFilesDir.toPath(),
+                "fixture",
+            )
+        main {
+            previousDirectory = Library.directory
+            Library.directory = parent.toString()
+        }
+    }
+
+    @After
+    fun removeStorage() {
+        main { Library.directory = previousDirectory }
+        parent.toFile().deleteRecursively()
+    }
 
     private fun <T> main(action: () -> T): T {
         var result: Result<T>? = null
@@ -81,10 +106,7 @@ class AudioBrowserTest {
     @Test
     fun downloadedPlayback() {
         val context = instrumentation.targetContext
-        val parent =
-            java.nio.file.Files.createTempDirectory(context.noBackupFilesDir.toPath(), "fixture")
         val future = main {
-            Library.directory = parent.toString()
             MediaBrowser.Builder(
                     context,
                     SessionToken(context, ComponentName(context, AudioService::class.java)),
@@ -126,14 +148,31 @@ class AudioBrowserTest {
             main { browser.seekTo(1, 1000) }
             until { browser.currentMediaItemIndex == 1 && Library.at > 34 }
             main { browser.pause() }
-            until { mobile.Mobile.unsyncedCount(parent.toString()).toInt() > 0 }
+            until {
+                !browser.isPlaying &&
+                    !Library.playing &&
+                    mobile.Mobile.unsyncedCount(parent.toString()).toInt() > 0
+            }
+            // Simulate a full disk at the last offline save. A voluntary
+            // switch must leave the reader in control of this position.
+            java.nio.file.Files.createDirectory(parent.resolve("PagehoundOffline/index.new"))
+            main { Library.service!!.seek(44.0) }
+            until { !local.canLeaveLibrary() && Library.unconfirmed.contains("44") }
+            main { Library.leaveDownloads() }
+            until { Library.confirmSwitch && !Library.busy }
+            main {
+                Library.confirmSwitch = false
+                assertTrue(Library.offline)
+                assertEquals("Unsaved time " + time(44.0), Library.unconfirmed)
+                Library.leaveDownloads(discard = true)
+            }
+            until { Library.client == null }
+            assertTrue(mobile.Mobile.unsyncedCount(parent.toString()).toInt() > 0)
         } finally {
             main {
                 browser.release()
                 Library.logout()
-                Library.directory = ""
             }
-            parent.toFile().deleteRecursively()
         }
     }
 

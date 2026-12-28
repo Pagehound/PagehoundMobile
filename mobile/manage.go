@@ -18,6 +18,12 @@ func (c *Client) reject(key string) {
 	c.rejected[key] = true
 }
 func (c *Client) submit(f fields) (receipt, error) {
+	return c.sendChange(f, false)
+}
+
+// Only a direct observation can be deferred to a downloaded edition.
+// Manual resets, finishes and restores must block on an uncertain receipt.
+func (c *Client) sendChange(f fields, observation bool) (receipt, error) {
 	var result receipt
 	kind := f["kind"].(string)
 	id := f["item"].(string)
@@ -51,7 +57,7 @@ func (c *Client) submit(f fields) (receipt, error) {
 		}
 		err = invalid
 	}
-	if err == offline && kind == "place" {
+	if err == offline && observation && kind == "place" {
 		return result, offline
 	}
 	if err != expired {

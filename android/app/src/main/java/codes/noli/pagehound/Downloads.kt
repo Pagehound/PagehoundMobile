@@ -51,9 +51,15 @@ internal fun DownloadWorker() {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (app.client === client)
-                            app.leaveDownloads(e.message ?: "Sign in again to continue.")
-                        return@repeatOnLifecycle
+                        if (app.client !== client) return@repeatOnLifecycle
+                        if (client.accessEnded()) {
+                            if (!app.busy) {
+                                app.leaveDownloads(e.message ?: "Sign in again to continue.")
+                                return@repeatOnLifecycle
+                            }
+                        } else app.error = e.message ?: "Couldn’t save on this device."
+                        delay(2000)
+                        continue
                     }
                 if (client.closed() && app.client === client) {
                     app.logout("Your session ended. Sign in again.")

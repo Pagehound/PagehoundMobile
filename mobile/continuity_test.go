@@ -339,3 +339,122 @@ func TestBitrateChoices(t *testing.T) {
 		}
 	}
 }
+
+func TestUnconfirmedManualPlace(t *testing.T) {
+	for _, action := range []string{"finish", "reset", "return", "finishBoth", "resetBoth"} {
+		t.Run(action, func(t *testing.T) {
+			var accepted string
+			deliveries := 0
+			c := testClient(t, func(path, body, _, _, _ string) (*Reply, error) {
+				if path != "change" {
+					t.Fatalf("unexpected %s", path)
+				}
+				if accepted == "" {
+					accepted = body
+				}
+				if accepted != body {
+					t.Fatal("duplicate action")
+				}
+				deliveries++
+				return nil, offline
+			})
+			testShelf(c)
+			c.shelf.find("a").Previous = &prior{Place: place{Revision: 4}}
+			if err := c.Manage(action, "a", "", "", 4); err == nil || deliveries != 2 || !c.NeedsReload() || c.CanLeaveLibrary() {
+				t.Fatal(err, deliveries)
+			}
+			if err := c.Playback("a", 0, 15, ""); err != conflict || deliveries != 2 {
+				t.Fatal("wrote past unconfirmed action", err)
+			}
+		})
+	}
+}
+
+func savedPair(t *testing.T, c *Client, dir string) *store {
+	t.Helper()
+	testShelf(c)
+	e := c.shelf.find("e")
+	e.Tracks = []track{{Bytes: 4}}
+	if err := c.EnableDownloads(dir); err != nil {
+		t.Fatal(err)
+	}
+	s := c.cache.Load()
+	for _, b := range c.shelf.Items {
+		if err := os.MkdirAll(s.path(b.ID), 0700); err != nil {
+			t.Fatal(err)
+		}
+		for i, tr := range b.Tracks {
+			if err := os.WriteFile(trackPath(s.path(b.ID), i), make([]byte, tr.Bytes), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.Books[b.ID] = snapshot(b, c.shelf.find(b.Pair), 0)
+	}
+	s.Maps["e"] = savedMap{ID: "m", Audio: "a", EbookGeneration: "genE", AudioGeneration: "genA"}
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	if !c.HasDownloads() {
+		t.Fatal("saved editions missing")
+	}
+	return s
+}
+
+func TestSeparateAndFailedOfflineWrite(t *testing.T) {
+	dir := t.TempDir()
+	c := testClient(t, func(path, body, _, _, _ string) (*Reply, error) {
+		if path != "change" || !strings.Contains(body, `"mode":"apart"`) {
+			t.Fatal(path)
+		}
+		return ok(`{"revision":8,"otherRevision":9}`)
+	})
+	s := savedPair(t, c, dir)
+	if !c.CanFollow("e") {
+		t.Fatal("fixture cannot follow")
+	}
+	if err := c.Change("e", "follow", "apart", 0, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	local, err := OpenDownloads(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	if local.CanFollow("e") || local.shelf.find("e").FollowRevision != 8 || local.shelf.find("a").FollowRevision != 9 || local.shelf.find("a").Follow != "apart" || local.shelf.find("e").MapID == "" {
+		t.Fatal("stale mode")
+	}
+	if err := os.Mkdir(filepath.Join(s.root, "index.new"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := local.Playback("a", 1, 18, ""); err != storageError || local.CanLeaveLibrary() || UnsyncedCount(dir) != 0 {
+		t.Fatal("discarded write error", err)
+	}
+}
+
+func TestStoragePreparationFailure(t *testing.T) {
+	for _, same := range []bool{true, false} {
+		dir := t.TempDir()
+		c := testClient(t, nil)
+		original := savedPair(t, c, dir)
+		d := testClient(t, nil)
+		testShelf(d)
+		if !same {
+			d.origin = "https://other.invalid"
+		}
+		if err := d.StorageUnavailable(dir); err != nil || !d.StoragePaused() || d.HasDownloads() || original.owns() {
+			t.Fatal(err)
+		}
+		if _, err := OpenDownloads(dir); err == nil {
+			t.Fatal("opened after failed preparation")
+		}
+		if (SavedCount(dir) == 2) != same {
+			t.Fatal("wrong account retention")
+		}
+		if err := d.EraseDownloads(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(storeRoot(dir)); !os.IsNotExist(err) {
+			t.Fatal("missed purge")
+		}
+	}
+}

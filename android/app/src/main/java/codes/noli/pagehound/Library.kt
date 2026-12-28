@@ -174,17 +174,19 @@ internal object Library {
         }
     }
 
-    fun useDownloads() {
-        if (busy || grant != null || blocked) return
+    var confirmSwitch by mutableStateOf(false)
+
+    fun useDownloads(discard: Boolean = false) {
+        if (busy || grant != null) return
         val attempt = epoch
-        service?.pause()
+        if (!blocked && !discard) service?.pause()
         busy = true
         scope.launch {
             ordered.withLock {
                 if (attempt != epoch) return@withLock
-                if (blocked || client?.canLeaveLibrary() == false) {
+                if (!discard && (blocked || client?.canLeaveLibrary() == false)) {
                     busy = false
-                    if (error.isEmpty()) error = "Check your last save before opening downloads."
+                    confirmSwitch = true
                     return@withLock
                 }
                 try {
@@ -211,12 +213,21 @@ internal object Library {
         }
     }
 
-    fun leaveDownloads(message: String = "") {
+    fun leaveDownloads(message: String = "", discard: Boolean = false) {
         val c = client ?: return
         if (busy) return
-        service?.pause()
+        if (!discard) service?.pause()
         busy = true
-        scope.launch { ordered.withLock { if (client === c) logout(message) } }
+        scope.launch {
+            ordered.withLock {
+                if (client !== c) return@withLock
+                if (c.accessEnded() || discard || c.canLeaveLibrary()) logout(message)
+                else {
+                    busy = false
+                    confirmSwitch = true
+                }
+            }
+        }
     }
 
     var search by mutableStateOf("")
@@ -509,6 +520,7 @@ internal object Library {
 
     fun logout(reason: String = "", erase: Boolean = false) {
         confirming = null
+        confirmSwitch = false
         toolBusy = false
         epoch++
         val transfer = upload
@@ -649,7 +661,7 @@ internal object Library {
             write = true,
             source = if (kind == "place") id else null,
             failed = {
-                if (kind == "place" && blocked)
+                if (kind == "place" && value != "consent")
                     unconfirmed =
                         if (audio != null) "Unsaved time ${time(time)}"
                         else "Unsaved section ${spine+1}, paragraph ${paragraph+1}"

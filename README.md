@@ -26,7 +26,9 @@ Automatic downloads run while Pagehound is open, idle and on unmetered Wi-Fi. Au
 
 Turn all three off for on-demand use, or turn all three on to save the library as space permits. Turning a switch off keeps existing copies. Choose **Remove** in the same menu to stop using a saved copy. Removed items stay excluded from automatic downloads until you choose Download again. Removing either edition removes that pair’s timing.
 
-If the connection drops while playing or reading a saved book, Pagehound keeps your place on this device. A lost response may mean the server already applied the first save. Retry it in Downloads, then review any newer place. If storage fails, you can still use the server. Try signing in again after freeing space. Removing downloads to repair local storage also discards unsynced places.
+If the connection drops while playing or reading a saved book, Pagehound keeps your place on this device. A lost response may mean the server already applied the first save. Retry it in Downloads, then review any newer place. If you were streaming an unsaved audiobook, choose **Open downloads** to switch to your saved books. Check the unsaved time first. Cancel keeps your current session, and **Open without saving** leaves the unconfirmed change behind. The same choice protects you when a save fails as you leave offline mode.
+
+If storage fails, you can still use the server. Try signing in again after freeing space. Removing downloads to repair local storage also discards unsynced places.
 
 **Open downloads** on the sign-in screen or in Downloads opens just the saved editions, without a server connection. To go back online choose **Sign in to sync** and sign in with the same account. Review saved places in Downloads. You can keep the server place or apply the device place separately for each edition. If the reply was lost, **Retry same save** reuses the exact request. Ratings, edits, bookmarks, job management and matching one edition’s position to the other require an online session.
 

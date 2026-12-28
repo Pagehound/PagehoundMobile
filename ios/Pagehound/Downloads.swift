@@ -247,8 +247,16 @@ final class DownloadWorker {
           }
           try await Task.sleep(for: more ? .milliseconds(40) : .milliseconds(1500))
         } catch is CancellationError { return } catch {
-          if app.client === client { app.leaveDownloads(error.localizedDescription) }
-          return
+          guard app.client === client else { return }
+          if client.accessEnded() {
+            if !app.busy {
+              app.leaveDownloads(error.localizedDescription, expired: true)
+              return
+            }
+          } else {
+            app.error = error.localizedDescription
+          }
+          try? await Task.sleep(for: .seconds(2))
         }
       }
     }

@@ -523,7 +523,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 	}
 	op := uuid()
 	f["id"] = op
-	result, err := c.submit(f)
+	result, err := c.sendChange(f, kind == "place")
 	if kind == "place" && err == offline {
 		if value != "consent" && c.canDefer(b) {
 			// The request might already be committed. Preserve its exact UUID
@@ -577,6 +577,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			other.FollowRevision = result.OtherRevision
 			other.Tied = false
 		}
+		return c.rememberConfirmed(row, other)
 	case "place":
 		row.Place = *result.Place
 		row.Previous = result.Previous
