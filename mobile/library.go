@@ -290,7 +290,7 @@ func (c *Client) walkCatalog() error {
 			}
 			c.shelf = s
 			c.stale.Store(false)
-			c.failedSave.Store(false)
+			c.failedPlaces = nil
 			c.rejected = nil
 			c.active = nil
 			return nil
@@ -390,10 +390,19 @@ func (c *Client) Playback(id string, timeline int64, seconds float64, value stri
 }
 
 func (c *Client) change(id, kind, value string, seconds float64, spine, paragraph int) (failure error) {
-	if kind == "place" {
+	if kind == "place" && value != "consent" {
+		// Playback drops observations from older timelines before reaching
+		// this point. Only a real save of the same edition can replace a loss.
 		defer func() {
-			if failure != nil && value != "consent" {
-				c.failedSave.Store(true)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			if failure == nil {
+				delete(c.failedPlaces, id)
+			} else if !c.Closed() {
+				if c.failedPlaces == nil {
+					c.failedPlaces = map[string]bool{}
+				}
+				c.failedPlaces[id] = true
 			}
 		}()
 	}

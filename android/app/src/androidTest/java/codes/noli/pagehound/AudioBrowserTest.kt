@@ -164,6 +164,18 @@ class AudioBrowserTest {
                 Library.confirmSwitch = false
                 assertTrue(Library.offline)
                 assertEquals("Unsaved time " + time(44.0), Library.unconfirmed)
+            }
+            val marker = parent.resolve("PagehoundOffline/index.new")
+            java.nio.file.Files.delete(marker)
+            main { Library.service!!.seek(45.0) }
+            until { local.canLeaveLibrary() && Library.unconfirmed.isEmpty() }
+            java.nio.file.Files.createDirectory(marker)
+            main { Library.service!!.seek(46.0) }
+            until { !local.canLeaveLibrary() && Library.unconfirmed.contains("46") }
+            main { Library.leaveDownloads() }
+            until { Library.confirmSwitch && !Library.busy }
+            main {
+                Library.confirmSwitch = false
                 Library.leaveDownloads(discard = true)
             }
             until { Library.client == null }

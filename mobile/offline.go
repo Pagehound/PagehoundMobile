@@ -208,7 +208,14 @@ func (c *Client) AccessEnded() bool {
 	return now >= s.deadline.Load() || now < s.lastSeen.Load()-60
 }
 func (c *Client) CanLeaveLibrary() bool {
-	return !c.Closed() && !c.NeedsReload() && !c.failedSave.Load()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return !c.Closed() && !c.NeedsReload() && len(c.failedPlaces) == 0
+}
+func (c *Client) FailedPlace(id string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.failedPlaces[id]
 }
 
 func (c *Client) StoragePaused() bool { return c.recovery.Load() != nil }

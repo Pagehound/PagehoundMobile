@@ -167,7 +167,8 @@ final class Library: ObservableObject {
   @Published var grant: ToolGrant?
   private(set) var toolOwner: String?
   @Published var type = TextOptions()
-  @Published var unconfirmed = ""
+  @Published private var unsaved: [String: String] = [:]
+  var unconfirmed: String { unsaved.values.sorted().joined(separator: "\n") }
   @Published var appearance = Appearance()
   private var activeScenes = Set<String>()
   private var appearanceTimer: Timer?
@@ -395,7 +396,7 @@ final class Library: ObservableObject {
     toolOwner = nil
     preferences = nil
     type = TextOptions()
-    unconfirmed = ""
+    unsaved.removeAll()
     syncAppearance()
     appearance = Appearance()
     audio.clear()
@@ -560,9 +561,14 @@ final class Library: ObservableObject {
     let pairing = kind == "join" || kind == "separate"
     run(
       reload: pairing, write: true, source: kind == "place" ? b.id : nil,
+      done: {
+        if kind == "place", self.unsaved[b.id] != nil, self.client?.failedPlace(b.id) == false {
+          self.unsaved[b.id] = nil
+        }
+      },
       failed: {
         if kind == "place" && value != "consent" {
-          self.unconfirmed =
+          self.unsaved[b.id] =
             b.audio
             ? "Unsaved time " + clock(time) : "Unsaved section \(spine+1), paragraph \(paragraph+1)"
         }
@@ -613,7 +619,7 @@ final class Library: ObservableObject {
             self.busy = false
             self.error = ""
             self.blocked = false
-            self.unconfirmed = ""
+            self.unsaved.removeAll()
           }
           done()
         }

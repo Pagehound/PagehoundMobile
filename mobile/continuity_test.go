@@ -429,6 +429,21 @@ func TestSeparateAndFailedOfflineWrite(t *testing.T) {
 	if err := local.Playback("a", 1, 18, ""); err != storageError || local.CanLeaveLibrary() || UnsyncedCount(dir) != 0 {
 		t.Fatal("discarded write error", err)
 	}
+	if err := local.Change("e", "place", "", 0, 0, 2); err != storageError {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(s.root, "index.new")); err != nil {
+		t.Fatal(err)
+	}
+	if err := local.Playback("a", 0, 19, ""); err != nil || !local.FailedPlace("a") {
+		t.Fatal("stale observation cleared a loss", err)
+	}
+	if err := local.Playback("a", 1, 20, ""); err != nil || local.FailedPlace("a") || !local.FailedPlace("e") || local.CanLeaveLibrary() {
+		t.Fatal("cleared wrong edition", err)
+	}
+	if err := local.Change("e", "place", "", 0, 0, 3); err != nil || !local.CanLeaveLibrary() || UnsyncedCount(dir) != 2 {
+		t.Fatal("not recovered", err)
+	}
 }
 
 func TestStoragePreparationFailure(t *testing.T) {

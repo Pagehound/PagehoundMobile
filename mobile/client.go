@@ -39,25 +39,25 @@ type session struct {
 	AccessToken, RefreshToken string
 }
 type Client struct {
-	origin     string
-	ctx        context.Context
-	stop       context.CancelFunc
-	transport  Transport
-	http       *http.Client
-	auth       sync.Mutex
-	login      session
-	closed     atomic.Bool
-	writes     sync.Mutex
-	timeline   int64 // assigned while holding writes, scoped to this login
-	mu         sync.RWMutex
-	shelf      library
-	active     *cueMap
-	stale      atomic.Bool
-	rejected   map[string]bool // guarded by writes
-	tools      management
-	cache      atomic.Pointer[store]
-	recovery   atomic.Pointer[store]
-	failedSave atomic.Bool
+	origin       string
+	ctx          context.Context
+	stop         context.CancelFunc
+	transport    Transport
+	http         *http.Client
+	auth         sync.Mutex
+	login        session
+	closed       atomic.Bool
+	writes       sync.Mutex
+	timeline     int64 // assigned while holding writes, scoped to this login
+	mu           sync.RWMutex
+	shelf        library
+	active       *cueMap
+	stale        atomic.Bool
+	rejected     map[string]bool // guarded by writes
+	tools        management
+	cache        atomic.Pointer[store]
+	recovery     atomic.Pointer[store]
+	failedPlaces map[string]bool // guarded by mu, separate from durable pending places
 }
 
 var (

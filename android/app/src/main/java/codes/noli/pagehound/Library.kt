@@ -243,7 +243,10 @@ internal object Library {
     var toolBusy by mutableStateOf(false)
     var grant by mutableStateOf<JSONObject?>(null)
     var returnTo by mutableStateOf("book")
-    var unconfirmed by mutableStateOf("")
+    private val unsaved = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    val unconfirmed
+        get() = unsaved.values.sorted().joinToString("\n")
+
     private var epoch = 0
 
     private var downloadOrigin = "account"
@@ -529,7 +532,7 @@ internal object Library {
         preferences = null
         browser = BrowseState()
         type = TypographyChoice()
-        unconfirmed = ""
+        unsaved.clear()
         val old = client ?: pending
         retryUntil = null
         pending = null
@@ -621,7 +624,7 @@ internal object Library {
                         blocked = false
                     }
                     if (reload || write) service?.changed()
-                    if (reload) unconfirmed = ""
+                    if (reload) unsaved.clear()
                     if (reload) busy = false
                     done()
                 } catch (e: Exception) {
@@ -660,9 +663,13 @@ internal object Library {
             reload = pairing,
             write = true,
             source = if (kind == "place") id else null,
+            done = {
+                if (kind == "place" && id in unsaved && client?.failedPlace(id) == false)
+                    unsaved.remove(id)
+            },
             failed = {
                 if (kind == "place" && value != "consent")
-                    unconfirmed =
+                    unsaved[id] =
                         if (audio != null) "Unsaved time ${time(time)}"
                         else "Unsaved section ${spine+1}, paragraph ${paragraph+1}"
             },
