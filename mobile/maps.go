@@ -155,7 +155,7 @@ func (c *Client) CanFollow(id string) bool {
 		return false
 	}
 	a := c.shelf.find(e.Pair)
-	return a != nil && a.Pair == id && a.MapID == e.MapID && a.Follow != "apart" && e.unheld(*a)
+	return a != nil && !e.Place.Finished && !a.Place.Finished && a.duration() > 15 && a.Pair == id && a.MapID == e.MapID && a.Follow != "apart" && e.unheld(*a)
 }
 
 // StartAlong is explicit consent to move the other edition. Read the selected
@@ -169,9 +169,6 @@ func (c *Client) StartAlong(id string, fromText bool) error {
 	e, _ := c.item(id)
 	a, _ := c.item(e.Pair)
 	noMatch := errors.New("There’s no matching passage here. Try another position.")
-	if e.Place.Finished || a.Place.Finished || a.duration() <= 15 {
-		return errors.New("Both editions must be unfinished and have matching narration.")
-	}
 	if err := c.prepare(e, a); err != nil {
 		return err
 	}

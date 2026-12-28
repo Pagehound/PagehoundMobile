@@ -177,7 +177,9 @@ struct Narration: View {
         app.read(e)
         return
       }
-      if !e.Tied || (app.audio.current == a.id && abs(app.audio.at - a.Place.Seconds) > 1) {
+      if !e.Tied && e.Place.Revision > 0 && e.Place.Spine != nil && !e.Place.Finished
+        && !a.Place.Finished
+      {
         choosing = true
       } else {
         app.read(e, along: true)

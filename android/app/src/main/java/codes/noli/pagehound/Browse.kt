@@ -429,51 +429,68 @@ internal fun Browser(s: Shelf) {
     val status = p.status
     val order = p.order
     val branch = p.branch
-    val content by
-        produceState<Pair<List<JSONObject>, List<JSONObject>>?>(
-            null,
-            s,
-            p,
-            query,
-            format,
-            status,
-            order,
-            branch,
-            showHome,
-        ) {
-            value = null
-            value =
-                withContext(Dispatchers.Default) {
-                    if (showHome) {
-                        val active =
-                            JSONArray(c.browse("Books", "", "", "", "current", "recent", ""))
-                                .objects()
-                        val newest =
-                            JSONArray(
-                                    c.browse(
-                                        "Books",
-                                        "",
-                                        "",
-                                        "",
-                                        if (active.isEmpty()) "" else "new",
-                                        "added",
-                                        "",
-                                    )
-                                )
-                                .objects()
-                        active to newest
-                    } else
-                        emptyList<JSONObject>() to
-                            JSONArray(
-                                    c.browse(p.kind, p.group, query, format, status, order, branch)
-                                )
-                                .objects()
+    // A new section must load its own rows before the grid can measure
+    // the saved scroll position. Keep existing rows during search or autosave.
+    val content =
+        key(p) {
+            produceState<Pair<List<JSONObject>, List<JSONObject>>?>(
+                    null,
+                    s,
+                    p,
+                    query,
+                    format,
+                    status,
+                    order,
+                    branch,
+                    showHome,
+                ) {
+                    value =
+                        withContext(Dispatchers.Default) {
+                            if (showHome) {
+                                val active =
+                                    JSONArray(
+                                            c.browse("Books", "", "", "", "current", "recent", "")
+                                        )
+                                        .objects()
+                                val newest =
+                                    JSONArray(
+                                            c.browse(
+                                                "Books",
+                                                "",
+                                                "",
+                                                "",
+                                                if (active.isEmpty()) "" else "new",
+                                                "added",
+                                                "",
+                                            )
+                                        )
+                                        .objects()
+                                active to newest
+                            } else
+                                emptyList<JSONObject>() to
+                                    JSONArray(
+                                            c.browse(
+                                                p.kind,
+                                                p.group,
+                                                query,
+                                                format,
+                                                status,
+                                                order,
+                                                branch,
+                                            )
+                                        )
+                                        .objects()
+                        }
                 }
+                .value
         }
-    val active = content?.first.orEmpty()
-    val rows = content?.second
-    val newest = rows.orEmpty()
-    val data = if (showHome) newest.take(8) else rows.orEmpty()
+    if (content == null) {
+        CircularProgressIndicator()
+        return
+    }
+    val (active, rows) = content
+    val newest = if (showHome) rows.take(8) else emptyList()
+    val data = if (showHome) newest else rows
     LaunchedEffect(p, query, p.format, p.status, p.order, p.branch) {
         val current = listOf(query, p.format, p.status, p.order, p.branch)
         if (p.lastFilters != null && p.lastFilters != current) p.scroll.scrollToItem(0)
@@ -572,7 +589,7 @@ internal fun Browser(s: Shelf) {
                         }
                     }
                 }
-                if (!showHome && rows != null)
+                if (!showHome)
                     Hint(
                         "${data.size} " +
                             (if (directory)
@@ -581,7 +598,7 @@ internal fun Browser(s: Shelf) {
                                 }
                             else if (data.size == 1) "book" else "books")
                     )
-                if (app.busy || rows == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (app.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
         if (showHome) {
@@ -632,7 +649,7 @@ internal fun Browser(s: Shelf) {
                     }
                 }
         }
-        if (data.isEmpty() && rows != null && (!showHome || active.isEmpty()))
+        if (data.isEmpty() && (!showHome || active.isEmpty()))
             full {
                 Column {
                     Text(if (s.books.isEmpty()) "No books yet." else "No matching books.")

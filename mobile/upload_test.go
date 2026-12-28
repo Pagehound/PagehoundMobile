@@ -194,7 +194,7 @@ func TestSlowInspection(t *testing.T) {
 		t.Skip("takes 92 seconds")
 	}
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/web/uploads/slow/check" || r.Method != "POST" {
+		if (r.URL.Path != "/web/uploads/slow/check" && r.URL.Path != "/web/import") || r.Method != "POST" {
 			t.Error("wrong check route")
 			w.WriteHeader(400)
 			return
@@ -214,7 +214,19 @@ func TestSlowInspection(t *testing.T) {
 	c.origin = srv.URL
 	u.http.Transport = srv.Client().Transport
 	defer u.Close()
+	// Two independent transfers, one inspection and one multipart upload.
+	theme := c.Uploader("/upload", "", nil)
+	theme.http.Transport = srv.Client().Transport
+	defer theme.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := theme.send("/web/import", "multipart/form-data; boundary=sample", []byte("--sample--"), 200)
+		done <- err
+	}()
 	if _, err := u.send("/web/uploads/slow/check", "application/octet-stream", nil, 200); err != nil {
-		t.Fatal(err)
+		t.Error(err)
+	}
+	if err := <-done; err != nil {
+		t.Error(err)
 	}
 }

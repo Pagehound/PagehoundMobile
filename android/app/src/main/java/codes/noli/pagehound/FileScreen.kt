@@ -60,7 +60,11 @@ internal class FileHTTP : FileTransport {
             .newCall(req.build())
             .apply {
                 if (address.endsWith("/cancel")) timeout().timeout(4, TimeUnit.SECONDS)
-                else if (!address.contains("/web/uploads/")) timeout().timeout(90, TimeUnit.SECONDS)
+                else if (
+                    !address.contains("/web/uploads/") &&
+                        !contentType.startsWith("multipart/form-data")
+                )
+                    timeout().timeout(90, TimeUnit.SECONDS)
             }
             .execute()
             .use { r ->

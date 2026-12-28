@@ -169,12 +169,15 @@ func TestFollowEligibility(t *testing.T) {
 	}
 	for _, id := range []string{"a", "e"} {
 		for _, hold := range []func(*edition){
+			func(b *edition) { b.Place.Finished = true },
 			func(b *edition) { b.MigrationHeld = true },
 			func(b *edition) { b.ListeningHeld = true },
 			func(b *edition) { b.Held = []hold{{ID: "pending"}} },
 			func(b *edition) { b.Follow = "apart" },
 		} {
 			testShelf(c)
+			c.shelf.find("e").Place.Paragraph = 3
+			c.shelf.find("a").Place.Seconds = 9
 			hold(c.shelf.find(id))
 			if c.CanFollow("e") || c.StartAlong("e", false) == nil || c.StartAlong("e", true) == nil {
 				t.Fatal("accepted a blocked pair", id)

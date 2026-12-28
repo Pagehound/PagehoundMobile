@@ -287,7 +287,13 @@ private fun Narration(e: Book, a: Book, switching: Boolean) {
     var choosing by remember(e.id) { mutableStateOf(false) }
     Action(if (switching) "Switch to reading" else "Read with narration", !switching) {
         if (app.client?.canFollow(e.id) != true) app.read(e)
-        else if (!e.raw.getBoolean("Tied") || (app.current == a.id && abs(app.at - a.seconds) > 1))
+        else if (
+            !e.raw.getBoolean("Tied") &&
+                e.place.optLong("Revision") > 0 &&
+                !e.place.isNull("Spine") &&
+                !e.place.optBoolean("Finished") &&
+                !a.place.optBoolean("Finished")
+        )
             choosing = true
         else {
             app.read(e, along = true)

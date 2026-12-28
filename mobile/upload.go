@@ -142,7 +142,7 @@ func (u *Upload) send(route, content string, data []byte, expected int) (*FileRe
 	// A NAS may take minutes to inspect a multi-gigabyte recording. Keep
 	// control requests short, but allow slow links and long server work.
 	ctx := u.ctx
-	if !strings.HasPrefix(route, "/web/uploads/") {
+	if !strings.HasPrefix(route, "/web/uploads/") && !strings.HasPrefix(content, "multipart/form-data") {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
