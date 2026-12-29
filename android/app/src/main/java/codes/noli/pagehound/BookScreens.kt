@@ -112,6 +112,7 @@ internal fun BookButtons(
     s: Shelf,
     b: Book,
     recent: Boolean? = null,
+    choosing: MutableState<Boolean> = remember(b.id, b.pair) { mutableStateOf(false) },
     unavailable: (() -> Unit)? = null,
 ) {
     val e = s.ebook(b)
@@ -133,7 +134,7 @@ internal fun BookButtons(
             if (a != null)
                 FormatButton("Listen", R.drawable.headphones, listening, labels) { app.listen(a) }
             if (along)
-                Narration(e, a, false, unavailable = unavailable ?: { app.open(b) }) { start ->
+                Narration(e, a, false, choosing, unavailable ?: { app.open(b) }) { start ->
                     FormatButton("Read Along", R.drawable.narration, false, labels, start)
                 }
         }
@@ -643,6 +644,7 @@ private fun Narration(
     e: Book,
     a: Book,
     switching: Boolean,
+    choosing: MutableState<Boolean>,
     unavailable: () -> Unit = {},
     content: @Composable (() -> Unit) -> Unit = { action ->
         val along = app.client?.canFollow(e.id) == true
@@ -660,7 +662,6 @@ private fun Narration(
         }
     },
 ) {
-    var choosing by remember(e.id) { mutableStateOf(false) }
     content {
         if (app.client?.canFollow(e.id) != true) {
             if (switching) app.read(e) else unavailable()
@@ -672,30 +673,30 @@ private fun Narration(
                 !e.place.optBoolean("Finished") &&
                 !a.place.optBoolean("Finished")
         )
-            choosing = true
+            choosing.value = true
         else {
             app.read(e, along = true)
             if (!switching) app.listen(a, stay = true)
         }
     }
-    if (choosing)
+    if (choosing.value)
         AlertDialog(
-            onDismissRequest = { choosing = false },
+            onDismissRequest = { choosing.value = false },
             title = { Text("Where should Read Along start?") },
             text = {
                 Column {
                     Text("Pagehound will move the other edition to the matching passage.")
                     Action("Start at reading position") {
-                        choosing = false
+                        choosing.value = false
                         app.startAlong(e.id, true)
                     }
                     Action("Start at listening position") {
-                        choosing = false
+                        choosing.value = false
                         app.startAlong(e.id, false)
                     }
                 }
             },
-            confirmButton = { Action("Cancel") { choosing = false } },
+            confirmButton = { Action("Cancel") { choosing.value = false } },
         )
 }
 
@@ -1165,6 +1166,7 @@ internal fun MiniPlayer(b: Book, touched: () -> Unit = {}) {
 
 @Composable
 internal fun PlayerScreen(s: Shelf, b: Book) {
+    val choosing = remember(b.id, b.pair) { mutableStateOf(false) }
     val controls: @Composable () -> Unit = {
         Column(
             Modifier.fillMaxWidth(),
@@ -1210,7 +1212,7 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
                         Icon(painterResource(R.drawable.bookmark), "Bookmark position")
                     }
             }
-            s.ebook(b)?.takeIf { s.download }?.let { e -> Narration(e, b, true) }
+            s.ebook(b)?.takeIf { s.download }?.let { e -> Narration(e, b, true, choosing) }
             Action("Close player") {
                 app.service?.pause()
                 app.service?.clear()

@@ -363,6 +363,8 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
 
 @Composable
 private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
+    // The action row moves into the cover row when the window becomes wide.
+    val choosing = remember(b.id, b.pair) { mutableStateOf(false) }
     val a = s.audio(b)
     val listening = a != null && (row.optString("RecentID") == a.id || !s.download || b.audio)
     val words: @Composable () -> Unit = {
@@ -378,7 +380,7 @@ private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
                     "Section " +
                         ((s.books[row.optString("RecentID")] ?: b).place.optInt("Spine") + 1)
                 )
-            if (wide) BookButtons(s, b, listening)
+            if (wide) BookButtons(s, b, listening, choosing)
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -397,7 +399,7 @@ private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
                 Cover(b, Modifier.width(if (wide) 184.dp else 120.dp))
                 Box(Modifier.weight(1f)) { words() }
             }
-        if (!wide) BookButtons(s, b, listening)
+        if (!wide) BookButtons(s, b, listening, choosing)
     }
 }
 
