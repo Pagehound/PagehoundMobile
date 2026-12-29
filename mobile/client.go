@@ -379,6 +379,10 @@ func (c *Client) get(route string, limit int64, out any) error {
 }
 
 func (c *Client) Cover(id string) ([]byte, error) {
+	return c.cover(id, true)
+}
+
+func (c *Client) cover(id string, allowSaved bool) ([]byte, error) {
 	b, ok := c.item(id)
 	if !ok {
 		return nil, missing
@@ -387,7 +391,7 @@ func (c *Client) Cover(id string) ([]byte, error) {
 		return c.savedCover(id)
 	}
 	r, err := c.request("/v1/covers/"+id, "", "", "", 8<<20)
-	if err == offline {
+	if allowSaved && err == offline {
 		if data, readErr := c.savedCover(id); readErr == nil {
 			return data, nil
 		}

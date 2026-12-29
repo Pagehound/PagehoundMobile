@@ -251,33 +251,40 @@ func (p *CachedPicture) Store(data []byte) {
 	})
 }
 
-// Fetch uses the regular authorized image routes. On a temporary failure
-// the caller can keep the previously decoded thumbnail. Retire it on a
-// definitive removal instead of showing it forever.
-func (p *CachedPicture) Fetch() []byte {
-	if !p.current(nil) || p.owner.local {
+type PictureResult struct {
+	Data      []byte
+	Temporary bool
+}
+
+// FetchPicture distinguishes a live image from a network failure even
+// without a disk cache. Never promote a pinned download to a fresh cover.
+func (c *Client) FetchPicture(id string, portrait bool, cached *CachedPicture) *PictureResult {
+	if c.Closed() || c.Offline() || cached != nil && (cached.client != c || cached.id != id || cached.portrait != portrait || !cached.current(nil)) {
 		return nil
 	}
 	var data []byte
 	var err error
-	if p.portrait {
-		data, err = p.client.Portrait(p.id)
+	if portrait {
+		data, err = c.Portrait(id)
 	} else {
-		data, err = p.client.Cover(p.id)
+		data, err = c.cover(id, false)
 	}
-	if err == missing || err == denied || err == gone {
+	if err == offline && cached != nil && !portrait {
+		data, _ = c.savedCover(id)
+	}
+	if cached != nil && (err == missing || err == denied || err == gone) {
 		pictures.Lock()
 		defer pictures.Unlock()
-		p.current(func() {
-			if os.Remove(p.path()) == nil && p.owner.art != nil {
-				p.owner.art.forget(p.name)
+		cached.current(func() {
+			if os.Remove(cached.path()) == nil && cached.owner.art != nil {
+				cached.owner.art.forget(cached.name)
 			}
 		})
 	}
-	if err != nil || !p.current(nil) {
+	if c.Closed() || err != nil && err != offline || cached != nil && !cached.current(nil) {
 		return nil
 	}
-	return data
+	return &PictureResult{Data: data, Temporary: err == offline}
 }
 
 // Called with disk held, only if the usual space check fails. Artwork

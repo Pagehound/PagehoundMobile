@@ -32,8 +32,12 @@ enum Artwork: Hashable, Sendable {
     let revision: Int
     let art: Artwork
   }
+  enum Outcome: Sendable {
+    case resolved(UIImage?)
+    case temporary(UIImage?)
+  }
   typealias Preview = @Sendable (UIImage) -> Void
-  typealias Fetch = @Sendable (Artwork, @escaping Preview) -> UIImage?
+  typealias Fetch = @Sendable (Artwork, @escaping Preview) -> Outcome
   private var session = UUID()
   private var revision = 0
   private var fetch: Fetch?
@@ -46,12 +50,16 @@ enum Artwork: Hashable, Sendable {
   private var failed: Set<Artwork> = []
   private struct Request {
     let result: CheckedContinuation<UIImage?, Never>
+    let retained: UIImage?
     let preview: (UIImage) -> Void
   }
   private var waiting: [Key: [UUID: Request]] = [:]
   private var visible: [Key] = []
   private var windows: [(owner: UUID, keys: [Key])] = []
   private var running: [Key: Bool] = [:]
+  // At most one per running job. A prefetched stale image can arrive
+  // before a view joins the request, while the server is still responding.
+  private var previews: [Key: UIImage] = [:]
 
   init(budget: Int = 64 * 1024 * 1024) {
     self.budget = budget
@@ -81,6 +89,7 @@ enum Artwork: Hashable, Sendable {
 
   func purge() {
     cache.removeAll()
+    previews.removeAll()
     recency.removeAll()
     windows.removeAll()
     bytes = 0
@@ -89,7 +98,7 @@ enum Artwork: Hashable, Sendable {
   func key(_ art: Artwork) -> Key { Key(session: session, revision: revision, art: art) }
 
   func cached(_ k: Key) -> UIImage? {
-    k == key(k.art) ? cache[k.art] : nil
+    k == key(k.art) ? cache[k.art] ?? previews[k] : nil
   }
 
   private func cost(_ image: UIImage) -> Int {
@@ -113,7 +122,7 @@ enum Artwork: Hashable, Sendable {
     touch(art)
   }
 
-  func image(_ k: Key, preview: @escaping (UIImage) -> Void = { _ in }) async -> UIImage? {
+  func image(_ k: Key, retaining image: UIImage? = nil, preview: @escaping (UIImage) -> Void = { _ in }) async -> UIImage? {
     guard !Task.isCancelled, k == key(k.art), fetch != nil else { return nil }
     if let hit = cache[k.art] {
       touch(k.art)
@@ -123,7 +132,8 @@ enum Artwork: Hashable, Sendable {
     return await withTaskCancellationHandler {
       await withCheckedContinuation { continuation in
         if waiting[k] == nil && running[k] == nil { visible.append(k) }
-        waiting[k, default: [:]][id] = Request(result: continuation, preview: preview)
+        waiting[k, default: [:]][id] = Request(result: continuation, retained: image, preview: preview)
+        if let saved = previews[k] { preview(saved) }
         pump()
       }
     } onCancel: {
@@ -166,28 +176,30 @@ enum Artwork: Hashable, Sendable {
       let speculative = waiting[k] == nil
       running[k] = speculative
       let operation = BlockOperation { [weak self] in
-        let image = autoreleasepool {
+        let outcome = autoreleasepool {
           fetch(k.art) { [weak self] saved in
             DispatchQueue.main.async { [weak self] in
-              guard let self, let requests = self.waiting[k] else { return }
-              for request in requests.values { request.preview(saved) }
+              guard let self, k == self.key(k.art), self.running[k] != nil else { return }
+              self.previews[k] = saved
+              self.waiting[k]?.values.forEach { $0.preview(saved) }
             }
           }
         }
-        DispatchQueue.main.async { [weak self] in self?.finish(k, image) }
+        DispatchQueue.main.async { [weak self] in self?.finish(k, outcome) }
       }
       operation.qualityOfService = speculative ? .utility : .userInitiated
       workers.addOperation(operation)
     }
   }
 
-  private func finish(_ k: Key, _ image: UIImage?) {
+  private func finish(_ k: Key, _ outcome: Outcome) {
     running[k] = nil
+    let saved = previews.removeValue(forKey: k)
     defer { pump() }
     guard k == key(k.art) else { return }
     checkSession?()
     guard k == key(k.art) else { return }
-    if let image {
+    if case .resolved(let image?) = outcome {
       failed.remove(k.art)
       store(image, for: k.art)
     } else {
@@ -197,7 +209,12 @@ enum Artwork: Hashable, Sendable {
       failed.insert(k.art)
     }
     if let requests = waiting.removeValue(forKey: k) {
-      for continuation in requests.values { continuation.result.resume(returning: image) }
+      for request in requests.values {
+        switch outcome {
+        case .resolved(let image): request.result.resume(returning: image)
+        case .temporary(let fallback): request.result.resume(returning: saved ?? request.retained ?? fallback)
+        }
+      }
     }
   }
 }

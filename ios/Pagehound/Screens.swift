@@ -322,42 +322,38 @@ extension Artwork {
 
   // Called on the artwork queue. The Go store enforces catalog membership,
   // the download grant and the same offline deadline as the saved books.
-  func load(_ client: MobileClient, preview: ArtworkLoader.Preview) -> UIImage? {
+  func load(_ client: MobileClient, preview: ArtworkLoader.Preview) -> ArtworkLoader.Outcome {
     let id: String, portrait: Bool
     switch self {
     case .cover(let book, _, _, _): (id, portrait) = (book, false)
     case .portrait(let author): (id, portrait) = (author, true)
     }
-    guard !client.closed() else { return nil }
+    guard !client.closed() else { return .resolved(nil) }
     let disk = client.picture(id, portrait: portrait)
     let cached = disk?.read().flatMap(thumbnail)
     if let cached {
-      if disk?.fresh() == true { return cached }
+      if disk?.fresh() == true { return .resolved(cached) }
       preview(cached)
     }
     if client.offline() {
-      guard !portrait, let data = try? client.cover(id) else { return nil }
-      return thumbnail(data)
+      guard !portrait, let data = try? client.cover(id) else { return .resolved(nil) }
+      return .resolved(thumbnail(data))
     }
-    let data: Data
-    if let disk {
-      guard let bytes = disk.fetch() else {
-        // The store retires a missing or forbidden image. Keep a preview
-        // through a transient failure only if it is still authorized.
-        return cached != nil && disk.read() != nil ? cached : nil
-      }
-      data = bytes
-    } else {
-      guard let bytes = try? (portrait ? client.portrait(id) : client.cover(id)) else { return nil }
-      data = bytes
+    guard let result = client.fetchPicture(id, portrait: portrait, cached: disk) else {
+      return .resolved(nil)
     }
-    guard let image = thumbnail(data) else { return nil }
+    if result.temporary {
+      // Prefer a newer preview to the cover originally saved with a book.
+      // Neither fallback should be cached as a fresh server response.
+      return .temporary(cached ?? result.data.flatMap(thumbnail))
+    }
+    guard let data = result.data, let image = thumbnail(data) else { return .resolved(nil) }
     if let disk {
       // Preserve a small server JPEG. Normalize large or non-JPEG sources.
       let jpeg = data.count <= 1024 * 1024 && data.starts(with: [0xff, 0xd8, 0xff])
       if let bytes = jpeg ? data : image.jpegData(compressionQuality: 0.9) { disk.store(bytes) }
     }
-    return image
+    return .resolved(image)
   }
 }
 
@@ -379,7 +375,7 @@ struct ArtworkImage<Placeholder: View>: View {
       }
     }
     .task(id: key) {
-      let image = await loader.image(key) { preview in
+      let image = await loader.image(key, retaining: retained) { preview in
         if loader.key(art) == key { shown = (key, preview) }
       }
       guard !Task.isCancelled, loader.key(art) == key else { return }

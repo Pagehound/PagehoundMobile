@@ -104,11 +104,15 @@ func TestPictureAccessAndPurge(t *testing.T) {
 func TestPictureOfflineSingleEdition(t *testing.T) {
 	dir := t.TempDir()
 	body := []byte("test audio")
+	outage := false
 	c := chunkFixture(t, dir, body, func(path, _, _, _, tag string) (*Reply, error) {
 		switch path {
 		case "files/a/1":
 			return &Reply{206, body, "bytes 0-9/10", tag}, nil
 		case "covers/a":
+			if outage {
+				return &Reply{Code: 503}, nil
+			}
 			return ok("pinned")
 		}
 		t.Fatal("unexpected network", path)
@@ -121,6 +125,16 @@ func TestPictureOfflineSingleEdition(t *testing.T) {
 		t.Fatal(err)
 	}
 	pump(t, c, false, false, false)
+	outage = true
+	online := c.Picture("a", false)
+	old := time.Now().Add(-25 * time.Hour)
+	if err := os.Chtimes(online.path(), old, old); err != nil {
+		t.Fatal(err)
+	}
+	result := c.FetchPicture("a", false, online)
+	if result == nil || !result.Temporary || string(result.Data) != "pinned" || string(online.Read()) != "cached" || online.Fresh() {
+		t.Fatal("pinned fallback must not replace newer artwork")
+	}
 	c.Disconnect()
 	local, err := OpenDownloads(dir)
 	if err != nil {
@@ -132,7 +146,7 @@ func TestPictureOfflineSingleEdition(t *testing.T) {
 		t.Fatal("offline single edition")
 	}
 	p.Store([]byte("late"))
-	if p.Fetch() != nil || string(p.Read()) != "cached" {
+	if local.FetchPicture("a", false, p) != nil || string(p.Read()) != "cached" {
 		t.Fatal("offline data changed")
 	}
 	if err := os.RemoveAll(p.owner.artDir()); err != nil {
@@ -157,7 +171,14 @@ func TestPictureTransientFailureAndRemoval(t *testing.T) {
 		}
 		p := c.Picture("e", false)
 		p.Store([]byte("preview"))
-		if p.Fetch() != nil || (string(p.Read()) == "preview") != (status == 503) {
+		for _, handle := range []*CachedPicture{p, nil} {
+			result := c.FetchPicture("e", false, handle)
+			if status == 503 && (result == nil || !result.Temporary || result.Data != nil) ||
+				status != 503 && result != nil {
+				t.Fatal("wrong artwork response", status, result)
+			}
+		}
+		if (string(p.Read()) == "preview") != (status == 503) {
 			t.Fatal("preview handling", status)
 		}
 	}
