@@ -1,4 +1,3 @@
-import ImageIO
 import Mobile
 import SwiftUI
 
@@ -9,37 +8,92 @@ struct Tile: Decodable, Identifiable {
   let Shared: Bool
   var id: String { self.ID }
 }
+// Keep SwiftUI's stable tile IDs without allocating an enumerated copy of
+// a large library each time the view updates.
+private struct TileOffsets: RandomAccessCollection {
+  let rows: [Tile]
+  var startIndex: Int { rows.startIndex }
+  var endIndex: Int { rows.endIndex }
+  subscript(_ index: Int) -> (index: Int, tile: Tile) { (index, rows[index]) }
+}
+
+// This is deliberately not observable. Scroll visibility only changes the
+// speculative queue. It must not invalidate the grid or track pixel offsets.
+@MainActor private final class ArtworkWindow {
+  let owner = UUID()
+  var visible: [String: Int] = [:]
+  var forward = true
+}
+
+struct ArtworkTiles<Content: View>: View {
+  @EnvironmentObject private var app: Library
+  @State private var window = ArtworkWindow()
+  let rows: [Tile]
+  var kind = "Books"
+  var ahead = 3
+  @ViewBuilder var content: (Tile) -> Content
+
+  var body: some View {
+    ForEach(TileOffsets(rows: rows), id: \.tile.ID) { index, tile in
+      content(tile)
+        .onScrollVisibilityChange(threshold: 0.01) { visible in
+          update(tile.id, at: visible ? index : nil)
+        }
+        .onChange(of: [index, rows.count, ahead, app.revision, app.artRevision]) { _, _ in
+          if window.visible[tile.id] != nil { update(tile.id, at: index) }
+        }
+        .onDisappear { update(tile.id, at: nil) }
+    }
+  }
+
+  private func update(_ id: String, at index: Int?) {
+    if let index {
+      if let first = window.visible.values.min(), let last = window.visible.values.max() {
+        if index < first { window.forward = false }
+        if index > last { window.forward = true }
+      } else { window.forward = true }
+      window.visible[id] = index
+    } else if window.visible.removeValue(forKey: id) == nil { return }
+
+    let loader = app.artwork
+    guard let first = window.visible.values.min(), let last = window.visible.values.max(),
+      let shelf = app.shelf
+    else {
+      loader.prefetch([], owner: window.owner)
+      return
+    }
+    var assets = [Artwork]()
+    func add(_ i: Int) {
+      guard rows.indices.contains(i), assets.count < 18 else { return }
+      let tile = rows[i]
+      if kind == "Authors" {
+        assets.append(.portrait(tile.id))
+      } else {
+        let ids = kind == "Books" ? [tile.ID] : (tile.Covers ?? [])
+        for id in ids.prefix(3) {
+          if let b = shelf.book(id) { assets.append(Artwork(b, in: shelf)) }
+        }
+      }
+    }
+    for offset in 1...ahead { add(window.forward ? last + offset : first - offset) }
+    // A short reverse margin helps at rest and during direction changes.
+    for offset in 1...min(3, ahead) { add(window.forward ? first - offset : last + offset) }
+    loader.prefetch(assets, owner: window.owner)
+  }
+}
+
 struct Portrait: View {
   @EnvironmentObject var app: Library
   @Environment(\.palette) var palette
   let id, name: String
-  @State private var picture: UIImage?
   var body: some View {
     ZStack {
       Circle().fill(palette.wash)
-      if let picture {
-        Image(uiImage: picture).resizable().scaledToFill()
-      } else {
+      ArtworkImage(art: .portrait(id)) {
         Text(name.split(separator: " ").prefix(2).map { String($0.prefix(1)) }.joined()).font(
           .heading(26))
       }
     }.aspectRatio(1, contentMode: .fit).clipShape(Circle())
-      .task(id: id + String(app.artRevision)) {
-        guard let c = app.client else { return }
-        let value = await Task.detached(priority: .utility) { () -> UIImage? in
-          guard let bytes = try? c.portrait(id),
-            let src = CGImageSourceCreateWithData(bytes as CFData, nil),
-            let small = CGImageSourceCreateThumbnailAtIndex(
-              src, 0,
-              [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 480,
-              ] as CFDictionary)
-          else { return nil }
-          return UIImage(cgImage: small)
-        }.value
-        if !Task.isCancelled && app.client === c { picture = value }
-      }
   }
 }
 struct Browser: View {
@@ -149,6 +203,7 @@ struct Directory: View {
   @State private var kind: String
   @State private var filters: Filters
   @State private var list = false
+  @State private var columnCount = 2
   @State private var profile = ""
   @State private var rows: [Tile]?
   @State private var current: [Tile] = []
@@ -390,7 +445,7 @@ struct Directory: View {
       shelfHeading("In progress", "current", "recent")
       ScrollView(.horizontal, showsIndicators: false) {
         LazyHStack(spacing: 16) {
-          ForEach(Array(current.dropFirst().prefix(8))) { item in
+          ArtworkTiles(rows: Array(current.dropFirst().prefix(8))) { item in
             if let b = s.book(item.id) {
               BookRow(s: s, item: item, kind: "Books", directory: false, list: true).frame(
                 width: 232
@@ -418,10 +473,13 @@ struct Directory: View {
   }
   func grid(_ rows: [Tile]) -> some View {
     LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
-      ForEach(rows) { row in
+      ArtworkTiles(rows: rows, kind: directory ? kind : "Books",
+                   ahead: listMode ? 5 : 2 * columnCount) { row in
         BookRow(s: s, item: row, kind: kind, directory: directory, list: listMode, filters: filters)
       }
-    }
+    }.onGeometryChange(for: Int.self) { proxy in
+      max(1, min(6, Int((proxy.size.width + 20) / (size == .regular ? 174 : 153))))
+    } action: { columnCount = $0 }
   }
 }
 private struct BookRow: View {

@@ -60,6 +60,8 @@ type manifest struct {
 	Pending      map[string]localPlace
 }
 type store struct {
+	art         *artIndex
+	artRevision uint64
 	manifest
 	root                 string
 	local                bool

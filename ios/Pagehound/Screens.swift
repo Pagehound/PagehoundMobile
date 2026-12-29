@@ -1,4 +1,3 @@
-import ImageIO
 import Mobile
 import SwiftUI
 
@@ -15,7 +14,12 @@ extension EnvironmentValues {
 struct Root: View {
   let sceneID: String
   @EnvironmentObject var app: Library
-  var body: some View { Shell(sceneID: sceneID, appearance: app.appearance) }
+  var body: some View {
+    Shell(sceneID: sceneID, appearance: app.appearance)
+      .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+        app.artwork.purge()
+      }
+  }
 }
 
 extension View {
@@ -309,17 +313,90 @@ private struct SignIn: View {
   }
 }
 
+extension Artwork {
+  init(_ book: Book, in shelf: Shelf?) {
+    let mate = book.Pair.isEmpty ? nil : shelf?.book(book.Pair)
+    self = .cover(id: book.id, generation: book.Generation, pair: book.Pair,
+                  mateGeneration: mate?.Generation ?? "")
+  }
+
+  // Called on the artwork queue. The Go store enforces catalog membership,
+  // the download grant and the same offline deadline as the saved books.
+  func load(_ client: MobileClient, preview: ArtworkLoader.Preview) -> UIImage? {
+    let id: String, portrait: Bool
+    switch self {
+    case .cover(let book, _, _, _): (id, portrait) = (book, false)
+    case .portrait(let author): (id, portrait) = (author, true)
+    }
+    guard !client.closed() else { return nil }
+    let disk = client.picture(id, portrait: portrait)
+    let cached = disk?.read().flatMap(thumbnail)
+    if let cached {
+      if disk?.fresh() == true { return cached }
+      preview(cached)
+    }
+    if client.offline() {
+      guard !portrait, let data = try? client.cover(id) else { return nil }
+      return thumbnail(data)
+    }
+    let data: Data
+    if let disk {
+      guard let bytes = disk.fetch() else {
+        // The store retires a missing or forbidden image. Keep a preview
+        // through a transient failure only if it is still authorized.
+        return cached != nil && disk.read() != nil ? cached : nil
+      }
+      data = bytes
+    } else {
+      guard let bytes = try? (portrait ? client.portrait(id) : client.cover(id)) else { return nil }
+      data = bytes
+    }
+    guard let image = thumbnail(data) else { return nil }
+    if let disk {
+      // Preserve a small server JPEG. Normalize large or non-JPEG sources.
+      let jpeg = data.count <= 1024 * 1024 && data.starts(with: [0xff, 0xd8, 0xff])
+      if let bytes = jpeg ? data : image.jpegData(compressionQuality: 0.9) { disk.store(bytes) }
+    }
+    return image
+  }
+}
+
+struct ArtworkImage<Placeholder: View>: View {
+  @EnvironmentObject private var app: Library
+  let art: Artwork
+  @ViewBuilder let placeholder: () -> Placeholder
+  @State private var shown: (key: ArtworkLoader.Key, image: UIImage)?
+
+  var body: some View {
+    let loader = app.artwork
+    let key = loader.key(art)
+    let retained = shown?.key.session == key.session && shown?.key.art == art ? shown?.image : nil
+    ZStack(alignment: .topLeading) {
+      if let image = loader.cached(key) ?? retained {
+        Image(uiImage: image).resizable().scaledToFill()
+      } else {
+        placeholder()
+      }
+    }
+    .task(id: key) {
+      let image = await loader.image(key) { preview in
+        if loader.key(art) == key { shown = (key, preview) }
+      }
+      guard !Task.isCancelled, loader.key(art) == key else { return }
+      shown = image.map { (key, $0) }
+    }
+    .onDisappear { shown = nil }
+  }
+}
+
 struct Cover: View {
   @EnvironmentObject var app: Library
   let b: Book
-  @State private var picture: UIImage?
   var body: some View {
     Color(red: 0.16, green: 0.29, blue: 0.26)
       .aspectRatio(b.audio ? 1 : 2 / 3, contentMode: .fit)
       .overlay(alignment: .topLeading) {
-        if let picture {
-          Image(uiImage: picture).resizable().scaledToFill()
-        } else {
+        ArtworkImage(art: Artwork(b, in: app.shelf)) {
           Text(b.Title).font(.heading(18)).minimumScaleFactor(0.7).lineLimit(4).foregroundStyle(
             .white
           ).padding(12)
@@ -327,25 +404,6 @@ struct Cover: View {
       }
       .clipShape(.rect(cornerRadius: 4))
       .accessibilityHidden(true)
-      .task(id: b.id + String(app.artRevision)) {
-        picture = nil
-        guard let c = app.client else { return }
-        let id = b.id
-        let result = await Task.detached(priority: .utility) { () -> UIImage? in
-          guard let data = try? c.cover(id),
-            let source = CGImageSourceCreateWithData(data as CFData, nil),
-            let small = CGImageSourceCreateThumbnailAtIndex(
-              source, 0,
-              [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1024,
-              ] as CFDictionary)
-          else { return nil }
-          return UIImage(cgImage: small)
-        }.value
-        guard app.client === c, !Task.isCancelled else { return }
-        if c.closed() { app.logout("Your session ended. Sign in again.") } else { picture = result }
-      }
   }
 }
 
@@ -430,7 +488,7 @@ private struct RelatedBooks: View {
         }
         ScrollView(.horizontal, showsIndicators: false) {
           LazyHStack(alignment: .top, spacing: 16) {
-            ForEach(row.Books) { tile in
+            ArtworkTiles(rows: row.Books) { tile in
               if let other = s.book(tile.ID) {
                 Button {
                   app.path.append(.detail(other.id))

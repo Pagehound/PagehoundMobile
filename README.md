@@ -32,6 +32,8 @@ Automatic downloads run while Pagehound is open, idle and on unmetered Wi-Fi. Au
 
 Turn all three off for on-demand use, or turn all three on to save the library as space permits. Turning a switch off keeps existing copies. Choose **Remove** in the same menu to stop using a saved copy. Removed items stay excluded from automatic downloads until you choose Download again. Removing either edition removes that pair’s timing.
 
+On iPhone and iPad, Pagehound loads nearby covers and author portraits as you scroll. With download permission, it automatically keeps up to 512 thumbnails (64 MiB) on this device. Older thumbnails make room for new ones, and book downloads take priority. **Refresh library** checks for changed artwork. Open **Downloads** offline to see saved books with their artwork. Browsing a cover alone doesn’t download the book or add it to the offline library.
+
 If the connection drops while playing or reading a saved book, Pagehound keeps your place on this device. A lost response may mean the server already applied the first save. Retry it in Downloads, then review any newer place. If you were streaming an unsaved audiobook, choose **Open downloads** to switch to your saved books. Check the unsaved time first. Cancel keeps your current session, and **Open without saving** leaves the unconfirmed change behind. The same choice protects you when a save fails as you leave offline mode.
 
 If storage fails, you can still use the server. Try signing in again after freeing space. Removing downloads to repair local storage also discards unsynced places.

@@ -308,6 +308,44 @@ final class FlowTests: XCTestCase {
     }
     element.tap()
   }
+  @MainActor func testCoverScroll() {
+    let app = signIn()
+    func library() {
+      tap(app.buttons["Library"])
+      XCTAssertTrue(app.buttons["Show list"].waitForExistence(timeout: 8))
+    }
+    library()
+    Thread.sleep(forTimeInterval: 2)
+    capture("First rows")
+    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.76))
+    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.39))
+    start.press(forDuration: 0.12, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.15)
+    capture("Next rows")
+    app.swipeUp(velocity: .fast)
+    app.swipeDown(velocity: .fast)
+    app.swipeDown(velocity: .fast)
+    capture("Return to first rows")
+    tap(app.buttons["Refresh library"])
+    XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 10))
+    capture("Refreshed covers")
+    app.terminate()
+    app.launch()
+    library()
+    capture("Relaunched covers")
+    tap(app.buttons["Show list"])
+    app.swipeUp()
+    capture("Scrolled list")
+    app.swipeDown()
+    tap(app.buttons["Authors"])
+    capture("Author art")
+    tap(app.buttons["Series"])
+    capture("Stacked art")
+    tap(app.buttons["Account"])
+    tap(app.buttons["Sign out"])
+    confirmRemoval(app)
+    XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 8))
+  }
+
   @MainActor func testBrowse() throws {
     let app = signIn()
     func hit(_ name: String) { tap(app.buttons[name].firstMatch) }

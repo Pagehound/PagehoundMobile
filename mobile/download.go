@@ -238,7 +238,7 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 			disk.Unlock()
 			return false
 		}
-		if t.done == 0 && !hasRoom(s.root, s.remaining(t)) {
+		if t.done == 0 && !s.roomForBook(s.remaining(t)) {
 			s.notice = noSpace.Error()
 			s.retry = time.Now().Add(30 * time.Second)
 			disk.Unlock()
@@ -371,7 +371,7 @@ func (c *Client) step(s *store, t *transfer) error {
 		return conflict
 	}
 	if fromNetwork {
-		if !hasRoom(s.root, n) {
+		if !s.roomForBook(n) {
 			return noSpace
 		}
 		if os.MkdirAll(dir, 0700) != nil {

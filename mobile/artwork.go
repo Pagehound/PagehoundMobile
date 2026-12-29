@@ -1,0 +1,296 @@
+package mobile
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+const (
+	artBudget = 64 << 20
+	artCount  = 512
+	artMax    = 1 << 20
+)
+
+// The disposable thumbnail store is a sibling of the saved editions. The
+// regular sign-out and account-switch purge owns both. No filename contains
+// a server, book, user or author identifier.
+type artEntry struct {
+	size    int64
+	written time.Time
+}
+type artIndex struct {
+	entries map[string]artEntry
+	bytes   int64
+}
+
+// Scanning/reading pictures should not block the audio range reader. Use
+// disk only to validate ownership and commit individual filesystem changes.
+// Lock order: pictures, c.mu, disk. Never acquire pictures under disk.
+var pictures sync.Mutex
+
+type CachedPicture struct {
+	client   *Client
+	owner    *store
+	id, name string
+	portrait bool
+	revision uint64
+	fresh    bool
+}
+
+func (s *store) artDir() string { return filepath.Join(s.root, "artwork") }
+
+// Call with c.mu and disk held. OpenDownloads clears unavailable mates
+// from the UI catalog, but the manifest still identifies the source pair.
+func (p *CachedPicture) identity() string {
+	c, s := p.client, p.owner
+	if s == nil || c.Closed() || c.unverified.Load() || c.StoragePaused() ||
+		!c.shelf.Download || c.cache.Load() != s || !s.valid(time.Now().Unix()) || p.revision != s.artRevision {
+		return ""
+	}
+	if p.portrait {
+		for _, b := range c.shelf.Items {
+			for _, author := range b.Contributors {
+				if author.ID == p.id {
+					return hashName(encode([]string{s.Scope, "portrait", p.id}))
+				}
+			}
+		}
+		return ""
+	}
+	b := c.shelf.find(p.id)
+	if b == nil {
+		return ""
+	}
+	pair, gen := b.Pair, ""
+	if s.local {
+		saved, ok := s.Books[p.id]
+		if !ok {
+			return ""
+		}
+		pair, gen = saved.Book.Pair, saved.OtherGeneration
+	} else if mate := c.shelf.find(pair); mate != nil {
+		gen = mate.Generation
+	}
+	return hashName(encode([]string{s.Scope, "cover", p.id, b.Generation, pair, gen}))
+}
+
+// Picture is optional. Callers without offline permission still fetch
+// images into memory normally.
+func (c *Client) Picture(id string, portrait bool) *CachedPicture {
+	if !keyPattern.MatchString(id) {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	if s == nil {
+		return nil
+	}
+	p := &CachedPicture{client: c, owner: s, id: id, portrait: portrait, revision: s.artRevision}
+	p.name = p.identity()
+	if p.name == "" {
+		return nil
+	}
+	return p
+}
+
+func (p *CachedPicture) current(action func()) bool {
+	p.client.mu.RLock()
+	defer p.client.mu.RUnlock()
+	disk.Lock()
+	defer disk.Unlock()
+	if p.name != p.identity() {
+		return false
+	}
+	if action != nil {
+		action()
+	}
+	return true
+}
+
+func (p *CachedPicture) path() string { return filepath.Join(p.owner.artDir(), p.name) }
+
+func (p *CachedPicture) Read() []byte {
+	pictures.Lock()
+	defer pictures.Unlock()
+	if !p.current(nil) {
+		return nil
+	}
+	f, err := os.Open(p.path())
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > artMax {
+		return nil
+	}
+	b, err := io.ReadAll(io.LimitReader(f, artMax+1))
+	if err != nil || int64(len(b)) != st.Size() {
+		return nil
+	}
+	since := time.Now().Add(-24 * time.Hour)
+	if marker, err := os.Stat(filepath.Join(p.owner.artDir(), "refresh")); err == nil && marker.ModTime().After(since) {
+		since = marker.ModTime()
+	}
+	if !p.current(func() { p.fresh = p.owner.local || st.ModTime().After(since) && !st.ModTime().After(time.Now()) }) {
+		return nil
+	}
+	return b
+}
+
+func (p *CachedPicture) Fresh() bool { pictures.Lock(); defer pictures.Unlock(); return p.fresh }
+
+// A deliberate library refresh marks old files stale instead of erasing
+// them. They can still be used without connectivity.
+func (c *Client) RefreshPictures() {
+	pictures.Lock()
+	defer pictures.Unlock()
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	if s == nil || s.local || c.Closed() || !s.valid(time.Now().Unix()) {
+		return
+	}
+	s.artRevision++
+	_ = os.WriteFile(filepath.Join(s.artDir(), "refresh"), []byte{1}, 0600)
+}
+
+func scanArt(dir string) *artIndex {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	index := &artIndex{entries: map[string]artEntry{}}
+	for _, f := range files {
+		if !hexDigest.MatchString(f.Name()) {
+			continue
+		}
+		st, err := f.Info()
+		if err != nil {
+			return nil
+		}
+		index.entries[f.Name()] = artEntry{st.Size(), st.ModTime()}
+		index.bytes += st.Size()
+	}
+	return index
+}
+
+func (a *artIndex) forget(name string) {
+	a.bytes -= a.entries[name].size
+	delete(a.entries, name)
+}
+
+func (a *artIndex) room(dir, name string, size int64) bool {
+	for a.bytes-a.entries[name].size+size > artBudget || len(a.entries) >= artCount && a.entries[name].size == 0 {
+		old := ""
+		for k, v := range a.entries {
+			if k != name && (old == "" || v.written.Before(a.entries[old].written)) {
+				old = k
+			}
+		}
+		if old == "" {
+			return false
+		}
+		if err := os.Remove(filepath.Join(dir, old)); err != nil && !os.IsNotExist(err) {
+			return false
+		}
+		a.forget(old)
+	}
+	return true
+}
+
+// Store is called only for successfully decoded thumbnails. Write to a
+// private staging file and recheck the exact session and asset at rename.
+func (p *CachedPicture) Store(data []byte) {
+	if p.owner.local || len(data) == 0 || len(data) > artMax {
+		return
+	}
+	pictures.Lock()
+	defer pictures.Unlock()
+	s := p.owner
+	dir := s.artDir()
+	var tmp *os.File
+	var index *artIndex
+	if !p.current(func() {
+		if !hasRoom(s.root, int64(len(data))) {
+			return
+		}
+		if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+			return
+		}
+		tmp, _ = os.OpenFile(filepath.Join(dir, "new"), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+		index = s.art
+	}) || tmp == nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	_, err := tmp.Write(data)
+	if tmp.Close() != nil || err != nil {
+		return
+	}
+	if index == nil {
+		index = scanArt(dir)
+	}
+	if index == nil {
+		return
+	}
+	p.current(func() {
+		if !index.room(dir, p.name, int64(len(data))) || os.Rename(tmp.Name(), p.path()) != nil {
+			return
+		}
+		index.forget(p.name)
+		index.entries[p.name] = artEntry{int64(len(data)), time.Now()}
+		index.bytes += int64(len(data))
+		s.art = index
+	})
+}
+
+// Fetch uses the regular authorized image routes. On a temporary failure
+// the caller can keep the previously decoded thumbnail. Retire it on a
+// definitive removal instead of showing it forever.
+func (p *CachedPicture) Fetch() []byte {
+	if !p.current(nil) || p.owner.local {
+		return nil
+	}
+	var data []byte
+	var err error
+	if p.portrait {
+		data, err = p.client.Portrait(p.id)
+	} else {
+		data, err = p.client.Cover(p.id)
+	}
+	if err == missing || err == denied || err == gone {
+		pictures.Lock()
+		defer pictures.Unlock()
+		p.current(func() {
+			if os.Remove(p.path()) == nil && p.owner.art != nil {
+				p.owner.art.forget(p.name)
+			}
+		})
+	}
+	if err != nil || !p.current(nil) {
+		return nil
+	}
+	return data
+}
+
+// Called with disk held, only if the usual space check fails. Artwork
+// is disposable. Never touch a downloaded edition or its pinned cover.
+func (s *store) roomForBook(need int64) bool {
+	if hasRoom(s.root, need) {
+		return true
+	}
+	if _, err := os.Stat(s.artDir()); err != nil {
+		return false
+	}
+	s.artRevision++
+	s.art = nil
+	_ = os.RemoveAll(s.artDir())
+	return hasRoom(s.root, need)
+}

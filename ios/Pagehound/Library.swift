@@ -99,6 +99,23 @@ struct Book: Decodable, Identifiable {
     return "In progress"
   }
 }
+// Index once during background decoding. Looking ahead must not scan the
+// whole catalog for every visible cover or each book in a series stack.
+struct BookIndex: Decodable, RandomAccessCollection {
+  private let books: [Book]
+  private let positions: [String: Int]
+  init(from decoder: Decoder) throws {
+    books = try [Book](from: decoder)
+    var result = [String: Int](minimumCapacity: books.count)
+    for (i, book) in books.enumerated() { result[book.id] = i }
+    positions = result
+  }
+  var startIndex: Int { books.startIndex }
+  var endIndex: Int { books.endIndex }
+  subscript(_ i: Int) -> Book { books[i] }
+  func book(_ id: String) -> Book? { positions[id].map { books[$0] } }
+}
+
 struct Shelf: Decodable {
   let Username: String
   let Metadata, Admin, Invite, Upload, Convert, Install, NativeManage, BookmarkNotes, MarkRead: Bool
@@ -106,11 +123,11 @@ struct Shelf: Decodable {
   let Libraries: [Named]?
   let Collections: [CollectionEntry]?
 
-  let Items: [Book]
+  let Items: BookIndex
   let Manage, Analyze, Download: Bool
   var works: [Book] { Items.filter { !$0.audio || $0.Pair.isEmpty } }
   var recordings: [Book] { Items.filter(\.audio).sorted { $0.Place.Updated > $1.Place.Updated } }
-  func book(_ id: String) -> Book? { Items.first { $0.id == id } }
+  func book(_ id: String) -> Book? { Items.book(id) }
   func audio(_ b: Book) -> Book? { b.audio ? b : book(b.Pair) }
   func ebook(_ b: Book) -> Book? { b.audio ? book(b.Pair) : b }
   func recent(_ b: Book) -> Int64 {
@@ -201,12 +218,31 @@ final class Library: ObservableObject {
     }
   }
 
-  @Published private(set) var client: MobileClient?
+  @MainActor private(set) lazy var artwork = ArtworkLoader()
+  @Published private(set) var client: MobileClient? {
+    didSet {
+      MainActor.assumeIsolated {
+        guard let client else {
+          artwork.attach(fetch: nil)
+          return
+        }
+        artwork.attach(fetch: { art, preview in
+          art.load(client, preview: preview)
+        }, checkSession: { [weak self] in
+          if self?.client === client && client.closed() {
+            self?.logout("Your session ended. Sign in again.")
+          }
+        })
+      }
+    }
+  }
   @Published private var pending: MobileClient?
   private var retryUntil: ContinuousClock.Instant?
   var openingLibrary: Bool { pending != nil }
   @Published var revision = 0
-  @Published var artRevision = 0
+  @Published var artRevision = 0 {
+    didSet { MainActor.assumeIsolated { artwork.invalidate() } }
+  }
   @Published var shelf: Shelf? { didSet { revision += 1 } }
   @Published var error = ""
   @Published var busy = false
@@ -625,6 +661,7 @@ final class Library: ObservableObject {
     ) {
       try $0.closeTools()
       try $0.reload()
+      $0.refreshPictures()
     }
   }
   func manage(
@@ -689,7 +726,7 @@ final class Library: ObservableObject {
     }
   }
   func finishTools(_ message: String = "") {
-    guard grant != nil else { return }
+    guard let target = grant?.target else { return }
     toolOwner = nil
     let transfer = upload
     upload = nil
@@ -707,6 +744,9 @@ final class Library: ObservableObject {
       transfer?.close()
       try $0.closeTools()
       try $0.reload()
+      if target.hasPrefix("/covers/") || target.hasPrefix("/portraits/") {
+        $0.refreshPictures()
+      }
     }
   }
   func poll(_ id: String, done: @escaping () -> Void = {}) { run(done: done) { try $0.poll(id) } }
