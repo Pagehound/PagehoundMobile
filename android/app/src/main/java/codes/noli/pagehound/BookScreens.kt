@@ -1,10 +1,13 @@
 package codes.noli.pagehound
 
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -12,9 +15,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.*
@@ -593,6 +602,118 @@ private fun Narration(
 
 @Composable
 internal fun Reader(s: Shelf, b: Book) {
+    val context = LocalContext.current
+    val accessibility =
+        remember(context) { context.getSystemService(AccessibilityManager::class.java) }
+    var assisted by remember(accessibility) { mutableStateOf(accessibility.isEnabled) }
+    DisposableEffect(accessibility) {
+        val listener = AccessibilityManager.AccessibilityStateChangeListener { assisted = it }
+        accessibility.addAccessibilityStateChangeListener(listener)
+        onDispose { accessibility.removeAccessibilityStateChangeListener(listener) }
+    }
+    val pinned = assisted || LocalInputModeManager.current.inputMode == InputMode.Keyboard
+    var showing by remember { mutableStateOf(false) }
+    var interaction by remember { mutableIntStateOf(0) }
+    val touch = { interaction += 1 }
+    val timeout =
+        LocalAccessibilityManager.current?.calculateRecommendedTimeoutMillis(
+            5000L,
+            containsIcons = true,
+            containsText = true,
+            containsControls = true,
+        ) ?: 5000L
+    LaunchedEffect(showing, pinned, app.type.menu, app.playing, interaction, timeout) {
+        if (showing && !pinned && !app.type.menu && app.playing) {
+            delay(timeout)
+            showing = false
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        ReaderPage(
+            s,
+            b,
+            showing || pinned,
+            toggle = { if (!pinned) showing = !showing },
+            scrolling = { showing = false },
+        )
+        if (showing || pinned) {
+            ReaderBar(b, touch)
+            s.books[app.current]?.let { active ->
+                Box(Modifier.align(Alignment.BottomCenter)) { MiniPlayer(active, touch) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderBar(b: Book, touch: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .height(56.dp)
+            .background(colors.surface)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton({ app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        Spacer(Modifier.weight(1f))
+        IconButton({
+            touch()
+            app.type.menu = true
+        }) {
+            Text(
+                "Aa",
+                Modifier.semantics { contentDescription = "Reading options" },
+                fontFamily = display,
+                fontSize = 19.sp,
+            )
+        }
+        if (app.client?.canFollow(b.id) == true) {
+            val marker = app.marker
+            IconButton({
+                touch()
+                app.marker = !marker
+            }) {
+                val ink = if (marker) colors.primary else colors.onSurfaceVariant
+                Canvas(
+                    Modifier.size(24.dp).semantics {
+                        contentDescription = if (marker) "Hide marker" else "Show marker"
+                    }
+                ) {
+                    val stroke = 2.dp.toPx()
+                    for (y in listOf(0.25f, 0.5f, 0.75f)) drawLine(
+                        ink,
+                        Offset(size.width * .36f, size.height * y),
+                        Offset(size.width * (if (y > .7f) .74f else .94f), size.height * y),
+                        stroke,
+                    )
+                    if (marker)
+                        drawLine(
+                            ink,
+                            Offset(size.width * .1f, size.height * .12f),
+                            Offset(size.width * .1f, size.height * .88f),
+                            stroke,
+                        )
+                }
+            }
+        }
+        if (!app.offline)
+            IconButton({
+                touch()
+                app.edit(b.id, "bookmark", spine = app.section, paragraph = app.para)
+            }) {
+                Icon(painterResource(R.drawable.bookmark), "Bookmark page")
+            }
+    }
+}
+
+@Composable
+private fun ReaderPage(
+    s: Shelf,
+    b: Book,
+    controls: Boolean,
+    toggle: () -> Unit,
+    scrolling: () -> Unit,
+) {
     val c = app.client ?: return
     val index = app.section
     val audio = s.audio(b)
@@ -629,6 +750,10 @@ internal fun Reader(s: Shelf, b: Book) {
     if (data == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             if (failed) Action("Retry") { retry++ } else CircularProgressIndicator()
+            if (!controls && failed)
+                IconButton({ app.back() }, Modifier.align(Alignment.TopStart)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                }
         }
         return
     }
@@ -667,8 +792,8 @@ internal fun Reader(s: Shelf, b: Book) {
             else -> reading
         }
     var manual by remember(state) { mutableStateOf(false) }
-    LaunchedEffect(ready, target, line, index) {
-        if (manual || state.isScrollInProgress) return@LaunchedEffect
+    LaunchedEffect(ready, target, line, index, choice.menu) {
+        if (choice.menu || manual || state.isScrollInProgress) return@LaunchedEffect
         if (ready && target >= 0) {
             if (target != index) {
                 app.para = line
@@ -679,6 +804,7 @@ internal fun Reader(s: Shelf, b: Book) {
                     state.layoutInfo.visibleItemsInfo.none {
                         it.index == line &&
                             it.offset >= 0 &&
+                            it.offset <= state.layoutInfo.viewportEndOffset / 5 &&
                             it.offset + it.size <= state.layoutInfo.viewportEndOffset
                     }
                 )
@@ -692,7 +818,10 @@ internal fun Reader(s: Shelf, b: Book) {
         remember(state) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    if (source == NestedScrollSource.UserInput) manual = true
+                    if (source == NestedScrollSource.UserInput && available.y != 0f) {
+                        manual = true
+                        scrolling()
+                    }
                     return Offset.Zero
                 }
             }
@@ -710,11 +839,26 @@ internal fun Reader(s: Shelf, b: Book) {
                 }
             }
     }
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+    val tap by rememberUpdatedState(toggle)
+    BoxWithConstraints(
+        Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { tap() } },
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        // LazyList's first visible index excludes the leading padding.
+        // Cue jumps, manual saves and restored places all use this line.
+        val clearance =
+            with(LocalDensity.current) {
+                56.dp + (choice.size * if (choice.wide) 1.92 else 1.58).sp.toDp()
+            }
+        val narrated = audio != null && audio.id == app.current && c.canFollow(b.id)
+        val readingLine =
+            if (narrated) (maxHeight * 0.18f).coerceIn(clearance, maxOf(180.dp, clearance))
+            else clearance
         LazyColumn(
             Modifier.widthIn(max = choice.width.dp).fillMaxWidth().nestedScroll(input),
             state,
-            contentPadding = PaddingValues(20.dp),
+            contentPadding =
+                PaddingValues(start = 20.dp, end = 20.dp, top = readingLine, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             items(rows.length()) { i ->
@@ -774,10 +918,13 @@ internal fun Reader(s: Shelf, b: Book) {
 }
 
 @Composable
-private fun Toggle() {
+private fun Toggle(touched: () -> Unit = {}) {
     val ink = colors.onPrimary
     FilledIconButton(
-        { if (app.playing) app.service?.pause() else app.service?.resume() },
+        {
+            touched()
+            if (app.playing) app.service?.pause() else app.service?.resume()
+        },
         Modifier.size(48.dp),
     ) {
         if (app.playing)
@@ -794,14 +941,18 @@ private fun Toggle() {
 }
 
 @Composable
-private fun Skip(forward: Boolean) {
+private fun Skip(forward: Boolean, touched: () -> Unit = {}) {
     val label = if (forward) "Forward 15 seconds" else "Back 15 seconds"
     IconButton(
-        { app.service?.seek(app.at + if (forward) 15 else -15) },
+        {
+            touched()
+            app.service?.seek(app.at + if (forward) 15 else -15)
+        },
         Modifier.clearAndSetSemantics {
             contentDescription = label
             role = Role.Button
             onClick {
+                touched()
                 app.service?.seek(app.at + if (forward) 15 else -15)
                 true
             }
@@ -827,7 +978,7 @@ private fun Timestamp(value: String) =
     )
 
 @Composable
-internal fun MiniPlayer(b: Book) {
+internal fun MiniPlayer(b: Book, touched: () -> Unit = {}) {
     Row(
         Modifier.fillMaxWidth()
             .background(colors.surfaceVariant)
@@ -843,9 +994,9 @@ internal fun MiniPlayer(b: Book) {
             Text(b.title, fontFamily = display, maxLines = 1)
             Timestamp(time(app.at) + " of " + time(b.duration))
         }
-        Skip(false)
-        Toggle()
-        Skip(true)
+        Skip(false, touched)
+        Toggle(touched)
+        Skip(true, touched)
     }
 }
 

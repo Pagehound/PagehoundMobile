@@ -290,7 +290,7 @@ private fun Pagehound() {
                         val active = s.books[app.current]
                         val back = { app.back() }
                         BackHandler(app.route != "home" || app.browser.stack.isNotEmpty(), back)
-                        if (app.route != "home")
+                        if (app.route != "home" && app.route != "read")
                             Row(
                                 pad.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -303,31 +303,6 @@ private fun Pagehound() {
                                 if (app.route == "tools") {
                                     if (!app.toolBusy) Action("Done") { app.finishTools() }
                                 }
-                                if (app.route == "read" && b != null) {
-                                    IconButton({ app.type.menu = true }) {
-                                        Text(
-                                            "Aa",
-                                            Modifier.semantics {
-                                                contentDescription = "Reading options"
-                                            },
-                                            fontFamily = display,
-                                            fontSize = 19.sp,
-                                        )
-                                    }
-                                    if (app.client?.canFollow(b.id) == true)
-                                        Action(if (app.marker) "Hide marker" else "Show marker") {
-                                            app.marker = !app.marker
-                                        }
-                                    if (!app.offline)
-                                        Action("Bookmark") {
-                                            app.edit(
-                                                b.id,
-                                                "bookmark",
-                                                spine = app.section,
-                                                paragraph = app.para,
-                                            )
-                                        }
-                                }
                             }
                         Box(
                             Modifier.weight(1f).fillMaxWidth(),
@@ -338,7 +313,7 @@ private fun Pagehound() {
                                 app.route == "appearance" -> app.appearance.Screen()
                                 app.route == "book" && b != null ->
                                     key(b.id) { Details(s, b, panel) { panel = it } }
-                                app.route == "read" && b != null -> Reader(s, b)
+                                app.route == "read" && b != null -> key(b.id) { Reader(s, b) }
                                 app.route == "player" && active != null -> PlayerScreen(s, active)
                                 app.route == "account" -> Account(s)
                                 app.route == "administration" -> Administration(s)
@@ -346,7 +321,8 @@ private fun Pagehound() {
                                 else -> Browser(s)
                             }
                         }
-                        if (active != null && app.route != "player") MiniPlayer(active)
+                        if (active != null && app.route != "player" && app.route != "read")
+                            MiniPlayer(active)
                         if (app.route == "home") Destinations()
                     }
             }

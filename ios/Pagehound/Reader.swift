@@ -47,13 +47,16 @@ private struct TransportButtons: View {
   @Environment(\.palette) private var palette
   @ObservedObject var audio: Audio
   var expanded = false
+  var touched: () -> Void = {}
   var body: some View {
     Button {
+      touched()
       audio.skip(-15)
     } label: {
       Image(systemName: "gobackward.15").frame(width: 44, height: 44)
     }.accessibilityLabel("Back 15 seconds")
     Button {
+      touched()
       audio.toggle()
     } label: {
       Image(systemName: audio.playing ? "pause.fill" : "play.fill")
@@ -63,6 +66,7 @@ private struct TransportButtons: View {
         .foregroundStyle(palette.paper).background(palette.spruce, in: Circle())
     }.accessibilityLabel(audio.playing ? "Pause" : "Play")
     Button {
+      touched()
       audio.skip(15)
     } label: {
       Image(systemName: "goforward.15").frame(width: 44, height: 44)
@@ -75,6 +79,7 @@ struct MiniPlayer: View {
   @EnvironmentObject var app: Library
   let s: Shelf
   @ObservedObject var audio: Audio
+  var touched: () -> Void = {}
   var body: some View {
     if let b = s.book(audio.current) {
       HStack(spacing: 8) {
@@ -87,7 +92,7 @@ struct MiniPlayer: View {
               .foregroundStyle(.secondary)
           }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         }.buttonStyle(.plain)
-        TransportButtons(audio: audio)
+        TransportButtons(audio: audio, touched: touched)
       }.padding(.horizontal, 20).padding(.vertical, 8).background(palette.wash)
     }
   }
@@ -248,6 +253,15 @@ struct Narration: View {
 struct Reader: View {
   @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
+  @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+  @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.layoutDirection) private var direction
+  @State private var waiting = false
+  @State private var keyboard = false
+  @State private var showing = false
+  @State private var interaction = 0
+  let s: Shelf
   let b: Book
   @ObservedObject var audio: Audio
   let c: MobileClient
@@ -265,53 +279,73 @@ struct Reader: View {
     guard audio.playing, c.canFollow(b.id), audio.current == b.Pair else { return -1 }
     return Int(c.cue(b.Pair, seconds: audio.at))
   }
+  private var pinned: Bool { voiceOver || switchControl || keyboard }
+  private var controls: Bool { showing || pinned || failed }
+  private var hideAfter: Int? {
+    showing && !pinned && !options && audio.playing && !failed ? interaction : nil
+  }
+  private func touch() { interaction += 1 }
+  private func toggleControls() {
+    if voiceOver || switchControl { return }
+    if keyboard {
+      keyboard = false
+      showing = false
+      return
+    }
+    showing.toggle()
+    touch()
+  }
   private var requestID: String { "\(b.MapID)-\(index)-\(retry)" }
   var body: some View {
-    Group {
-      if let page {
-        ScrollView {
-          LazyVStack(alignment: .leading, spacing: 16) {
-            ForEach(page.Rows.indices, id: \.self) { i in
-              Text(page.Rows[i]).font(app.type.font(page.Publisher)).lineSpacing(
-                app.type.wide ? 14 : 8
-              )
-              .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
-              .overlay(alignment: .leading) {
-                if app.marker && page.Ready && cue == index * 100001 + i {
-                  Rectangle().fill(palette.spruce).frame(width: 3)
-                }
-              }.id(i)
-            }
-          }.scrollTargetLayout()
-          footer(page)
+    GeometryReader { size in
+      ZStack {
+        palette.paper.ignoresSafeArea()
+        if let page {
+          text(page, size: size.size)
+        } else if failed {
+          Button("Retry") { retry += 1 }
+        } else {
+          ProgressView()
         }
-        .scrollPosition(id: $visible, anchor: .top)
-        .simultaneousGesture(DragGesture().onChanged { _ in manual = true })
-        .onChange(of: visible) { _, next in
-          guard manual, let next, page.Rows.indices.contains(next) else { return }
-          paragraph = next
-          scheduleSave()
-        }
-        .onChange(of: cue, initial: true) { _, value in
-          guard page.Ready, value >= 0 else { return }
-          let spine = value / 100001
-          let row = value % 100001
-          manual = false
-          paragraph = row
-          if spine != index {
-            self.page = nil
-            index = spine
-          } else if page.Rows.indices.contains(row) {
-            visible = row
-          }
-        }.frame(maxWidth: CGFloat(app.type.width)).padding(.horizontal, 20)
-      } else if failed {
-        Button("Retry") { retry += 1 }
-      } else {
-        ProgressView()
       }
+      .overlay(alignment: .top) {
+        if controls || (page == nil && waiting) { tools }
+      }
+      .overlay(alignment: .bottom) {
+        if controls { MiniPlayer(s: s, audio: audio, touched: touch) }
+      }
+      // A hidden navigation bar disables the standard leading-edge swipe.
+      .simultaneousGesture(
+        DragGesture(minimumDistance: 24).onEnded { drag in
+          let rtl = direction == .rightToLeft
+          let start = rtl ? size.size.width - drag.startLocation.x : drag.startLocation.x
+          let travel = drag.translation.width * (rtl ? -1 : 1)
+          guard start <= 24, travel > max(64, size.size.width * 0.18),
+            abs(drag.translation.height) < travel * 0.55, case .reader = app.path.last
+          else { return }
+          dismiss()
+        })
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.paper)
+    .task(id: page == nil) {
+      waiting = false
+      guard page == nil else { return }
+      do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+      if !Task.isCancelled { waiting = true }
+    }
+    .toolbar(.hidden, for: .navigationBar)
+    .onKeyPress { key in
+      if key.key == .escape {
+        dismiss()
+        return .handled
+      }
+      keyboard = true
+      return .ignored
+    }
+    .task(id: hideAfter) {
+      guard hideAfter != nil else { return }
+      do { try await Task.sleep(for: .seconds(5)) } catch { return }
+      if !Task.isCancelled && hideAfter != nil { showing = false }
+    }
     .sheet(isPresented: $options) {
       if let page {
         ReaderOptions(page: page, b: b, index: index) { part, row in
@@ -329,22 +363,6 @@ struct Reader: View {
           }
         }
       }
-    }
-    .toolbar {
-      Button {
-        options = true
-      } label: {
-        Image(systemName: "textformat.size")
-      }.accessibilityLabel("Reading options").disabled(page == nil)
-      if c.canFollow(b.id) {
-        Button(app.marker ? "Hide marker" : "Show marker") { app.marker.toggle() }
-      }
-      Button {
-        app.edit(b, "bookmark", spine: index, paragraph: paragraph)
-      } label: {
-        Image(systemName: "bookmark")
-      }
-      .accessibilityLabel("Bookmark page").disabled(page == nil || app.offline)
     }
     .task(id: requestID) {
       failed = false
@@ -376,6 +394,104 @@ struct Reader: View {
       }
     }
   }
+  private var tools: some View {
+    HStack(spacing: 8) {
+      Button {
+        dismiss()
+      } label: {
+        Image(systemName: "chevron.backward").frame(width: 44, height: 44)
+      }.accessibilityLabel("Back")
+      Spacer(minLength: 0)
+      Button {
+        touch()
+        options = true
+      } label: {
+        Image(systemName: "textformat.size").frame(width: 44, height: 44)
+      }.accessibilityLabel("Reading options").disabled(page == nil)
+      if c.canFollow(b.id) {
+        Button {
+          touch()
+          app.marker.toggle()
+        } label: {
+          HStack(spacing: 3) {
+            Rectangle().frame(width: 2, height: 18).opacity(app.marker ? 1 : 0)
+            Image(systemName: "text.alignleft").font(.system(size: 16))
+          }.frame(width: 44, height: 44)
+        }.accessibilityLabel(app.marker ? "Hide marker" : "Show marker")
+      }
+      Button {
+        touch()
+        app.edit(b, "bookmark", spine: index, paragraph: paragraph)
+      } label: {
+        Image(systemName: "bookmark").frame(width: 44, height: 44)
+      }.accessibilityLabel("Bookmark page").disabled(page == nil || app.offline)
+    }.font(.system(size: 20)).padding(.horizontal, 12).frame(height: 56)
+      .background(palette.paper)
+  }
+
+  // Both scroll restoration and the first visible row use the same inset.
+  // The toolbar and transport overlay this viewport and never resize it.
+  private func text(_ page: Page, size: CGSize) -> some View {
+    let clearance = 56 + CGFloat(app.type.size) * (app.type.wide ? 1.95 : 1.6)
+    let narrated = audio.current == b.Pair && c.canFollow(b.id)
+    let line = narrated ? min(180, max(clearance, size.height * 0.18)) : clearance
+    let active = page.Ready ? cue : -1
+    return ScrollView {
+      VStack(spacing: 0) {
+        LazyVStack(alignment: .leading, spacing: 16) {
+          ForEach(page.Rows.indices, id: \.self) { i in
+            Text(page.Rows[i]).font(app.type.font(page.Publisher)).lineSpacing(
+              app.type.wide ? 14 : 8
+            )
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12)
+            .overlay(alignment: .leading) {
+              if app.marker && active == index * 100001 + i {
+                Rectangle().fill(palette.spruce).frame(width: 3).accessibilityIdentifier(
+                  "Current paragraph")
+              }
+            }.id(i)
+          }
+        }.scrollTargetLayout()
+          .contentShape(Rectangle()).onTapGesture { toggleControls() }
+          .accessibilityAction(named: showing ? "Hide controls" : "Show controls") {
+            toggleControls()
+          }
+        footer(page)
+      }
+      .frame(maxWidth: CGFloat(app.type.width)).padding(.horizontal, 20)
+      .frame(maxWidth: .infinity, minHeight: max(0, size.height - line - 88), alignment: .top)
+      .background { Color.clear.contentShape(Rectangle()).onTapGesture { toggleControls() } }
+    }
+    .focusable()
+    .contentMargins(.top, line, for: .scrollContent)
+    .contentMargins(.bottom, 88, for: .scrollContent)
+    .scrollPosition(id: $visible, anchor: .top)
+    .onScrollPhaseChange { _, phase in
+      if phase == .interacting {
+        manual = true
+        showing = false
+      } else if phase == .idle && manual {
+        manual = false
+        if let visible, page.Rows.indices.contains(visible), paragraph != visible {
+          paragraph = visible
+          scheduleSave()
+        }
+      }
+    }
+    .onChange(of: options ? -1 : active, initial: true) { _, value in
+      guard value >= 0, !manual else { return }
+      let spine = value / 100001
+      let row = value % 100001
+      paragraph = row
+      if spine != index {
+        self.page = nil
+        index = spine
+      } else if page.Rows.indices.contains(row), visible != row {
+        visible = row
+      }
+    }
+  }
+
   func scheduleSave() {
     pending?.cancel()
     let s = index

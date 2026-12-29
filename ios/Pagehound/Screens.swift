@@ -67,7 +67,8 @@ private struct Shell: View {
           case .reader(let id, let spine, let paragraph, let jump):
             if let b = shelf.book(id), let c = app.client {
               Reader(
-                b: b, audio: app.audio, c: c, index: spine, paragraph: paragraph, saveJump: jump)
+                s: shelf, b: b, audio: app.audio, c: c, index: spine, paragraph: paragraph,
+                saveJump: jump)
             }
           }
         }
@@ -96,7 +97,11 @@ private struct Shell: View {
       }
     }
     .safeAreaInset(edge: .bottom, spacing: 0) {
-      if let shelf = app.shelf, app.path.last != .player { MiniPlayer(s: shelf, audio: app.audio) }
+      switch app.path.last {
+      case .player, .reader: EmptyView()
+      default:
+        if let shelf = app.shelf { MiniPlayer(s: shelf, audio: app.audio) }
+      }
     }
     .statusBarPaper(palette.paper)
     .foregroundStyle(palette.ink)

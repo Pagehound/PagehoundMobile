@@ -30,6 +30,64 @@ final class FlowTests: XCTestCase {
     if button.waitForExistence(timeout: 2) { button.tap() }
   }
 
+  @MainActor func revealReader(_ app: XCUIApplication) {
+    let tools = app.buttons["Reading options"].firstMatch
+    if !tools.exists {
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.32)).tap()
+    }
+    XCTAssertTrue(tools.waitForExistence(timeout: 3))
+  }
+
+  @MainActor func testReadingFocus() {
+    let app = signIn()
+    tap(app.buttons["Bracken"].firstMatch)
+    tap(app.buttons["Read with narration"].firstMatch)
+    let choice = app.buttons["Start at listening position"]
+    if choice.waitForExistence(timeout: 1) { choice.tap() }
+    let paragraph = app.staticTexts.matching(
+      NSPredicate(format: "label BEGINSWITH 'The sand was still wet'")
+    ).firstMatch
+    XCTAssertTrue(paragraph.waitForExistence(timeout: 8))
+    Thread.sleep(forTimeInterval: 0.6)
+    capture("Reading focus")
+    let tools = app.buttons["Reading options"].firstMatch
+    XCTAssertFalse(tools.exists)
+    XCTAssertFalse(app.buttons["Pause"].exists)
+    let top = paragraph.frame.minY
+    paragraph.tap()
+    XCTAssertTrue(tools.waitForExistence(timeout: 3))
+    XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 3))
+    XCTAssertEqual(paragraph.frame.minY, top, accuracy: 1)
+    XCTAssertGreaterThanOrEqual(top - tools.frame.maxY, 24)
+    capture("Reader controls")
+    XCTAssertTrue(tools.waitForNonExistence(timeout: 8))
+    XCTAssertFalse(app.buttons["Pause"].exists)
+    revealReader(app)
+    tap(app.buttons["Pause"].firstMatch)
+    tap(app.buttons["Reading options"].firstMatch)
+    tap(app.buttons["Low tide"].firstMatch)
+    let second = app.staticTexts["Low tide"].firstMatch
+    XCTAssertTrue(second.waitForExistence(timeout: 5))
+    XCTAssertGreaterThanOrEqual(second.frame.minY - tools.frame.maxY, 24)
+    capture("Next section")
+    let line = second.frame.minY
+    for _ in 0..<10 {
+      second.tap()
+      XCTAssertFalse(tools.exists)
+      second.tap()
+      XCTAssertTrue(tools.exists)
+      XCTAssertEqual(second.frame.minY, line, accuracy: 1)
+    }
+    app.swipeUp()
+    XCTAssertFalse(tools.exists)
+    capture("Manual reading")
+    Thread.sleep(forTimeInterval: 1)
+    let first = app.coordinate(withNormalizedOffset: .init(dx: 0.003, dy: 0.48))
+    let end = app.coordinate(withNormalizedOffset: .init(dx: 0.88, dy: 0.49))
+    first.press(forDuration: 0.1, thenDragTo: end)
+    XCTAssertTrue(app.buttons["Book options"].firstMatch.waitForExistence(timeout: 5))
+  }
+
   @MainActor func testDownloads() throws {
     let app = signIn()
     tap(app.buttons["Account"])
@@ -71,6 +129,8 @@ final class FlowTests: XCTestCase {
     Thread.sleep(forTimeInterval: 0.75)
     capture("Offline details")
     tap(app.buttons["Read with narration"])
+    XCTAssertTrue(app.staticTexts["High tide"].firstMatch.waitForExistence(timeout: 8))
+    revealReader(app)
     XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 12))
     XCTAssertTrue(app.staticTexts["High tide"].firstMatch.waitForExistence(timeout: 8))
     capture("Offline narration")
@@ -202,6 +262,8 @@ final class FlowTests: XCTestCase {
     hit("Cancel")
     back()
     hit("Read")
+    XCTAssertTrue(app.staticTexts["High tide"].firstMatch.waitForExistence(timeout: 8))
+    revealReader(app)
     tap(app.buttons["Reading options"])
     shot("Contents")
     hit("Text")
@@ -371,6 +433,7 @@ final class FlowTests: XCTestCase {
     }
     XCTAssertTrue(app.staticTexts["High tide"].waitForExistence(timeout: 8))
     capture("Narration")
+    revealReader(app)
     if app.buttons["Show marker"].exists { app.buttons["Show marker"].tap() }
     app.buttons["Hide marker"].tap()
     app.buttons["Pause"].tap()
@@ -381,6 +444,8 @@ final class FlowTests: XCTestCase {
     app.buttons["Play"].tap()
     XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 8))
     app.swipeUp()
+    Thread.sleep(forTimeInterval: 0.9)
+    revealReader(app)
     // The second section starts at 25s. A real scroll maps to track two
     // around 42s, then a periodic observation runs before the final pause.
     let moved = app.buttons.matching(
@@ -391,10 +456,12 @@ final class FlowTests: XCTestCase {
     let advanced = app.buttons.matching(
       NSPredicate(format: "label CONTAINS ' of ' AND label CONTAINS '1:0'")
     ).firstMatch
-    XCTAssertTrue(advanced.waitForExistence(timeout: 23))
+    Thread.sleep(forTimeInterval: 17)
+    revealReader(app)
+    XCTAssertTrue(advanced.waitForExistence(timeout: 4))
     app.buttons["Pause"].tap()
     capture("After autosave and pause")
-    app.navigationBars.buttons.firstMatch.tap()
+    tap(app.buttons["Back"].firstMatch)
     app.navigationBars.buttons.firstMatch.tap()
     app.buttons["Account"].tap()
     app.buttons["Sign out"].tap()
