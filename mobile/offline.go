@@ -441,6 +441,22 @@ func CanOpenDownloads(dir string) bool {
 	return err == nil && !s.Locked && s.Last <= now+60 && now < s.Until && len(s.Books) > 0
 }
 
+// MaySkipRemovalPrompt must fail closed. A damaged or inaccessible index
+// cannot prove there are no saved books or unsynced reading places.
+func MaySkipRemovalPrompt(dir string) bool {
+	disk.Lock()
+	defer disk.Unlock()
+	s, err := readStore(dir)
+	if err != nil {
+		return false
+	}
+	if s.Scope == "" {
+		_, err = os.Stat(s.root)
+		return os.IsNotExist(err)
+	}
+	return !s.Locked && len(s.Books) == 0 && len(s.Pending) == 0
+}
+
 func SavedCount(dir string) int {
 	disk.Lock()
 	defer disk.Unlock()

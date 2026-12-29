@@ -83,6 +83,8 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         app.expireRetry()
         app.checkSignIn()
+        if (app.restoring && app.openingLibrary && !app.needsPermission &&
+            !app.busy && app.confirming == null) app.retryLibrary()
     }
 
     override fun onStop() {

@@ -268,3 +268,87 @@ func TestUnverifiedNeverSendsCredentials(t *testing.T) {
 	}
 	c.Close()
 }
+
+func TestActiveLeaseSurvivesTransientAuthErrors(t *testing.T) {
+	for _, mode := range []string{"proxy", "partialRefresh", "partialCatalog"} {
+		t.Run(mode, func(t *testing.T) {
+			c := testClient(t, func(path, _, _, _, _ string) (*Reply, error) {
+				if path == "catalog" {
+					if mode == "partialCatalog" {
+						return ok("{}")
+					}
+					return &Reply{Code: 401}, nil
+				}
+				if path != "refresh" {
+					t.Fatal(path)
+				}
+				if mode == "proxy" {
+					return &Reply{Code: 403}, nil
+				}
+				return ok("{}")
+			})
+			testShelf(c)
+			v := &testVault{}
+			s := NewSessions(v, t.TempDir())
+			if err := c.EnableDownloads(s.dir); err != nil {
+				t.Fatal(err)
+			}
+			s.Remember(c)
+			before := v.data
+			want := invalid
+			if mode == "proxy" {
+				want = offline
+			}
+			if err := c.Reload(); err != want || c.Closed() || c.AccessEnded() || v.data != before || c.CheckAccess() != nil {
+				t.Fatal("lost the live lease or login", err)
+			}
+		})
+	}
+}
+
+func TestUncertainStorageNeedsConfirmation(t *testing.T) {
+	dir := t.TempDir()
+	if !MaySkipRemovalPrompt(dir) {
+		t.Fatal("unexpected files")
+	}
+	if err := os.Mkdir(storeRoot(dir), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if MaySkipRemovalPrompt(dir) {
+		t.Fatal("missing manifest")
+	}
+	if err := os.WriteFile(storeRoot(dir)+"/index", []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if MaySkipRemovalPrompt(dir) {
+		t.Fatal("unreadable manifest")
+	}
+}
+
+func TestSignOutAfterIdle(t *testing.T) {
+	s, v := savedSession(t)
+	calls := 0
+	c, err := Restore(s, fixture(func(path, _, token, _, _ string) (*Reply, error) {
+		if path == "info" {
+			return ok("{" + account + "}")
+		}
+		calls++
+		switch {
+		case calls == 1 && path == "logout" && token == "first":
+			return &Reply{Code: 401}, nil
+		case calls == 2 && path == "refresh":
+			return ok("{" + account + `,"accessToken":"second","refreshToken":"other"}`)
+		case calls == 3 && path == "logout" && token == "second":
+			return ok("{}")
+		}
+		t.Fatal("unexpected logout request", path)
+		return nil, invalid
+	}))
+	if err != nil || c.verifyServer() != nil || s.Forget() != nil {
+		t.Fatal("couldn't forget session")
+	}
+	c.Close()
+	if calls != 3 || v.data != "" {
+		t.Fatal("unexpected sign-out state")
+	}
+}

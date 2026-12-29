@@ -180,6 +180,8 @@ final class Library: ObservableObject {
         }
         self.busy = false
         if let failure {
+          // A temporarily unavailable Keychain may still hold our login.
+          self.remembered = true
           self.recovery = failure
         } else if let incoming {
           self.remembered = true
@@ -231,9 +233,11 @@ final class Library: ObservableObject {
     guard !busy else { return }
     let login = epoch
     Task { @MainActor in
-      let (files, count) = await DeviceStorage.summary()
+      let (empty, count) = await Task.detached {
+        (MobileMaySkipRemovalPrompt(DeviceStorage.root.path), MobileUnsyncedCount(DeviceStorage.root.path))
+      }.value
       guard self.epoch == login, !busy else { return }
-      if files == 0 && count == 0 && client?.storagePaused() != true {
+      if empty && count == 0 && client?.storagePaused() != true {
         logout(erase: true)
         return
       }
@@ -316,6 +320,9 @@ final class Library: ObservableObject {
     if active {
       expireRetry()
       checkSignIn()
+      if activeScenes.isEmpty && restoring && pending != nil && !busy && !confirmExit {
+        retryLibrary()
+      }
     }
     if active { activeScenes.insert(id) } else { activeScenes.remove(id) }
     syncAppearance()

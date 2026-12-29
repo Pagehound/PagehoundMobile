@@ -235,6 +235,9 @@ func (c *Client) walkCatalog() error {
 			}
 			return err
 		}
+		if !page.identity.complete() {
+			return invalid
+		}
 		if page.identity != c.sessionInfo().identity {
 			c.endSession()
 			return expired

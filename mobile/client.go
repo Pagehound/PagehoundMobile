@@ -34,6 +34,11 @@ type identity struct {
 	Generation                int64
 	Version                   int
 }
+
+func (id identity) complete() bool {
+	return id.Product != "" && id.Version > 0 && id.Generation > 0 && id.Instance != "" && id.UserID != ""
+}
+
 type session struct {
 	identity
 	AccessToken, RefreshToken string
@@ -166,7 +171,7 @@ func (c *Client) close(revoke bool) {
 		}
 		s.mu.Unlock()
 	}
-	token := c.login.AccessToken
+	login := c.login
 	c.login = session{}
 	c.auth.Unlock()
 	if c.transport != nil {
@@ -176,10 +181,16 @@ func (c *Client) close(revoke bool) {
 	c.shelf = library{}
 	c.active = nil
 	c.mu.Unlock()
-	if revoke && token != "" && !c.unverified.Load() {
+	if revoke && login.AccessToken != "" && !c.unverified.Load() {
 		ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
-		c.fetch(ctx, "/v1/logout", "{}", token, "", "", 1024)
+		if _, err := c.fetch(ctx, "/v1/logout", "{}", login.AccessToken, "", "", 1024); err == expired {
+			// Sign-out can follow a long idle period. Revoke with a fresh bearer,
+			// without ever publishing or saving the replacement session.
+			if next, err := c.rotate(ctx, login); err == nil {
+				c.fetch(ctx, "/v1/logout", "{}", next.AccessToken, "", "", 1024)
+			}
+		}
 	}
 	c.http.CloseIdleConnections()
 }
@@ -280,6 +291,26 @@ func (c *Client) endSession() {
 	c.Disconnect()
 }
 
+func (c *Client) rotate(ctx context.Context, previous session) (session, error) {
+	var next session
+	err := c.publicContext(ctx, "refresh", map[string]string{"refreshToken": previous.RefreshToken}, &next)
+	// Pagehound uses 401 for rejected refreshes. A proxy 403 here says
+	// nothing about access to the catalog or a specific downloaded file.
+	if err == denied {
+		return session{}, offline
+	}
+	if err != nil {
+		return session{}, err
+	}
+	if !next.identity.complete() || next.AccessToken == "" || next.RefreshToken == "" {
+		return session{}, invalid
+	}
+	if next.identity != previous.identity {
+		return session{}, expired
+	}
+	return next, nil
+}
+
 func (c *Client) renew(token string) (err error) {
 	c.auth.Lock()
 	defer func() {
@@ -305,13 +336,9 @@ func (c *Client) renew(token string) (err error) {
 	// A detach must not cancel a rotation the server may have committed.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	var next session
-	err = c.publicContext(ctx, "refresh", map[string]string{"refreshToken": c.login.RefreshToken}, &next)
+	next, err := c.rotate(ctx, c.login)
 	if err != nil {
 		return err
-	}
-	if next.identity != c.login.identity || next.AccessToken == "" || next.RefreshToken == "" {
-		return expired
 	}
 	c.login = next
 	if s := c.sessions; s != nil {

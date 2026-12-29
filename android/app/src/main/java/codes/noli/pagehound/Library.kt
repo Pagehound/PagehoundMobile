@@ -202,6 +202,7 @@ internal object Library {
             } catch (e: Exception) {
                 if (attempt == epoch) {
                     busy = false
+                    remembered = true
                     recovery = "Couldn’t open your saved sign-in. Unlock your device and try again."
                 }
             }
@@ -222,12 +223,12 @@ internal object Library {
         if (busy) return
         val attempt = epoch
         scope.launch {
-            val (files, count) =
+            val (empty, count) =
                 withContext(Dispatchers.IO) {
-                    Mobile.savedCount(directory).toInt() to Mobile.unsyncedCount(directory).toInt()
+                    Mobile.maySkipRemovalPrompt(directory) to Mobile.unsyncedCount(directory).toInt()
                 }
             if (attempt != epoch || busy) return@launch
-            if (files + count == 0 && client?.storagePaused() != true) logout(erase = true)
+            if (empty && count == 0 && client?.storagePaused() != true) logout(erase = true)
             else confirming = count
         }
     }
@@ -625,7 +626,9 @@ internal object Library {
                 service?.changed()
             } catch (e: Exception) {
                 if (attempt != epoch) return@launch
-                if (restoring && !c.closed()) {
+                // A failure while attaching downloads deliberately detached the
+                // temporary client. Retry from the still-valid saved login.
+                if (restoring && (pending == null || !c.closed())) {
                     busy = false
                     recovery = e.message ?: "Couldn’t reach Pagehound. Try again."
                 } else logout(e.message ?: "Couldn’t load the library.")
