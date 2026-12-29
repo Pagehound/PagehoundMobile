@@ -177,7 +177,7 @@ struct DownloadPanel: View {
       }
     }
     if d.Offline {
-      Button("Sign in to sync") { app.leaveDownloads() }
+      Button(app.reconnectLabel) { app.leaveDownloads() }
     } else if d.Count > 0 {
       Button("Open downloads") { app.useDownloads() }
     }

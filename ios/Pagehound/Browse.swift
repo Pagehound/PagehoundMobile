@@ -120,7 +120,8 @@ struct Masthead: View {
         Button("Account settings") { app.path.append(.account) }
         if app.shelf?.Download == true { Button("Downloads") { app.path.append(.downloads) } }
         if app.offline {
-          Button("Sign in to sync") { app.leaveDownloads() }
+          Button(app.reconnectLabel) { app.leaveDownloads() }
+          Button("Sign out") { app.requestExit() }
         } else {
           Button("Appearance") { app.path.append(.appearance) }
           Button("Sign out") { app.requestExit() }

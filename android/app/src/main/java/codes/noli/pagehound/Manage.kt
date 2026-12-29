@@ -556,12 +556,11 @@ internal fun Account(s: Shelf) {
             SelectionAddress()
             if (s.download || app.client?.storagePaused() == true)
                 AccountLink("Downloads") { app.showDownloads() }
-            if (app.offline) Action("Sign in to sync") { app.leaveDownloads() }
-            else
-                FlowRow {
-                    Action("Appearance") { app.route = "appearance" }
-                    Action("Sign out") { app.requestExit() }
-                }
+            FlowRow {
+                if (app.offline) Action(app.reconnectLabel) { app.leaveDownloads() }
+                else Action("Appearance") { app.route = "appearance" }
+                Action("Sign out") { app.requestExit() }
+            }
         }
         if (app.offline) return@LazyColumn
         item {

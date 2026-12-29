@@ -460,7 +460,8 @@ struct Account: View {
           }
         }
         if app.offline {
-          Button("Sign in to sync") { app.leaveDownloads() }
+          Button(app.reconnectLabel) { app.leaveDownloads() }
+          Button("Sign out") { app.requestExit() }
         } else {
           HStack {
             Button("Appearance") { app.path.append(.appearance) }

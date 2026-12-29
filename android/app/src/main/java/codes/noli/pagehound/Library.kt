@@ -1,5 +1,9 @@
 package codes.noli.pagehound
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.*
 import java.util.concurrent.TimeUnit
@@ -141,20 +145,89 @@ internal object Library {
     var speed by mutableFloatStateOf(1f)
     var route by mutableStateOf("home")
     var directory = ""
+    private var sessions: mobile.Sessions? = null
+    private var closing: Job? = null
+    var restoring by mutableStateOf(false)
+        private set
+    var recovery by mutableStateOf("")
+        private set
+    var needsPermission by mutableStateOf(false)
+        private set
+    private var remembered by mutableStateOf(false)
+    val reconnectLabel get() = if (remembered) "Reconnect" else "Sign in to sync"
+
+    // Both a trusted media controller and the phone can start this process.
+    fun start(context: Context) {
+        if (sessions != null || directory.isNotEmpty()) return
+        application = context.applicationContext
+        directory = context.noBackupFilesDir.absolutePath
+        sessions = Mobile.newSessions(SignInStore(directory), directory)
+        restore(context.applicationContext)
+    }
+
+    private fun restore(context: Context) {
+        val store = sessions ?: return
+        if (busy || client != null || pending != null) return
+        val attempt = epoch
+        restoring = true
+        busy = true
+        error = ""
+        recovery = ""
+        scope.launch {
+            try {
+                closing?.join()
+                if (attempt != epoch) return@launch
+                val c = withContext(Dispatchers.IO) { Mobile.restore(store, Network()) }
+                if (attempt != epoch) {
+                    withContext(Dispatchers.IO) { c?.disconnect() }
+                    return@launch
+                }
+                if (c == null) {
+                    busy = false
+                    remembered = false
+                    restoring = false
+                    return@launch
+                }
+                remembered = true
+                pending = c
+                if (Build.VERSION.SDK_INT >= 37 &&
+                    context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) !=
+                        PackageManager.PERMISSION_GRANTED &&
+                    withContext(Dispatchers.IO) { localServer(c.server()) }
+                ) {
+                    needsPermission = true
+                    recovery = "Allow nearby devices to reconnect to your local Pagehound server."
+                    busy = false
+                } else openLibrary(c)
+            } catch (e: Exception) {
+                if (attempt == epoch) {
+                    busy = false
+                    recovery = "Couldn’t open your saved sign-in. Unlock your device and try again."
+                }
+            }
+        }
+    }
+
+    fun checkSignIn() {
+        if (sessions?.saveFailed() == true)
+            error = "Couldn’t save your sign-in. You may need to sign in again next time."
+    }
+    private var application: Context? = null
     val offline
         get() = client?.offline() == true
 
     var confirming by mutableStateOf<Int?>(null)
 
     fun requestExit() {
-        val c = client ?: return
+        if (busy) return
+        val attempt = epoch
         scope.launch {
             val (files, count) =
                 withContext(Dispatchers.IO) {
                     Mobile.savedCount(directory).toInt() to Mobile.unsyncedCount(directory).toInt()
                 }
-            if (client !== c) return@launch
-            if (files + count == 0 && !c.storagePaused()) logout(erase = true)
+            if (attempt != epoch || busy) return@launch
+            if (files + count == 0 && client?.storagePaused() != true) logout(erase = true)
             else confirming = count
         }
     }
@@ -199,7 +272,7 @@ internal object Library {
                         withContext(Dispatchers.IO) { c.close() }
                         return@withLock
                     }
-                    logout()
+                    logout(detach = true)
                     client = c
                     shelf = list
                     service?.changed()
@@ -221,8 +294,10 @@ internal object Library {
         scope.launch {
             ordered.withLock {
                 if (client !== c) return@withLock
-                if (c.accessEnded() || discard || c.canLeaveLibrary()) logout(message)
-                else {
+                if (c.accessEnded() || discard || c.canLeaveLibrary()) {
+                    logout(message, detach = true)
+                    if (remembered) application?.let { restore(it) }
+                } else {
                     busy = false
                     confirmSwitch = true
                 }
@@ -470,9 +545,29 @@ internal object Library {
         if (SystemClock.elapsedRealtime() >= deadline) logout("Sign in again to load your library.")
     }
 
+    fun pauseRestore() {
+        val c = pending ?: return
+        if (!restoring || !busy) return
+        pending = null
+        val attempt = ++epoch
+        scope.launch {
+            withContext(Dispatchers.IO) { c.disconnect() }
+            if (attempt == epoch) {
+                busy = false
+                recovery = "Library loading paused."
+            }
+        }
+    }
+
     fun retryLibrary() {
         expireRetry()
-        if (!busy) pending?.let { openLibrary(it) }
+        if (busy) return
+        needsPermission = false
+        error = ""
+        recovery = ""
+        val c = pending
+        if (c != null) openLibrary(c)
+        else if (restoring) application?.let { restore(it) }
     }
 
     private fun openLibrary(c: Client) {
@@ -488,6 +583,10 @@ internal object Library {
                 if (attempt != epoch || pending !== c) return@launch
                 busy = false
                 if (listing == null) {
+                    if (restoring) {
+                        recovery = "Your library is still updating. Try again in a moment."
+                        return@launch
+                    }
                     retryUntil = SystemClock.elapsedRealtime() + 300_000L
                     scope.launch {
                         delay(300_000L)
@@ -497,21 +596,26 @@ internal object Library {
                 }
                 // The cancelable login ended at the epoch check above.
                 // Do not touch another account's downloads before then.
+                val resumed = restoring
                 pending = null
                 busy = true
                 withContext(Dispatchers.IO) {
                     try {
                         c.enableDownloads(directory)
+                        if (!resumed) sessions?.remember(c)
                     } catch (e: Exception) {
-                        c.close()
+                        if (resumed) c.disconnect() else c.close()
                         throw e
                     }
                 }
                 if (attempt != epoch) {
-                    withContext(Dispatchers.IO) { c.close() }
+                    withContext(Dispatchers.IO) { c.disconnect() }
                     return@launch
                 }
                 busy = false
+                restoring = false
+                remembered = sessions != null
+                checkSignIn()
                 if (c.storagePaused())
                     error =
                         "Downloads are paused. You can still stream. Check Downloads in Account."
@@ -520,12 +624,39 @@ internal object Library {
                 shelf = listing
                 service?.changed()
             } catch (e: Exception) {
-                if (attempt == epoch) logout(e.message ?: "Couldn’t load the library.")
+                if (attempt != epoch) return@launch
+                if (restoring && !c.closed()) {
+                    busy = false
+                    recovery = e.message ?: "Couldn’t reach Pagehound. Try again."
+                } else logout(e.message ?: "Couldn’t load the library.")
             }
         }
     }
 
-    fun logout(reason: String = "", erase: Boolean = false) {
+    fun logout(reason: String = "", erase: Boolean = false, detach: Boolean = false) {
+        if (erase) {
+            if (busy) return
+            busy = true
+            confirming = null
+            val attempt = epoch
+            scope.launch {
+                val issue = withContext(Dispatchers.IO) {
+                    runCatching { sessions?.forget() }.exceptionOrNull()
+                }
+                if (epoch != attempt) return@launch
+                if (issue != null) {
+                    busy = false
+                    error = "Couldn’t remove your saved sign-in. Try signing out again."
+                } else reset(reason, erase = true, detach = false)
+            }
+        } else reset(reason, erase = false, detach = detach)
+    }
+
+    private fun reset(reason: String, erase: Boolean, detach: Boolean) {
+        if (!detach) remembered = false
+        restoring = false
+        recovery = ""
+        needsPermission = false
         confirming = null
         confirmSwitch = false
         toolBusy = false
@@ -562,16 +693,20 @@ internal object Library {
         route = "home"
         service?.changed()
         if (erase) busy = true
-        scope.launch(Dispatchers.IO) {
+        val previous = closing
+        closing = scope.launch(Dispatchers.IO) {
+            previous?.join()
             if (erase) {
-                val issue = runCatching { old?.eraseDownloads() }.exceptionOrNull()
+                val issue = runCatching {
+                    sessions?.removeDownloads() ?: old?.eraseDownloads()
+                }.exceptionOrNull()
                 withContext(Dispatchers.Main) {
                     busy = false
                     if (issue != null) error = "Couldn’t remove downloads."
                 }
             }
             transfer?.close()
-            old?.close()
+            if (detach) old?.disconnect() else old?.close()
         }
     }
 

@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        app.directory = noBackupFilesDir.absolutePath
+        app.start(this)
         enableEdgeToEdge()
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0)
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         app.expireRetry()
+        app.checkSignIn()
     }
 
     override fun onStop() {
@@ -264,27 +265,27 @@ private fun Pagehound() {
                         },
                     )
                 }
+                app.confirming?.let { n ->
+                    AlertDialog(
+                        onDismissRequest = { app.confirming = null },
+                        title = { Text("Sign out and remove downloads?") },
+                        text = { if (n > 0) Text("Unsynced places will be lost.") },
+                        confirmButton = {
+                            Action("Sign out and remove downloads") {
+                                app.logout(erase = true)
+                            }
+                        },
+                        dismissButton = {
+                            Action(if (n > 0 && s != null) "Review places" else "Cancel") {
+                                app.confirming = null
+                                if (n > 0 && s != null) app.showDownloads()
+                            }
+                        },
+                    )
+                }
                 if (s == null) SignIn()
                 else
                     key(app.client) {
-                        app.confirming?.let { n ->
-                            AlertDialog(
-                                onDismissRequest = { app.confirming = null },
-                                title = { Text("Sign out and remove downloads?") },
-                                text = { if (n > 0) Text("Unsynced places will be lost.") },
-                                confirmButton = {
-                                    Action("Sign out and remove downloads") {
-                                        app.logout(erase = true)
-                                    }
-                                },
-                                dismissButton = {
-                                    Action(if (n > 0) "Review places" else "Cancel") {
-                                        app.confirming = null
-                                        if (n > 0) app.showDownloads()
-                                    }
-                                },
-                            )
-                        }
                         val b = s.books[app.selected]
                         var panel by remember(b?.id, app.route) { mutableStateOf("") }
                         val active = s.books[app.current]
@@ -354,7 +355,10 @@ private fun SignIn() {
     }
     val localPermission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) submit()
+            if (app.restoring) {
+                checking = false
+                if (granted) app.retryLibrary()
+            } else if (granted) submit()
             else {
                 checking = false
                 pass = ""
@@ -410,6 +414,29 @@ private fun SignIn() {
             )
             Heading("Pagehound", 42)
             val field = Modifier.fillMaxWidth()
+            if (app.restoring) {
+                if (app.busy) {
+                    LinearProgressIndicator(field)
+                    Text("Opening your library…")
+                    var slow by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) {
+                        delay(6000)
+                        slow = true
+                    }
+                    if (slow && app.openingLibrary)
+                        TextButton({ app.pauseRestore() }, field) { Text("Stop loading") }
+                } else {
+                    Text(app.recovery)
+                    Button({
+                        if (app.needsPermission && Build.VERSION.SDK_INT >= 37)
+                            localPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+                        else app.retryLibrary()
+                    }, field.heightIn(min = 48.dp)) { Text("Retry") }
+                    SavedSignIn(reconnecting = true)
+                    TextButton({ app.requestExit() }, field) { Text("Sign out") }
+                }
+                return@form
+            }
             if (app.openingLibrary || app.busy) {
                 if (app.busy) {
                     LinearProgressIndicator(field)

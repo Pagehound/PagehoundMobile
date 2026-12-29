@@ -1,10 +1,20 @@
 import XCTest
 
 final class FlowTests: XCTestCase {
-  @MainActor func submitLogin() -> XCUIApplication {
+  @MainActor func freshLaunch() -> XCUIApplication {
     continueAfterFailure = false
     let app = XCUIApplication()
     app.launch()
+    if !app.textFields["Server"].waitForExistence(timeout: 2) {
+      tap(app.buttons["Account"])
+      tap(app.buttons["Sign out"])
+      confirmRemoval(app)
+    }
+    return app
+  }
+
+  @MainActor func submitLogin() -> XCUIApplication {
+    let app = freshLaunch()
     let server = app.textFields["Server"]
     XCTAssertTrue(server.waitForExistence(timeout: 10))
     server.tap()
@@ -176,6 +186,16 @@ final class FlowTests: XCTestCase {
     capture("Saved editions")
     app.terminate()
     app.launch()
+    tap(app.buttons["Account"])
+    tap(app.buttons["Downloads"])
+    tap(app.buttons["Open downloads"].firstMatch)
+    XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 10))
+    tap(app.buttons["Account"])
+    tap(app.buttons["Reconnect"])
+    XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 12))
+    XCTAssertFalse(app.staticTexts["Offline"].exists)
+    tap(app.buttons["Account"])
+    tap(app.buttons["Downloads"])
     tap(app.buttons["Open downloads"].firstMatch)
     XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 10))
     capture("Offline library")
@@ -197,6 +217,24 @@ final class FlowTests: XCTestCase {
     tap(app.buttons["Done"])
   }
 
+  @MainActor func testStaySignedIn() {
+    let app = signIn()
+    for _ in 0..<2 {
+      app.terminate()
+      app.launch()
+      XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 12))
+      XCTAssertFalse(app.secureTextFields["Password"].exists)
+    }
+    tap(app.buttons["Account"])
+    tap(app.buttons["Sign out"])
+    confirmRemoval(app)
+    XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 8))
+    app.terminate()
+    app.launch()
+    XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 8))
+    XCTAssertFalse(app.buttons["Account"].exists)
+  }
+
   @MainActor func testCatalogRecovery() {
     let app = submitLogin()
     let retry = app.buttons["Retry library"]
@@ -214,9 +252,7 @@ final class FlowTests: XCTestCase {
   }
 
   @MainActor func testSignInFieldsAndSeries() {
-    continueAfterFailure = false
-    let app = XCUIApplication()
-    app.launch()
+    let app = freshLaunch()
     let server = app.textFields["Server"]
     XCTAssertTrue(server.waitForExistence(timeout: 10))
     capture("Sign in")

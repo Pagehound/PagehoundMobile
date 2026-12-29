@@ -168,6 +168,11 @@ func (c *Client) Reload() error {
 // OpenLibrary is only for an authenticated, unpublished client. An empty
 // string means the catalog is still changing. Even an empty shelf is JSON.
 func (c *Client) OpenLibrary() (string, error) {
+	if c.unverified.Load() {
+		if err := c.verifyServer(); err != nil {
+			return "", err
+		}
+	}
 	if err := c.Reload(); err != nil {
 		if err == gone && !c.Closed() {
 			return "", nil
@@ -201,7 +206,7 @@ func (c *Client) load() error {
 		}
 		select {
 		case <-c.ctx.Done():
-			return expired
+			return cancelled
 		case <-time.After(delay):
 		}
 	}
@@ -231,8 +236,7 @@ func (c *Client) walkCatalog() error {
 			return err
 		}
 		if page.identity != c.sessionInfo().identity {
-			c.lockDownloads()
-			c.Close()
+			c.endSession()
 			return expired
 		}
 		if n == 0 {

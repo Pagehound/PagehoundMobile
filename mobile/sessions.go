@@ -1,0 +1,172 @@
+package mobile
+
+import (
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+)
+
+// LoginVault is implemented by the native Keychain / Keystore adapter.
+// Load returns empty only for a missing record. Store("") removes the record.
+// Never include exception text from the platform in a user-facing error.
+type LoginVault interface {
+	LoadLogin() (string, error)
+	StoreLogin(record string) bool
+	RefreshActivity(active bool)
+}
+
+type savedLogin struct {
+	Origin  string
+	Session session
+}
+
+// Sessions is shared by every scene and media controller in one app process.
+// Only its current owner may rotate or invalidate the saved login. Lock order
+// is Client.auth, Sessions.mu, disk. No network operations under Sessions.mu.
+type Sessions struct {
+	vault   LoginVault
+	dir     string
+	mu      sync.Mutex
+	owner   *Client
+	problem atomic.Bool
+}
+
+var vaultUnavailable = errors.New("Couldn’t open the saved sign-in. Unlock your device and try again.")
+
+func NewSessions(vault LoginVault, dir string) *Sessions {
+	return &Sessions{vault: vault, dir: dir}
+}
+
+// Restore reads local secure storage only. OpenLibrary performs the server
+// check before any credentials are sent or any account data is published.
+func Restore(s *Sessions, transport Transport) (*Client, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owner != nil {
+		return nil, vaultUnavailable
+	}
+	data, err := s.vault.LoadLogin()
+	if err != nil {
+		return nil, vaultUnavailable
+	}
+	if data == "" {
+		return nil, nil
+	}
+	var saved savedLogin
+	err = json.Unmarshal([]byte(data), &saved)
+	base, originErr := origin(saved.Origin)
+	a := saved.Session
+	if err != nil || originErr != nil || base != saved.Origin || a.Product != "Pagehound" || a.Version != 1 || a.Instance == "" || a.Generation <= 0 || a.UserID == "" || a.AccessToken == "" || a.RefreshToken == "" {
+		if !s.vault.StoreLogin("") {
+			return nil, vaultUnavailable
+		}
+		return nil, nil
+	}
+	c := newClient(base, transport)
+	c.login = a
+	c.sessions = s
+	c.unverified.Store(true)
+	s.owner = c
+	return c, nil
+}
+
+func (c *Client) verifyServer() error {
+	var id identity
+	if err := c.public("info", nil, &id); err != nil {
+		return err
+	}
+	if id.Instance == "" || id.Version == 0 || id.Product == "" || id.Generation <= 0 {
+		return invalid
+	}
+	expected := c.sessionInfo().identity
+	id.UserID = expected.UserID
+	if id != expected {
+		c.endSession()
+		return expired
+	}
+	c.unverified.Store(false)
+	return nil
+}
+
+// Remember is called only after a new login has a complete decoded catalog
+// and has taken ownership of this device's downloads.
+func (s *Sessions) Remember(c *Client) {
+	c.auth.Lock()
+	defer c.auth.Unlock()
+	if c.Closed() || c.login.RefreshToken == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c.sessions = s
+	s.owner = c
+	s.saveLocked(c)
+}
+
+func (s *Sessions) saveLocked(c *Client) {
+	if s.owner != c {
+		return
+	}
+	data := encode(savedLogin{c.origin, c.login})
+	if s.vault.StoreLogin(data) || s.vault.StoreLogin(data) {
+		s.problem.Store(false)
+		return
+	}
+	// A rotated refresh token has no further use. Leave the live login usable.
+	s.vault.StoreLogin("")
+	s.problem.Store(true)
+}
+
+func (s *Sessions) SaveFailed() bool { return s.problem.Swap(false) }
+
+// Forget fences late refresh responses before the interface confirms sign-out.
+func (s *Sessions) Forget() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.vault.StoreLogin("") {
+		return errors.New("Couldn’t remove your saved sign-in. Try signing out again.")
+	}
+	s.owner = nil
+	s.problem.Store(false)
+	return nil
+}
+
+// RemoveDownloads is for a confirmed sign-out, even from the restore screen
+// before a client owns the local library.
+func (s *Sessions) RemoveDownloads() error {
+	if !filepath.IsAbs(s.dir) {
+		return storageError
+	}
+	disk.Lock()
+	defer disk.Unlock()
+	return (&store{root: storeRoot(s.dir)}).purge()
+}
+
+func (c *Client) invalidateLocked() {
+	s := c.sessions
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.owner != c {
+		return
+	}
+	// A cold restore may be rejected before EnableDownloads claims a cache.
+	disk.Lock()
+	if local, err := readStore(s.dir); err == nil && local.Scope == c.login.identity.scope(c.origin) {
+		local.claim()
+		local.lock()
+	}
+	disk.Unlock()
+	s.owner = nil
+	if !s.vault.StoreLogin("") {
+		s.problem.Store(true)
+	}
+}
+
+func (who identity) scope(origin string) string {
+	return hashName(encode([]any{origin, who.Instance, who.Generation, who.UserID}))
+}

@@ -244,7 +244,7 @@ func TestSessionAndRouteDenial(t *testing.T) {
 			if path == "refresh" && !deniedRefresh {
 				return ok("{" + account + `,"accessToken":"second","refreshToken":"new"}`)
 			}
-			if token == "first" && path != "logout" {
+			if path == "refresh" || token == "first" && path != "logout" {
 				return &Reply{Code: 401}, nil
 			}
 			return &Reply{Code: 403}, nil
@@ -254,7 +254,11 @@ func TestSessionAndRouteDenial(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := c.request("/v1/manage", "{}", "", "", 128)
-		if err != denied || c.Closed() != deniedRefresh || c.AccessEnded() != deniedRefresh {
+		want := denied
+		if deniedRefresh {
+			want = expired
+		}
+		if err != want || c.Closed() != deniedRefresh || c.AccessEnded() != deniedRefresh {
 			t.Fatalf("refresh denied %v, err %v, closed %v", deniedRefresh, err, c.Closed())
 		}
 	}

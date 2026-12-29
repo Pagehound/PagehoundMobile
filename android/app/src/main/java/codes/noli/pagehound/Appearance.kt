@@ -258,6 +258,7 @@ internal fun WatchAppearance() {
         if (c != null)
             owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (isActive) {
+                    app.checkSignIn()
                     app.appearance.refresh()
                     delay(30000)
                 }

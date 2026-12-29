@@ -72,8 +72,9 @@ internal fun DownloadWorker() {
 }
 
 @Composable
-internal fun SavedSignIn() {
+internal fun SavedSignIn(reconnecting: Boolean = false) {
     var count by remember { mutableIntStateOf(0) }
+    var canOpen by remember { mutableStateOf(false) }
     var pending by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
         val summary =
@@ -81,12 +82,14 @@ internal fun SavedSignIn() {
                 Mobile.savedCount(app.directory).toInt() to
                     Mobile.unsyncedCount(app.directory).toInt()
             }
+        canOpen = withContext(Dispatchers.IO) { Mobile.canOpenDownloads(app.directory) }
         count = summary.first
         pending = summary.second
     }
     if (count > 0) {
-        OutlinedButton({ app.useDownloads() }, Modifier.fillMaxWidth()) { Text("Open downloads") }
-        Hint(
+        if (canOpen)
+            OutlinedButton({ app.useDownloads() }, Modifier.fillMaxWidth()) { Text("Open downloads") }
+        if (!reconnecting) Hint(
             "Signing in to another account removes these downloads" +
                 if (pending > 0) " and any unsynced places." else "."
         )
@@ -213,7 +216,7 @@ internal fun DownloadPanel(id: String) {
                     }
                 }
             }
-            if (local) Action("Sign in to sync") { app.leaveDownloads() }
+            if (local) Action(app.reconnectLabel) { app.leaveDownloads() }
             else if (d.getInt("Count") > 0) Action("Open downloads") { app.useDownloads() }
         } else Heading("On this device", 22)
         if (d.optString("Notice").isNotBlank()) Hint(d.getString("Notice"))

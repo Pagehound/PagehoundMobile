@@ -274,7 +274,7 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 		return denied
 	}
 	who := c.sessionInfo().identity
-	scope := hashName(encode([]any{c.origin, who.Instance, who.Generation, who.UserID}))
+	scope := who.scope(c.origin)
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.shelf.byID == nil {
@@ -433,6 +433,14 @@ func (s *store) complete(b edition) bool {
 }
 
 // Available before login. No server, account or book data appears on this screen.
+func CanOpenDownloads(dir string) bool {
+	disk.Lock()
+	defer disk.Unlock()
+	s, err := readStore(dir)
+	now := time.Now().Unix()
+	return err == nil && !s.Locked && s.Last <= now+60 && now < s.Until && len(s.Books) > 0
+}
+
 func SavedCount(dir string) int {
 	disk.Lock()
 	defer disk.Unlock()

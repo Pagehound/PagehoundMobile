@@ -149,6 +149,56 @@ final class Library: ObservableObject {
       try? fm.removeItem(at: file)
     }
   }
+  private let sessions = MobileNewSessions(SignInStore(), DeviceStorage.root.path)!
+  private var started = false
+  @Published private(set) var restoring = false
+  @Published private(set) var recovery = ""
+  @Published private(set) var remembered = false
+  var reconnectLabel: String { remembered ? "Reconnect" : "Sign in to sync" }
+
+  func start() {
+    guard !started else { return }
+    started = true
+    restore()
+  }
+
+  private func restore() {
+    guard client == nil, pending == nil, !busy else { return }
+    busy = true
+    restoring = true
+    recovery = ""
+    error = ""
+    let login = epoch
+    serial.async {
+      var issue: NSError?
+      let incoming = MobileRestore(self.sessions, nil, &issue)
+      let failure = issue?.localizedDescription
+      DispatchQueue.main.async {
+        guard self.epoch == login else {
+          DispatchQueue.global().async { incoming?.disconnect() }
+          return
+        }
+        self.busy = false
+        if let failure {
+          self.recovery = failure
+        } else if let incoming {
+          self.remembered = true
+          self.pending = incoming
+          self.openLibrary(incoming)
+        } else {
+          self.remembered = false
+          self.restoring = false
+        }
+      }
+    }
+  }
+
+  func checkSignIn() {
+    if sessions.saveFailed() {
+      error = "Couldn’t save your sign-in. You may need to sign in again next time."
+    }
+  }
+
   @Published private(set) var client: MobileClient?
   @Published private var pending: MobileClient?
   private var retryUntil: ContinuousClock.Instant?
@@ -178,11 +228,12 @@ final class Library: ObservableObject {
   @Published var confirmExit = false
   @Published var pendingCount = 0
   func requestExit() {
-    guard let c = client else { return }
+    guard !busy else { return }
+    let login = epoch
     Task { @MainActor in
       let (files, count) = await DeviceStorage.summary()
-      guard self.client === c else { return }
-      if files == 0 && count == 0 && !c.storagePaused() {
+      guard self.epoch == login, !busy else { return }
+      if files == 0 && count == 0 && client?.storagePaused() != true {
         logout(erase: true)
         return
       }
@@ -211,7 +262,8 @@ final class Library: ObservableObject {
       DispatchQueue.main.async {
         guard self.client === c else { return }
         if ready || c.accessEnded() {
-          self.logout(message)
+          self.logout(message, detach: true)
+          if self.remembered { self.restore() }
         } else {
           self.busy = false
           self.confirmSwitch = true
@@ -250,7 +302,7 @@ final class Library: ObservableObject {
           self.error = failure ?? "Couldn’t open downloads."
           return
         }
-        self.logout()
+        self.logout(detach: true)
         self.client = c
         self.shelf = listing
         self.syncAppearance()
@@ -261,7 +313,10 @@ final class Library: ObservableObject {
   // UIKit owns the window scenes, including a separate CarPlay scene. Poll
   // only while at least one reader window is active, once per process.
   func setActive(_ id: String, _ active: Bool) {
-    if active { expireRetry() }
+    if active {
+      expireRetry()
+      checkSignIn()
+    }
     if active { activeScenes.insert(id) } else { activeScenes.remove(id) }
     syncAppearance()
   }
@@ -273,6 +328,7 @@ final class Library: ObservableObject {
     guard !activeScenes.isEmpty, client != nil, !offline else { return }
     appearance.refresh()
     appearanceTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+      self?.checkSignIn()
       self?.appearance.refresh()
     }
   }
@@ -315,10 +371,26 @@ final class Library: ObservableObject {
     }
   }
 
+  func pauseRestore() {
+    guard restoring, busy, let c = pending else { return }
+    pending = nil
+    let login = epoch
+    DispatchQueue.global().async {
+      c.disconnect()
+      DispatchQueue.main.async {
+        guard self.epoch == login else { return }
+        self.busy = false
+        self.recovery = "Library loading paused."
+      }
+    }
+  }
+
   func retryLibrary() {
     expireRetry()
-    guard let pending, !busy else { return }
-    openLibrary(pending)
+    guard !busy else { return }
+    error = ""
+    recovery = ""
+    if let pending { openLibrary(pending) } else if restoring { restore() }
   }
 
   private func openLibrary(_ c: MobileClient) {
@@ -338,6 +410,10 @@ final class Library: ObservableObject {
         self.busy = false
         switch result {
         case .success(nil):
+          if self.restoring {
+            self.recovery = "Your library is still updating. Try again in a moment."
+            return
+          }
           self.retryUntil = ContinuousClock.now + .seconds(300)
           DispatchQueue.main.asyncAfter(deadline: .now() + 300) { [weak self] in
             self?.expireRetry()
@@ -345,6 +421,7 @@ final class Library: ObservableObject {
         case .success(let listing?):
           // Only a still-current, completely decoded login can take ownership
           // of this device. The cancel action is gone during this commit.
+          let resumed = self.restoring
           self.pending = nil
           self.busy = true
           self.serial.async {
@@ -354,12 +431,16 @@ final class Library: ObservableObject {
               } else {
                 try c.storageUnavailable(DeviceStorage.root.path)
               }
+              if !resumed { self.sessions.remember(c) }
               DispatchQueue.main.async {
                 guard self.epoch == login else {
-                  c.close()
+                  DispatchQueue.global().async { c.disconnect() }
                   return
                 }
                 self.busy = false
+                self.restoring = false
+                self.remembered = true
+                self.checkSignIn()
                 self.client = c
                 self.readPreferences()
                 self.shelf = listing
@@ -370,20 +451,57 @@ final class Library: ObservableObject {
                 self.syncAppearance()
               }
             } catch {
-              c.close()
+              if resumed { c.disconnect() } else { c.close() }
               DispatchQueue.main.async {
-                if self.epoch == login { self.logout(error.localizedDescription) }
+                guard self.epoch == login else { return }
+                if resumed {
+                  self.busy = false
+                  self.recovery = error.localizedDescription
+                } else {
+                  self.logout(error.localizedDescription)
+                }
               }
             }
           }
         case .failure(let error):
-          self.logout(error.localizedDescription)
+          if self.restoring && !c.closed() {
+            self.recovery = error.localizedDescription
+          } else {
+            self.logout(error.localizedDescription)
+          }
         }
       }
     }
   }
 
-  func logout(_ message: String = "", erase: Bool = false) {
+  func logout(_ message: String = "", erase: Bool = false, detach: Bool = false) {
+    if erase {
+      guard !busy else { return }
+      busy = true
+      let login = epoch
+      serial.async {
+        do {
+          try self.sessions.forget()
+          DispatchQueue.main.async {
+            if self.epoch == login { self.reset(message, erase: true, detach: false) }
+          }
+        } catch {
+          DispatchQueue.main.async {
+            guard self.epoch == login else { return }
+            self.busy = false
+            self.error = error.localizedDescription
+          }
+        }
+      }
+      return
+    }
+    reset(message, erase: false, detach: detach)
+  }
+
+  private func reset(_ message: String, erase: Bool, detach: Bool) {
+    if !detach { remembered = false }
+    restoring = false
+    recovery = ""
     let transfer = upload
     upload = nil
     transfer?.stop()
@@ -412,7 +530,7 @@ final class Library: ObservableObject {
     serial.async {
       if erase {
         do {
-          try old?.eraseDownloads()
+          try self.sessions.removeDownloads()
           DispatchQueue.main.async { self.busy = false }
         } catch {
           DispatchQueue.main.async {
@@ -422,7 +540,7 @@ final class Library: ObservableObject {
         }
       }
       transfer?.close()
-      old?.close()
+      if detach { old?.disconnect() } else { old?.close() }
     }
   }
 

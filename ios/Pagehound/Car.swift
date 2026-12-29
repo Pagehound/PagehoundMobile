@@ -3,7 +3,15 @@ import Combine
 import SwiftUI
 
 @main
-final class Application: UIResponder, UIApplicationDelegate {}
+final class Application: UIResponder, UIApplicationDelegate {
+  func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil
+  ) -> Bool {
+    Library.shared.start()
+    return true
+  }
+}
 
 final class PhoneScene: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?

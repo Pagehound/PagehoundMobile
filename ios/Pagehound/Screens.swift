@@ -124,7 +124,9 @@ private struct Shell: View {
       isPresented: $app.confirmExit, titleVisibility: .visible
     ) {
       Button("Sign out and remove downloads", role: .destructive) { app.logout(erase: true) }
-      if app.pendingCount > 0 { Button("Review places") { app.path.append(.downloads) } }
+      if app.pendingCount > 0 && app.client != nil {
+        Button("Review places") { app.path.append(.downloads) }
+      }
       Button("Cancel", role: .cancel) {}
     }
     .alert(
@@ -161,6 +163,8 @@ private struct SignIn: View {
   @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
   @State private var saved = 0
+  @State private var canOpen = false
+  @State private var slow = false
   @State private var unsynced = 0
   @State private var server = ""
   @State private var user = ""
@@ -201,7 +205,32 @@ private struct SignIn: View {
           Image("Hound").resizable().frame(width: 96, height: 96).clipShape(.rect(cornerRadius: 20))
             .accessibilityHidden(true)
           Text("Pagehound").font(.heading(42)).padding(.bottom, 8)
-          if app.openingLibrary || app.busy {
+          if app.restoring {
+            if app.busy {
+              ProgressView("Opening your library…").frame(maxWidth: .infinity)
+                .task {
+                  slow = false
+                  try? await Task.sleep(for: .seconds(6))
+                  if !Task.isCancelled { slow = true }
+                }
+              if slow && app.openingLibrary {
+                Button("Stop loading") { app.pauseRestore() }.frame(maxWidth: .infinity)
+              }
+            } else {
+              Text(app.recovery)
+              Button {
+                app.retryLibrary()
+              } label: {
+                Text("Retry").frame(maxWidth: .infinity)
+              }
+              .buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
+              .buttonBorderShape(.capsule).controlSize(.large)
+              if canOpen {
+                Button("Open downloads") { app.useDownloads() }.frame(maxWidth: .infinity)
+              }
+              Button("Sign out") { app.requestExit() }.frame(maxWidth: .infinity)
+            }
+          } else if app.openingLibrary || app.busy {
             if app.busy {
               ProgressView(app.openingLibrary ? "Loading your library…" : "Signing in…")
                 .frame(maxWidth: .infinity)
@@ -220,8 +249,10 @@ private struct SignIn: View {
             }
           } else {
             if saved > 0 {
-              Button("Open downloads") { app.useDownloads() }.buttonStyle(.bordered).controlSize(
-                .large)
+              if canOpen {
+                Button("Open downloads") { app.useDownloads() }.buttonStyle(.bordered).controlSize(
+                  .large)
+              }
               Text(
                 "Signing in to another account removes these downloads\(unsynced>0 ? " and any unsynced places" : "")."
               ).font(.footnote).foregroundStyle(.secondary)
@@ -263,8 +294,10 @@ private struct SignIn: View {
     }.task(id: app.busy) {
       guard !app.busy else { return }
       let count = await DeviceStorage.summary()
+      let available = await Task.detached { MobileCanOpenDownloads(DeviceStorage.root.path) }.value
       guard !Task.isCancelled else { return }
       (saved, unsynced) = count
+      canOpen = available
     }
   }
   private struct Field: TextFieldStyle {

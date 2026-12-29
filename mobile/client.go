@@ -1,4 +1,4 @@
-// Package mobile implements the process-local Pagehound v1 session.
+// Package mobile implements the Pagehound v1 client.
 // A Client belongs to one login and is never recycled.
 package mobile
 
@@ -46,6 +46,8 @@ type Client struct {
 	http         *http.Client
 	auth         sync.Mutex
 	login        session
+	sessions     *Sessions
+	unverified   atomic.Bool
 	closed       atomic.Bool
 	writes       sync.Mutex
 	timeline     int64 // assigned while holding writes, scoped to this login
@@ -61,6 +63,7 @@ type Client struct {
 }
 
 var (
+	cancelled  = errors.New("Connection closed.")
 	invalid    = errors.New("Pagehound returned unexpected data. Refresh the library.")
 	offline    = errors.New("Couldn’t reach Pagehound. Check the server address and connection.")
 	expired    = errors.New("Your session ended. Sign in again.")
@@ -88,13 +91,17 @@ func Connect(address, name, password string, transport Transport) (*Client, erro
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	c := &Client{origin: base, transport: transport, ctx: ctx, stop: cancel, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 5, IdleConnTimeout: 45 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	c := newClient(base, transport)
 	if err = c.signIn(name, password); err != nil {
 		c.Close()
 		return nil, err
 	}
 	return c, nil
+}
+func newClient(base string, transport Transport) *Client {
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &Client{origin: base, transport: transport, ctx: ctx, stop: cancel, http: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 5, IdleConnTimeout: 45 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return c
 }
 func (c *Client) signIn(name, password string) error {
 	var id identity
@@ -120,11 +127,14 @@ func (c *Client) signIn(name, password string) error {
 	return nil
 }
 func (c *Client) public(route string, data any, out any) error {
+	return c.publicContext(c.ctx, route, data, out)
+}
+func (c *Client) publicContext(ctx context.Context, route string, data any, out any) error {
 	var body []byte
 	if data != nil {
 		body, _ = json.Marshal(data)
 	}
-	r, err := c.fetch(c.ctx, "/v1/"+route, string(body), "", "", "", 1<<20)
+	r, err := c.fetch(ctx, "/v1/"+route, string(body), "", "", "", 1<<20)
 	if err != nil {
 		return err
 	}
@@ -139,24 +149,34 @@ func (c *Client) Closed() bool { return c.closed.Load() }
 // as asking for a matching passage inside a gap.
 func (c *Client) NeedsReload() bool { return c.stale.Load() }
 
-// Close cancels byte reads immediately. Logout is best effort and never retains a disk token.
-func (c *Client) Close() {
+// Close revokes an online session. Disconnect only releases its resources.
+func (c *Client) Close()      { c.close(true) }
+func (c *Client) Disconnect() { c.close(false) }
+func (c *Client) close(revoke bool) {
 	if c.closed.Swap(true) {
 		return
 	}
 	c.stop()
-	if c.transport != nil {
-		c.transport.Cancel()
-	}
+	// Let a single-use refresh finish saving before cancelling Android calls.
 	c.auth.Lock()
+	if s := c.sessions; s != nil {
+		s.mu.Lock()
+		if s.owner == c {
+			s.owner = nil
+		}
+		s.mu.Unlock()
+	}
 	token := c.login.AccessToken
 	c.login = session{}
 	c.auth.Unlock()
+	if c.transport != nil {
+		c.transport.Cancel()
+	}
 	c.mu.Lock()
 	c.shelf = library{}
 	c.active = nil
 	c.mu.Unlock()
-	if token != "" {
+	if revoke && token != "" && !c.unverified.Load() {
 		ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()
 		c.fetch(ctx, "/v1/logout", "{}", token, "", "", 1024)
@@ -165,7 +185,10 @@ func (c *Client) Close() {
 }
 func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string, limit int64) (*Reply, error) {
 	if ctx.Err() != nil {
-		return nil, expired
+		return nil, cancelled
+	}
+	if c.unverified.Load() && route != "/v1/info" {
+		return nil, invalid
 	}
 	method := http.MethodGet
 	if body != "" {
@@ -218,7 +241,7 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 		}
 	}
 	if ctx.Err() != nil {
-		return nil, expired
+		return nil, cancelled
 	}
 	switch r.Code {
 	case 200, 206:
@@ -248,26 +271,42 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 }
 func (c *Client) sessionInfo() session { c.auth.Lock(); defer c.auth.Unlock(); return c.login }
 func (c *Client) endSession() {
+	c.auth.Lock()
+	if !c.Closed() {
+		c.invalidateLocked()
+	}
+	c.auth.Unlock()
 	c.lockDownloads()
-	c.Close()
+	c.Disconnect()
 }
 
 func (c *Client) renew(token string) (err error) {
+	c.auth.Lock()
 	defer func() {
-		if err == expired || err == denied {
-			c.endSession()
+		if err == expired {
+			c.invalidateLocked()
+		}
+		c.auth.Unlock()
+		if err == expired {
+			c.lockDownloads()
+			c.Disconnect()
 		}
 	}()
-	c.auth.Lock()
-	defer c.auth.Unlock()
 	if c.Closed() {
-		return expired
+		return cancelled
 	}
 	if token != c.login.AccessToken {
 		return nil
 	}
+	if s := c.sessions; s != nil {
+		s.vault.RefreshActivity(true)
+		defer s.vault.RefreshActivity(false)
+	}
+	// A detach must not cancel a rotation the server may have committed.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	var next session
-	err = c.public("refresh", map[string]string{"refreshToken": c.login.RefreshToken}, &next)
+	err = c.publicContext(ctx, "refresh", map[string]string{"refreshToken": c.login.RefreshToken}, &next)
 	if err != nil {
 		return err
 	}
@@ -275,6 +314,11 @@ func (c *Client) renew(token string) (err error) {
 		return expired
 	}
 	c.login = next
+	if s := c.sessions; s != nil {
+		s.mu.Lock()
+		s.saveLocked(c)
+		s.mu.Unlock()
+	}
 	return nil
 }
 func (c *Client) request(route, body, span, tag string, limit int64) (*Reply, error) {

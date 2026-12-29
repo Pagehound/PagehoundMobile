@@ -2,7 +2,9 @@
 
 Android, iPhone and iPad clients for a Pagehound v1 server. Open the app, enter an HTTPS server origin, and sign in with one Pagehound account. A bare host or host and port uses HTTPS. Use a trusted certificate. On Android 17 and later the app asks for nearby device access when you connect to a local server. The server must be at the origin root.
 
-If the catalog changes during sign-in, Pagehound retries from the first page. If updates continue, choose **Retry library** to load it again without entering your password. You can also **Sign out** while it loads. The waiting session expires after five idle minutes.
+Pagehound remembers your sign-in across restarts and updates. After upgrading from build 6 or earlier, sign in once. The server currently allows up to 30 days per session. You’ll need to sign in again if the session expires or is revoked. If Pagehound can’t reach your server, choose **Retry** or **Open downloads**.
+
+If the catalog changes during a new sign-in, Pagehound retries from the first page. If updates continue, choose **Retry library** to load it again without entering your password. You can also **Sign out** while it loads. The waiting session expires after five idle minutes.
 
 Open **Home** to continue a book or browse recent additions. **Library** includes books, author profiles, numbered series and genres. Switch between covers and rows, filter by library, progress or format, and change the order. **Collections** includes private lists and shared shelves. **Activity** shows server jobs.
 
@@ -34,13 +36,14 @@ If the connection drops while playing or reading a saved book, Pagehound keeps y
 
 If storage fails, you can still use the server. Try signing in again after freeing space. Removing downloads to repair local storage also discards unsynced places.
 
-**Open downloads** on the sign-in screen or in Downloads opens just the saved editions, without a server connection. To go back online choose **Sign in to sync** and sign in with the same account. Review saved places in Downloads. You can keep the server place or apply the device place separately for each edition. If the reply was lost, **Retry same save** reuses the exact request. Ratings, edits, bookmarks, job management and matching one edition’s position to the other require an online session.
+**Open downloads** on the sign-in screen or in Downloads opens just the saved editions, without a server connection. Choose **Reconnect** to return online with the saved session. If no session is saved, choose **Sign in to sync** and use the same account. Review saved places in Downloads. You can keep the server place or apply the device place separately for each edition. If the reply was lost, **Retry same save** reuses the exact request. Ratings, edits, bookmarks, job management and matching one edition’s position to the other require an online session.
 
 ## Session and data boundaries
 
-* Sign-in credentials, active session tokens and the full catalog stay in memory. **Sign out** removes the device’s downloads and pending places. Switching accounts or losing download permission removes them too. Expiry locks downloads until a new sign-in. Offline access lasts seven days from a verified login. Revocations cannot take effect on a disconnected device until it reconnects or the lease expires.
+* The app never saves your password. It keeps one server address, server and account identifiers, and the rotating access and refresh tokens on this device. Apple uses a device-only Keychain item after first unlock. Android uses a Keystore key and an encrypted file excluded from backups. If the server replaces the tokens but the response is lost before the device saves them, sign in again. The full catalog stays in memory.
+* **Sign out** removes the device’s downloads and pending places. Switching accounts or losing download permission removes them too. Expiry locks downloads until a new sign-in. Offline access lasts seven days from a verified login. Revocations cannot take effect on a disconnected device until it reconnects or the lease expires.
 * The private, backup-excluded folder holds saved files, jackets, server timing, the information needed to open those editions, device settings and pending places. A transfer leaves at least 1 GiB free and verifies every track before making a book available. No local import or on-device analysis. Stream-only accounts can listen via the server.
-* Car audio requires opening the online or offline library on the phone first. Close a screen to keep listening in the background. Now Playing and media controls share title, author and playback state with the OS.
+* Car audio shares the same session and waits for the library to open. If a sign-in or offline choice is needed, use your phone while parked. Close a screen to keep listening in the background. Now Playing and media controls share title, author and playback state with the OS.
 * Native management uses the same Pagehound login. Only a selected system document can be sent for upload. An interrupted upload can leave a temporary server draft. Check the server before repeating an interrupted publication. A converted copy explicitly exported through Files is independent of the private library and survives sign-out.
 
 ## Build

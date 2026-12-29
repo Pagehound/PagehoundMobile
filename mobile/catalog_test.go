@@ -120,7 +120,7 @@ func TestCatalogSignOut(t *testing.T) {
 			synctest.Wait()
 			c.Close()
 			close(release)
-			if err := <-done; err != expired || time.Since(start) != 0 || calls != 1 || len(c.shelf.Items) != 0 {
+			if err := <-done; err != cancelled || time.Since(start) != 0 || calls != 1 || len(c.shelf.Items) != 0 {
 				t.Fatal(inRequest, err, calls)
 			}
 		})

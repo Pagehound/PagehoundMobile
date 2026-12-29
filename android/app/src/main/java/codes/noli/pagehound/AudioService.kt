@@ -100,6 +100,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
         player.addListener(this)
         session = MediaLibrarySession.Builder(this, player, Browser()).build()
         lib.service = this
+        lib.start(this)
         scope.launch {
             while (isActive) {
                 if (player.isPlaying) {
