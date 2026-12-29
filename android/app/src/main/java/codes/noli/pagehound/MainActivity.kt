@@ -316,7 +316,7 @@ private fun Pagehound() {
                 }
                 if (s == null) SignIn()
                 else
-                    key(app.client) {
+                    key(app.clientEpoch) {
                         val b = s.books[app.selected]
                         var panel by remember(b?.id, app.route) { mutableStateOf("") }
                         val active = s.books[app.current]
