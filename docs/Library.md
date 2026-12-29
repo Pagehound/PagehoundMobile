@@ -79,7 +79,7 @@ These decisions take precedence over the sketches above.
 
 The shared client sends bearer-authenticated JSON, binary chunks or multipart input to the same HTTPS origin. It refuses redirects and limits response and image sizes. Server previews use only the current nonce. Book uploads read the selected document in place. No automatic write retry on a lost response.
 
-Downloaded files use authorized /v1/files ranges. Verify Content-Range, ETag and Pagehound’s digest of the byte count and per-block hashes. Write into a generation-specific staging directory and publish after all tracks verify. Maps use /v1/maps and must match reciprocal IDs, generations, profile and timing bounds. No local alignment. See [storage and synchronization](../README.md#downloads).
+Downloaded files use authorized /v1/files ranges. Verify Content-Range, ETag and Pagehound’s digest of the byte count and per-block hashes. Write into a generation-specific staging directory and publish after all tracks verify. Maps use /v1/maps and must match reciprocal IDs, generations, profile and timing bounds. No local alignment. See [storage and synchronization](Guide.md#downloads).
 
 ## Book details
 

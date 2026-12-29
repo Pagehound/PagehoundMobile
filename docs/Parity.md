@@ -25,7 +25,7 @@ The observations below use an isolated HTTPS server with invented titles, people
 
 ## Limits
 
-Test fixtures contain only invented media and readers. Device exports are explicit, user-owned copies. The apps do not import device libraries or derive timing. Network-dependent operations need an authenticated connection. For the offline lease, sign-out behavior and conflict choices see [Downloads](../README.md#downloads).
+Test fixtures contain only invented media and readers. Device exports are explicit, user-owned copies. The apps do not import device libraries or derive timing. Network-dependent operations need an authenticated connection. For the offline lease, sign-out behavior and conflict choices see [Downloads](Guide.md#downloads).
 
 ## Test limits for build 4
 

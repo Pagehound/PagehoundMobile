@@ -1,0 +1,101 @@
+# Reading and listening with Pagehound
+
+[Connect](#connect-to-your-library) · [Read with narration](#read-with-narration) · [Downloads](#downloads) · [Sync your place](#sync-your-place) · [Account and privacy](#account-and-privacy)
+
+## Connect to your library
+
+Enter the address you use for Pagehound in a browser, such as `https://books.example.org` or `books.example.org:8080`. The app uses HTTPS even if you omit the scheme. Your device must trust the server certificate. The server must run at the root of the address. A path like `/books` won’t work.
+
+Use your Pagehound username and password. An account with streaming access can listen to audiobooks. Reading EPUBs, reading along and saving books require download permission.
+
+- **Android asks for nearby device access.** On Android 17 or later, grant this permission to connect to a server on your local network.
+- **The library changes during sign-in.** Pagehound retries automatically. If the server is still updating, choose **Retry library** within five minutes to continue without re-entering your password.
+- **The server is unreachable.** Choose **Retry** or **Reconnect** to try again. If you already have saved books, choose **Open downloads** to read or listen offline.
+
+## Find a book
+
+**Home** shows where you left off and what’s new. In **Library**, search by title, author or series, switch between covers and rows, or filter by format and progress. Open **Collections** for your own lists and shelves shared with you.
+
+A paired EPUB and audiobook share one entry. Tap the open book to read or the headphones to listen. Long press an icon for its name. Tap the stars under the cover to rate the book or clear your rating. The rating applies to both editions.
+
+Tap the text to show or hide the reader controls. Scrolling hides them. During narration they disappear after five seconds. With a screen reader active, the controls stay available. In the player, drag across the waveform to seek or choose a chapter. Playback can continue when you leave the player.
+
+## Read with narration
+
+Tap the icon with headphones over an open book to **Read with narration**. If you’re already listening, tap **Switch to reading** in the player.
+
+If you’ve read ahead of the narrator, choose **Start at reading position** to move the audio forward. Choose **Start at listening position** to return to the passage you last heard. Pagehound checks for a match before moving the other edition. If the recording skips that passage, try a nearby paragraph.
+
+A line beside the text marks the current paragraph. Tap the text and choose **Hide marker** to turn it off. To keep independent places, open **Book options → Read-along settings → Reading and listening** and choose **Separate**. This affects your progress only.
+
+### When narration isn’t ready
+
+1. Check that the EPUB and audiobook appear together. A library manager can join them if they are separate entries.
+2. Open **Book options → Read-along settings**. Choose **Analyze editions** or **Request analysis**, depending on your permissions.
+3. Follow the job in **Activity**. The server matches the recording to the text. You can read or listen while it works.
+
+Managers can pause, resume or cancel analysis. Canceling a job or choosing **Separate editions** affects everyone who uses that pair.
+
+## Downloads
+
+In **Account → Downloads**, choose what to save automatically for this account on this device.
+
+| Item | Automatic downloads | When you use the server on demand |
+| --- | --- | --- |
+| EPUBs | On by default | Load sections as you read |
+| Audiobooks | Off by default | Stream as you listen |
+| Read-along timing | On by default | Fetch timing as you read along |
+
+Automatic transfers run while Pagehound is open and idle on unmetered Wi-Fi. Timing also needs a charger, both editions on the device and completed server analysis. Streaming an audiobook alone won’t save its timing.
+
+### Prepare for a trip
+
+1. Open **Book options → Downloads**. Choose **Download** beside the EPUB or audiobook to start immediately on your current connection.
+2. To read along offline, save both editions, then download **Read-along timing**. Wait until all three show **Downloaded**.
+3. Choose **Open downloads** from the sign-in screen or **Account → Downloads** to check what’s available offline. The Downloads screen shows when access expires.
+
+Offline access lasts seven days after the server verifies your account. Use **Reconnect** to renew it. Without a saved session, choose **Sign in to sync** and use the same account.
+
+You can read, listen and follow saved narration offline. To match a new position between editions, change bookmarks or ratings, edit a book or manage analysis, reconnect to the server.
+
+### Manage storage
+
+Turning off automatic downloads keeps existing copies. Choose **Remove** on a book to free space. It stays out of automatic downloads until you choose **Download** again. Removing either edition also removes the pair’s timing.
+
+Pagehound reserves at least 1 GiB of free space for transfers and checks each track before making an audiobook available. If storage fails, you can keep using the server. Free some space and sign in again. Removing downloads to repair storage discards unsynced progress.
+
+On iPhone and iPad, Pagehound loads nearby covers and portraits as you scroll. With download permission, it keeps up to 512 thumbnails or 64 MiB, whichever comes first. It removes older thumbnails to make room for books. **Refresh library** checks for changed artwork. A cached cover alone won’t put the book in your offline library.
+
+## Sync your place
+
+Pagehound saves your progress on the device while you’re offline. After reconnecting, open **Account → Downloads → Places on this device**. Review each edition separately.
+
+- **Use device place** sends the position you reached offline to the server.
+- **Keep server place** keeps the position already on the server.
+- **Retry same save** resends an unconfirmed save. If you continued reading after the connection dropped, review the newer position once the first save is confirmed.
+
+If the connection drops during streaming, an unsaved audiobook won’t appear in your downloads. Check the last playback time before switching. **Cancel** keeps the current session open. **Open without saving** or **Leave without saving** discards the unconfirmed change.
+
+## Account and privacy
+
+**Account** holds reading defaults, appearance, sessions, downloads and libraries. In **Appearance**, choose from the themes installed on your server. If another device changes the same preference, review that change before saving.
+
+Pagehound remembers one account across restarts and updates. Current servers keep you signed in for 90 days after your last online activity. Opening or using the connected app renews that window, including when you read a saved book. An idle screen, a background check and offline reading don’t renew it. Older servers may require sign-in after 30 days. Upgrading from mobile build 6 or earlier requires one new sign-in.
+
+The app batches activity updates. The session activity request carries no book identifiers or gesture details. Reading progress and audio requests go to your server separately.
+
+The app stores your server address, account identifiers and rotating session tokens. It never saves your password. Apple devices use a device-only Keychain item available after first unlock. Android protects an encrypted file with a Keystore key. If the device misses a replacement token or the server revokes the session, sign in again.
+
+The full catalog stays in memory. The app keeps saved editions, artwork, timing, download settings and pending progress in private storage excluded from backups.
+
+**Sync before signing out.** Signing out, switching accounts or losing download permission removes saved books and pending progress. A disconnected device learns about revoked access when it reconnects. Its offline access also expires at the end of the seven-day window.
+
+### Car audio
+
+Android Auto and CarPlay use the account open on your phone. Sign in or open downloads on the phone while parked. The operating system receives the title, author and playback state for media controls. See [car audio build requirements and test limits](Build.md#android-auto-and-carplay).
+
+### Library management
+
+Open **Manage editions** for metadata, artwork and pairing. The server button beside **Account** opens **Library tools** or **Administration** when your account has access. These tools require a server that advertises `nativeManage`.
+
+Select files in the system picker to upload them to Pagehound. An interruption may leave a draft on the server. Check the library before repeating a publication. You can also install themes, inspect EPUBs and convert recordings. **Match source** uses the recording’s original rate. Copies you explicitly export through Files remain on the device after sign-out.
