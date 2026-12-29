@@ -330,7 +330,7 @@ struct Directory: View {
         if showHome {
           homeShelves
         } else if let rows {
-          if filters.applied || !filters.query.isEmpty {
+          if !rows.isEmpty && (filters.applied || !filters.query.isEmpty) {
             Text(
               "\(rows.count) "
                 + (directory
@@ -346,7 +346,9 @@ struct Directory: View {
               Text("No books yet. Add a book on Pagehound and refresh.")
             } else {
               Text("No matches.")
-              Button("Clear filters") { filters = Filters() }
+              if filters.applied {
+                Button("Clear filters") { filters = Filters(query: filters.query) }
+              }
             }
           }
           grid(rows)

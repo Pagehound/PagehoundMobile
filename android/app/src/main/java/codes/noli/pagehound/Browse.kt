@@ -55,17 +55,14 @@ internal class Section(
     var branch by mutableStateOf("")
     val scroll = LazyGridState()
     val jobScroll by lazy { androidx.compose.foundation.lazy.LazyListState() }
+    val hasFilters
+        get() = format.isNotEmpty() || status.isNotEmpty() || order.isNotEmpty() || branch.isNotEmpty()
 
     fun clearFilters() {
         format = ""
         status = ""
         order = ""
         branch = ""
-    }
-
-    fun clear() {
-        query = ""
-        clearFilters()
     }
 }
 
@@ -318,7 +315,7 @@ private fun LibraryHeader(nav: BrowseState, p: Section) {
 @Composable
 private fun LibrarySearch(nav: BrowseState, p: Section, filter: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    val filtered = (p.format + p.status + p.order + p.branch).isNotEmpty()
+    val filtered = p.hasFilters
     val fill = colors.onSurface.copy(alpha = .06f)
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         TextField(
@@ -823,8 +820,7 @@ internal fun Browser(s: Shelf) {
                     )
                     if (!showHome) {
                         Action(
-                            if (p.format + p.status + p.branch + p.order == "") "Filter"
-                            else "Filtered"
+                            if (p.hasFilters) "Filtered" else "Filter"
                         ) {
                             filter = true
                         }
@@ -834,7 +830,7 @@ internal fun Browser(s: Shelf) {
                         }
                     }
                 }
-                if (!showHome && (query + p.format + p.status + p.branch + p.order).isNotBlank())
+                if (!showHome && data.isNotEmpty() && (query.isNotBlank() || p.hasFilters))
                     Hint(
                         "${data.size} " +
                             (if (directory)
@@ -897,10 +893,9 @@ internal fun Browser(s: Shelf) {
         if (data.isEmpty() && (!showHome || active.isEmpty()))
             full {
                 Column {
-                    val filtered = (query + p.status + p.format + p.order + p.branch).isNotBlank()
                     Text(
                         when {
-                            filtered -> "No matches."
+                            query.isNotBlank() || p.hasFilters -> "No matches."
                             p.kind == "Collections" && p.group.isNotEmpty() ->
                                 "No books in this collection."
                             p.kind == "Collections" -> "No collections yet."
@@ -908,7 +903,7 @@ internal fun Browser(s: Shelf) {
                             else -> "No " + p.kind.lowercase() + " yet."
                         }
                     )
-                    if (filtered) Action("Clear filters") { p.clear() }
+                    if (p.hasFilters) Action("Clear filters") { p.clearFilters() }
                 }
             }
         items(data, key = { it.getString("ID") }) { Tile(s, p, it, list) }
