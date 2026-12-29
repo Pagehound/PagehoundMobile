@@ -9,6 +9,7 @@ extension Font {
 
 extension EnvironmentValues {
   @Entry var openServerTools: (String) -> Void = { _ in }
+  @Entry var actionColumns = 1
 }
 
 struct Root: View {
@@ -426,6 +427,30 @@ struct Cover: View {
   }
 }
 
+// Reserve room for the longest name in every equal-width cell. Only the label
+// changes on resize, so a button's action and any open dialog keep their state.
+struct ActionIcon: View {
+  @Environment(\.actionColumns) private var columns
+  @ScaledMetric(relativeTo: .subheadline) private var titleWidth: CGFloat = 90
+  let title: String, icon: String, side: CGFloat
+  var indicator: Color = .clear
+  var body: some View {
+    let image = Image(decorative: icon).renderingMode(.template).resizable()
+      .frame(width: side, height: side)
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 8) {
+        image
+        Text(title).font(.subheadline.weight(.semibold)).fixedSize()
+      }
+      .padding(.horizontal, 12).padding(.vertical, 6)
+      .background(indicator, in: Capsule())
+      .frame(minWidth: max(480 / CGFloat(columns), 64 + titleWidth))
+      image.frame(width: 60, height: 36).background(indicator, in: Capsule())
+    }
+    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
+  }
+}
+
 struct BookButtons: View {
   @EnvironmentObject var app: Library
   let s: Shelf, b: Book
@@ -439,6 +464,9 @@ struct BookButtons: View {
     return !a.Place.Finished && (e.Place.Finished || a.Place.Updated > e.Place.Updated)
   }
   var body: some View {
+    let along = ebook.map { unavailable != nil || app.client?.canFollow($0.id) == true } == true
+      && audio != nil
+    let count = [ebook != nil, audio != nil, along].filter { $0 }.count
     HStack(spacing: 12) {
       if let e = ebook {
         FormatButton(title: "Read", icon: "read_book", primary: !listenFirst) { app.read(e) }
@@ -446,12 +474,12 @@ struct BookButtons: View {
       if let a = audio {
         FormatButton(title: "Listen", icon: "headphones", primary: listenFirst) { app.listen(a) }
       }
-      if let e = ebook, let a = audio, unavailable != nil || app.client?.canFollow(e.id) == true {
+      if let e = ebook, let a = audio, along {
         Narration(
           e: e, a: a, switching: false,
           unavailable: unavailable ?? { app.path.append(.detail(b.id)) })
       }
-    }.frame(maxWidth: 420)
+    }.environment(\.actionColumns, max(1, count)).frame(maxWidth: 640)
   }
 }
 
@@ -463,10 +491,8 @@ struct FormatButton: View {
   let action: () -> Void
   var body: some View {
     Button(action: action) {
-      let side: CGFloat = icon == "narration" ? 32 : 28
-      Image(icon).renderingMode(.template).resizable().frame(width: side, height: side)
+      ActionIcon(title: title, icon: icon, side: icon == "narration" ? 32 : 28)
         .foregroundStyle(primary ? palette.paper : palette.spruce)
-        .frame(maxWidth: .infinity, minHeight: 56)
         .background(
           primary ? palette.spruce : palette.spruce.opacity(0.10), in: .rect(cornerRadius: 16)
         )
@@ -552,7 +578,7 @@ private struct RelatedBooks: View {
 
 private enum BookPanel: String, Identifiable {
   case downloads = "Downloads"
-  case matching = "Read-along settings"
+  case matching = "Read Along settings"
   var id: String { rawValue }
 }
 
@@ -654,7 +680,7 @@ struct Details: View {
         }
         if !alert.isEmpty { Button(alert) { app.path.append(.downloads) } }
         if !app.offline && ebook?.Analysis?.State == "failed" {
-          Button("Narration needs attention") { panel = .matching }
+          Button("Read Along needs attention") { panel = .matching }
         }
         if displayedSource == b.Description && !synopsis.isEmpty {
           let preview = !expanded && synopsis.count > 190
@@ -693,10 +719,12 @@ struct Details: View {
           ToolbarItem(placement: .topBarTrailing) {
             Menu {
               if s.Download {
-                Button("Downloads", systemImage: "arrow.down.circle") { panel = .downloads }
+                Button { panel = .downloads } label: { Label("Downloads", image: "downloads") }
               }
               if ebook != nil && audio != nil && !app.offline {
-                Button("Read-along settings", systemImage: "waveform") { panel = .matching }
+                Button { panel = .matching } label: {
+                  Label(BookPanel.matching.rawValue, image: "narration")
+                }
               }
             } label: {
               Image(systemName: "ellipsis.circle")
@@ -801,7 +829,7 @@ private struct Analysis: View {
         Text(
           [
             "complete": "Analysis complete", "requested": "Awaiting approval",
-            "running": "Matching narration",
+            "running": "Preparing Read Along",
           ][j.State] ?? j.State.capitalized)
         if ["running", "paused"].contains(j.State) {
           HStack {
@@ -824,9 +852,9 @@ private struct Analysis: View {
         }
       }
       if !e.MapID.isEmpty {
-        Text("Reading and listening")
+        Text("When switching formats")
         Picker(
-          "Reading and listening",
+          "When switching formats",
           selection: Binding(get: { e.Follow }, set: { app.edit(e, "follow", $0) })
         ) {
           Text("Ask me").tag("ask")

@@ -1,6 +1,6 @@
 # Build Pagehound Mobile
 
-The [Android app](#android) uses Kotlin, Jetpack Compose and Media3. The [iPhone and iPad app](#iphone-and-ipad) uses SwiftUI and AVPlayer. Both use the [Go client](../mobile) for server requests, audio streaming, downloads and read-along timing.
+The [Android app](#android) uses Kotlin, Jetpack Compose and Media3. The [iPhone and iPad app](#iphone-and-ipad) uses SwiftUI and AVPlayer. Both use the [Go client](../mobile) for server requests, audio streaming, downloads and Read Along timing.
 
 ## Prepare the shared client
 

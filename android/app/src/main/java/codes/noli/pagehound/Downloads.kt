@@ -158,7 +158,7 @@ internal fun DownloadPanel(id: String) {
                 listOf(
                     "EPUB" to "EPUBs",
                     "Audio" to "Audiobooks",
-                    "Timing" to "Read-along timing",
+                    "Timing" to "Read Along timing",
                 )) {
                 val on = prefs.getBoolean(key)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -175,7 +175,7 @@ internal fun DownloadPanel(id: String) {
                 }
             }
             Hint(
-                "Automatic downloads run while Pagehound is open and idle on unmetered Wi-Fi. Timing also needs both files and a charger."
+                "Automatic downloads run while Pagehound is open and idle on unmetered Wi-Fi. Read Along timing also needs both files and a charger."
             )
             Hint(
                 "Turn a switch off to use the server on demand. Saved copies stay on this device until you remove them from the book."
@@ -276,8 +276,8 @@ internal fun DownloadPanel(id: String) {
         val prompt =
             when (verb) {
                 "Remove download" ->
-                    if (key.startsWith("timing:")) "Remove timing from this device?"
-                    else "Remove $title and its saved timing from this device?"
+                    if (key.startsWith("timing:")) "Remove Read Along timing from this device?"
+                    else "Remove $title and its Read Along timing from this device?"
                 "Cancel download" -> "Stop downloading $title?"
                 else ->
                     "Download $title" +

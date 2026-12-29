@@ -123,24 +123,24 @@ internal fun BookButtons(
                     !s.download ||
                     (!a.place.optBoolean("Finished") &&
                         (e.place.optBoolean("Finished") || a.played > e.played))))
-    Row(
-        Modifier.widthIn(max = 420.dp).fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if (e != null && s.download)
-            FormatButton("Read", R.drawable.read_book, !listening) { app.read(e) }
-        if (a != null) FormatButton("Listen", R.drawable.headphones, listening) { app.listen(a) }
-        if (
-            a != null &&
-                e != null &&
-                s.download &&
-                (unavailable != null || app.client?.canFollow(e.id) == true)
-        )
-            Narration(e, a, false, unavailable = unavailable ?: { app.open(b) }) { start ->
-                FormatButton("Read with narration", R.drawable.narration, false, start)
-            }
+    val read = e != null && s.download
+    val along = read && a != null && (unavailable != null || app.client?.canFollow(e.id) == true)
+    BoxWithConstraints(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
+        val count = listOf(read, a != null, along).count { it }
+        val labels = fitsLabels(if (along) "Read Along" else "Listen", count, 12.dp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (read) FormatButton("Read", R.drawable.read_book, !listening, labels) { app.read(e) }
+            if (a != null)
+                FormatButton("Listen", R.drawable.headphones, listening, labels) { app.listen(a) }
+            if (along)
+                Narration(e, a, false, unavailable = unavailable ?: { app.open(b) }) { start ->
+                    FormatButton("Read Along", R.drawable.narration, false, labels, start)
+                }
+        }
     }
 }
+
+private const val READ_ALONG_SETTINGS = "Read Along settings"
 
 @Composable
 internal fun BookMenu(s: Shelf, b: Book, choose: (String) -> Unit) {
@@ -153,6 +153,9 @@ internal fun BookMenu(s: Shelf, b: Book, choose: (String) -> Unit) {
             if (s.download)
                 DropdownMenuItem(
                     text = { Text("Downloads") },
+                    trailingIcon = {
+                        Icon(painterResource(R.drawable.downloads), null, Modifier.size(24.dp))
+                    },
                     onClick = {
                         show = false
                         choose("Downloads")
@@ -160,10 +163,13 @@ internal fun BookMenu(s: Shelf, b: Book, choose: (String) -> Unit) {
                 )
             if (paired)
                 DropdownMenuItem(
-                    text = { Text("Read-along settings") },
+                    text = { Text(READ_ALONG_SETTINGS) },
+                    trailingIcon = {
+                        Icon(painterResource(R.drawable.narration), null, Modifier.size(24.dp))
+                    },
                     onClick = {
                         show = false
-                        choose("Read-along settings")
+                        choose(READ_ALONG_SETTINGS)
                     },
                 )
         }
@@ -172,7 +178,13 @@ internal fun BookMenu(s: Shelf, b: Book, choose: (String) -> Unit) {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun RowScope.FormatButton(title: String, icon: Int, primary: Boolean, action: () -> Unit) {
+private fun RowScope.FormatButton(
+    title: String,
+    icon: Int,
+    primary: Boolean,
+    labels: Boolean,
+    action: () -> Unit,
+) {
     Box(Modifier.weight(1f)) {
         TooltipBox(
             positionProvider =
@@ -182,17 +194,22 @@ private fun RowScope.FormatButton(title: String, icon: Int, primary: Boolean, ac
         ) {
             Surface(
                 onClick = action,
-                modifier = Modifier.fillMaxWidth().height(56.dp).semantics { role = Role.Button },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics { role = Role.Button },
                 shape = RoundedCornerShape(16.dp),
                 color = if (primary) colors.primary else colors.primary.copy(alpha = .10f),
                 contentColor = if (primary) colors.surface else colors.primary,
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
                     Icon(
                         painterResource(icon),
-                        title,
+                        if (labels) null else title,
                         Modifier.size(if (icon == R.drawable.narration) 32.dp else 28.dp),
                     )
+                    if (labels)
+                        Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
             }
         }
@@ -363,7 +380,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 if (panel == "Downloads" && s.download) DownloadPanel(b.id)
-                else if (panel == "Read-along settings" && e != null && a != null) {
+                else if (panel == READ_ALONG_SETTINGS && e != null && a != null) {
                     Heading(panel, 22)
                     app.client?.narrationHelp(e.id)?.takeIf { it.isNotBlank() }?.let { Text(it) }
                     if (!app.offline) {
@@ -372,7 +389,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                                 when (state) {
                                     "complete" -> "Analysis complete"
                                     "requested" -> "Awaiting approval"
-                                    "running" -> "Matching narration"
+                                    "running" -> "Preparing Read Along"
                                     else -> state.replaceFirstChar { it.uppercase() }
                                 }
                             )
@@ -419,7 +436,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                         }
                         if (mapped) {
                             val mode = e.raw.getString("Follow")
-                            Text("Reading and listening")
+                            Text("When switching formats")
                             FlowRow {
                                 listOf(
                                         "ask" to "Ask me",
@@ -504,7 +521,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                     }
                 }
         }
-        item { BookButtons(s, b, unavailable = { choose("Read-along settings") }) }
+        item { BookButtons(s, b, unavailable = { choose(READ_ALONG_SETTINGS) }) }
         if (!app.offline && listOfNotNull(e, a).any { it.raw.list("Held").isNotEmpty() })
             item { PlaceDecision(s, b) }
         if (e != null && !s.download)
@@ -515,7 +532,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
             }
         if (notice.isNotBlank()) item { Action(notice) { app.showDownloads() } }
         if (!app.offline && state == "failed")
-            item { Action("Narration needs attention") { choose("Read-along settings") } }
+            item { Action("Read Along needs attention") { choose(READ_ALONG_SETTINGS) } }
         if (description.isNotBlank())
             item {
                 Column {
@@ -628,7 +645,19 @@ private fun Narration(
     switching: Boolean,
     unavailable: () -> Unit = {},
     content: @Composable (() -> Unit) -> Unit = { action ->
-        Action("Switch to reading", onClick = action)
+        val along = app.client?.canFollow(e.id) == true
+        TextButton({
+            app.noteUse()
+            action()
+        }) {
+            Icon(
+                painterResource(if (along) R.drawable.narration else R.drawable.read_book),
+                contentDescription = null,
+                modifier = Modifier.size(if (along) 24.dp else 21.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(if (along) "Read Along" else "Switch to reading")
+        }
     },
 ) {
     var choosing by remember(e.id) { mutableStateOf(false) }
@@ -652,7 +681,7 @@ private fun Narration(
     if (choosing)
         AlertDialog(
             onDismissRequest = { choosing = false },
-            title = { Text("Where should narration start?") },
+            title = { Text("Where should Read Along start?") },
             text = {
                 Column {
                     Text("Pagehound will move the other edition to the matching passage.")

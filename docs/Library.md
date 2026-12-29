@@ -4,7 +4,7 @@ Android and iOS share a Go protocol client. Both apps use Pagehound v1. There is
 
 ## Inventory and scope
 
-Compared web/view.rs, stacks.rs, activity.rs, settings.rs, native/catalog.rs, native/change.rs and positions.rs to Sniff Reader HomeScreen and both mobile clients. The first app has search, a recent book, details, ratings, join/separate, playback, read-along and appearance. These additions fill the gaps.
+Compared web/view.rs, stacks.rs, activity.rs, settings.rs, native/catalog.rs, native/change.rs and positions.rs to Sniff Reader HomeScreen and both mobile clients. The first app has search, a recent book, details, ratings, join/separate, playback, Read Along and appearance. These additions fill the gaps.
 
 | Web and Sniff behavior | Android and iOS/iPadOS delivery |
 |---|---|
@@ -83,7 +83,7 @@ Downloaded files use authorized /v1/files ranges. Verify Content-Range, ETag and
 
 ## Book details
 
-The open book, headphones and headphones over an open book mean Read, Listen and Read with narration. Long press for the name of a control. Book options opens Downloads or Read-along settings. Use the latter for matching, approval, retries and the reading and listening mode. A missing match opens an explanation. It never changes a place by itself.
+The open book, headphones and headphones over an open book mean Read, Listen and Read Along. Long press for the name of a control. Book options opens Downloads or Read Along settings. Use the latter for matching, approval, retries and the reading and listening mode. A missing match opens an explanation. It never changes a place by itself.
 
 The next shelf starts at the following available volume and wraps around. Select the shelf heading for the full list. Series, author and genre matches use the same rules as Library. Only saved editions appear offline. The fallback shelf shows other available books. Titles, covers, descriptions and chapter names come from Pagehound.
 

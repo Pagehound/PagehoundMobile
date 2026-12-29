@@ -94,12 +94,16 @@ func TestNarrationActions(t *testing.T) {
 	check("permission")
 	c.shelf.Download = true
 	check("match")
+	check("Read Along")
 	e.MapID, a.MapID = "map", "map"
 	check("")
 	e.Follow = "apart"
 	check("Together")
+	check("Read Along")
 	e.Place.Finished = true
 	check("unfinished")
+	check("Read Along")
 	a.ListeningHeld = true
 	check("Resolve")
+	check("Read Along")
 }

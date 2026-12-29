@@ -18,7 +18,7 @@ python3 scripts/fixture.py /absolute/path/to/pagehound-server --library
 
 The script starts a temporary HTTPS server at `127.0.0.1:29432` and prints its working directory. The sample account is `reader` with password `synthetic-fixture`. Press Ctrl-C when finished to stop the server and remove its temporary state.
 
-The expanded library has 14 EPUBs, two silent audiobooks, author profiles, series, shelves and a stream-only guest. The two-track recording of *Bracken* has timing data for reading along. Omit `--library` for the smaller three-EPUB library when testing basic playback. Use the expanded library for browsing and the commands below.
+The expanded library has 14 EPUBs, two silent audiobooks, author profiles, series, shelves and a stream-only guest. The two-track recording of *Bracken* has Read Along timing data. Omit `--library` for the smaller three-EPUB library when testing basic playback. Use the expanded library for browsing and the commands below.
 
 ## Check the server connection
 
@@ -71,6 +71,8 @@ xcodebuild -project ios/Pagehound.xcodeproj -scheme Pagehound \
   -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build/sim \
   -parallel-testing-enabled NO -collect-test-diagnostics never \
   -only-testing:FlowTests/ArtworkTests \
+  -only-testing:FlowTests/FlowTests/testNavigationAndBookOptions \
+  -only-testing:FlowTests/FlowTests/testPlayerReadingModes \
   -only-testing:FlowTests/FlowTests/testLibrary \
   -only-testing:FlowTests/FlowTests/testBrowse \
   -only-testing:FlowTests/FlowTests/testCoverScroll \

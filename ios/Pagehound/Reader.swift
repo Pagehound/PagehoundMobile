@@ -231,12 +231,20 @@ struct Narration: View {
   var body: some View {
     Group {
       if switching {
-        Button("Switch to reading", action: start)
+        let along = app.client?.canFollow(e.id) == true
+        let side: CGFloat = along ? 24 : 21
+        Button(action: start) {
+          HStack(spacing: 8) {
+            Image(decorative: along ? "narration" : "read_book")
+              .renderingMode(.template).resizable().frame(width: side, height: side)
+            Text(along ? "Read Along" : "Switch to reading")
+          }.frame(minHeight: 44).contentShape(Rectangle())
+        }
       } else {
-        FormatButton(title: "Read with narration", icon: "narration", action: start)
+        FormatButton(title: "Read Along", icon: "narration", action: start)
       }
     }.confirmationDialog(
-      "Where should narration start?", isPresented: $choosing, titleVisibility: .visible
+      "Where should Read Along start?", isPresented: $choosing, titleVisibility: .visible
     ) {
       Button("Start at reading position") {
         app.startAlong(e.id, fromText: true, switching: switching)

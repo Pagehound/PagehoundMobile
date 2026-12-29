@@ -104,8 +104,8 @@ struct DownloadPanel: View {
     let amount = a.Size > 0 ? " (\(bytes(a.Size)))" : ""
     if a.State == "Downloaded" {
       return a.Key.hasPrefix("timing:")
-        ? "Remove timing from this device?"
-        : "Remove \(a.Title) and its saved timing from this device?"
+        ? "Remove Read Along timing from this device?"
+        : "Remove \(a.Title) and its Read Along timing from this device?"
     }
     if a.State == "Downloading" || a.State == "Queued" { return "Stop downloading \(a.Title)?" }
     return "Download \(a.Title)\(amount) over the current connection?"
@@ -144,9 +144,9 @@ struct DownloadPanel: View {
     Text("Automatic downloads").font(.heading(22)).padding(.top, 8)
     setting("EPUBs", "epub", d.Settings.EPUB)
     setting("Audiobooks", "audio", d.Settings.Audio)
-    setting("Read-along timing", "timing", d.Settings.Timing)
+    setting("Read Along timing", "timing", d.Settings.Timing)
     Text(
-      "Automatic downloads run while Pagehound is open and idle on unmetered Wi-Fi. Timing also needs both files and a charger."
+      "Automatic downloads run while Pagehound is open and idle on unmetered Wi-Fi. Read Along timing also needs both files and a charger."
     ).font(.footnote).foregroundStyle(palette.ink.opacity(0.78))
     Text(
       "Turn a switch off to use the server on demand. Saved copies stay on this device until you remove them from the book."

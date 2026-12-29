@@ -523,7 +523,7 @@ func (c *Client) Downloads(id string) string {
 	}
 	if e != nil && a != nil && e.MapID != "" {
 		m := s.Maps[e.ID]
-		add(timingPrefix+e.ID, "timing", "Read-along timing", m.Size, m.matches(e, a))
+		add(timingPrefix+e.ID, "timing", "Read Along timing", m.Size, m.matches(e, a))
 	}
 	return encode(v)
 }

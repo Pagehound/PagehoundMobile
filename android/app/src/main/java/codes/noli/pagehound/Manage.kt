@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
 import kotlinx.coroutines.*
@@ -514,7 +515,7 @@ internal fun Jobs(s: Shelf) {
                 Cover(s.ebook(b) ?: b, Modifier.width(76.dp))
                 Column(Modifier.weight(1f)) {
                     Hint(
-                        if (a) "Read-along analysis"
+                        if (a) "Read Along analysis"
                         else "Convert to " + j.getString("Kind").uppercase()
                     )
                     Heading(b.title, 22)
@@ -533,11 +534,15 @@ internal fun Jobs(s: Shelf) {
 }
 
 @Composable
-private fun AccountLink(title: String, go: () -> Unit) {
+private fun AccountLink(title: String, icon: Int? = null, go: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = go).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) {
+            Icon(painterResource(icon), null, tint = colors.primary)
+            Spacer(Modifier.width(8.dp))
+        }
         Text(title, Modifier.weight(1f), color = colors.primary)
         Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
     }
@@ -555,7 +560,7 @@ internal fun Account(s: Shelf) {
             Text(d.getString("Username"))
             SelectionAddress()
             if (s.download || app.client?.storagePaused() == true)
-                AccountLink("Downloads") { app.showDownloads() }
+                AccountLink("Downloads", R.drawable.downloads) { app.showDownloads() }
             FlowRow {
                 if (app.offline) Action(app.reconnectLabel) { app.leaveDownloads() }
                 else Action("Appearance") { app.route = "appearance" }
@@ -565,7 +570,7 @@ internal fun Account(s: Shelf) {
         item { PrivacyPolicyLink() }
         if (app.offline) return@LazyColumn
         item {
-            Heading("Reading and listening", 22)
+            Heading("Read Along", 22)
             app.preferences?.let { pref ->
                 val f = pref.getString("Follow")
                 val h = pref.getBoolean("Highlight")

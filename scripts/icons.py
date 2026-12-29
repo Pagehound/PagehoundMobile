@@ -7,11 +7,15 @@ root = Path(__file__).resolve().parents[1]
 android = root / "android/app/src/main/res/drawable"
 assets = root / "ios/Pagehound/Assets.xcassets"
 namespace = "{http://schemas.android.com/apk/res/android}"
-for name in ("house", "books", "shelves", "pulse", "server_tools", "headphones", "read_book", "narration"):
+for name in ("house", "books", "shelves", "pulse", "server_tools", "headphones", "read_book", "narration", "downloads"):
     vector = ET.parse(android / (name + ".xml")).getroot()
     width = vector.attrib[namespace + "viewportWidth"]
     height = vector.attrib[namespace + "viewportHeight"]
     path, = vector.findall("path")
+    if (path.get(namespace + "strokeLineCap") != "round"
+            or path.get(namespace + "strokeLineJoin") != "round"
+            or path.get(namespace + "fillColor") is not None):
+        sys.exit(f"{name} must have round caps and joins and no fill")
     data = path.attrib[namespace + "pathData"]
     stroke = path.attrib[namespace + "strokeWidth"]
     svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">

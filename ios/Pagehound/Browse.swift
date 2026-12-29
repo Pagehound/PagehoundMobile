@@ -109,33 +109,25 @@ struct Browser: View {
         Directory(s: s, kind: tab == "Collections" ? "Collections" : "Books", home: tab == "Home")
           .id(tab)
       }
+      let tabs = app.offline ? ["Home", "Library"] : ["Home", "Library", "Collections", "Activity"]
       HStack(spacing: 0) {
-        ForEach(
-          app.offline ? ["Home", "Library"] : ["Home", "Library", "Collections", "Activity"],
-          id: \.self
-        ) { title in
+        ForEach(tabs, id: \.self) { title in
+          let icon = [
+            "Home": "house", "Library": "books", "Collections": "shelves", "Activity": "pulse",
+          ][title]!
           Button {
             tab = title
           } label: {
-            VStack(spacing: 4) {
-              Image(
-                [
-                  "Home": "house", "Library": "books", "Collections": "shelves",
-                  "Activity": "pulse",
-                ][title]!
-              )
-              .renderingMode(.template).resizable().frame(width: 24, height: 24)
-              .frame(width: 60, height: 32)
-              .background(tab == title ? palette.wash : Color.clear, in: Capsule())
-              .accessibilityHidden(true)
-              Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
-            }.foregroundStyle(tab == title ? palette.spruce : palette.ink.opacity(0.66)).fontWeight(
-              tab == title ? .semibold : .regular
+            ActionIcon(
+              title: title, icon: icon, side: 24, indicator: tab == title ? palette.wash : .clear
             )
-            .frame(maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
-          }.accessibilityAddTraits(tab == title ? .isSelected : [])
+            .foregroundStyle(tab == title ? palette.spruce : palette.ink.opacity(0.72))
+          }.buttonStyle(.plain).accessibilityLabel(title)
+            .accessibilityAddTraits(tab == title ? .isSelected : [])
+            .contextMenu { Button(title) { tab = title } }
         }
-      }.padding(.top, 4).background(palette.paper).overlay(alignment: .top) { Divider() }
+      }.environment(\.actionColumns, tabs.count)
+        .background(palette.paper).overlay(alignment: .top) { Divider() }
     }.background(palette.paper)
   }
 }
@@ -172,7 +164,9 @@ struct Masthead: View {
       }
       Menu {
         Button("Account settings") { app.path.append(.account) }
-        if app.shelf?.Download == true { Button("Downloads") { app.path.append(.downloads) } }
+        if app.shelf?.Download == true {
+          Button { app.path.append(.downloads) } label: { Label("Downloads", image: "downloads") }
+        }
         if app.offline {
           Button(app.reconnectLabel) { app.leaveDownloads() }
           Button("Sign out") { app.requestExit() }

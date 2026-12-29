@@ -453,7 +453,7 @@ struct Account: View {
             app.path.append(.downloads)
           } label: {
             HStack {
-              Label("Downloads", systemImage: "arrow.down.circle")
+              Label("Downloads", image: "downloads")
               Spacer()
               Image(systemName: "chevron.right").font(.footnote)
             }.frame(minHeight: 48).contentShape(Rectangle())
@@ -471,7 +471,7 @@ struct Account: View {
         }
         PrivacyPolicyLink()
         if !app.offline {
-          Text("Reading and listening").font(.heading(22))
+          Text("Read Along").font(.heading(22))
           if let pref = app.preferences {
             Text("When switching formats")
             Picker(
@@ -553,7 +553,7 @@ struct Activity: View {
                 Cover(b: cover).frame(width: 80)
                 VStack(alignment: .leading, spacing: 6) {
                   Text(
-                    j.Kind == "align" ? "Read-along analysis" : "Convert to " + j.Kind.uppercased()
+                    j.Kind == "align" ? "Read Along analysis" : "Convert to " + j.Kind.uppercased()
                   ).foregroundStyle(.secondary)
                   Text(b.Title).font(.heading(23))
                   Text(j.Expired ? "Expired" : j.State.capitalized)

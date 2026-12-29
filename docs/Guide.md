@@ -1,12 +1,12 @@
 # Reading and listening with Pagehound
 
-[Connect](#connect-to-your-library) · [Read with narration](#read-with-narration) · [Downloads](#downloads) · [Sync your place](#sync-your-place) · [Account and privacy](#account-and-privacy)
+[Connect](#connect-to-your-library) · [Read Along](#read-along) · [Downloads](#downloads) · [Sync your place](#sync-your-place) · [Account and privacy](#account-and-privacy)
 
 ## Connect to your library
 
 Enter the address you use for Pagehound in a browser, such as `https://books.example.org` or `books.example.org:8080`. The app uses HTTPS even if you omit the scheme. Your device must trust the server certificate. The server must run at the root of the address. A path like `/books` won’t work.
 
-Use your Pagehound username and password. An account with streaming access can listen to audiobooks. Reading EPUBs, reading along and saving books require download permission.
+Use your Pagehound username and password. An account with streaming access can listen to audiobooks. Reading EPUBs, using Read Along and saving books require download permission.
 
 - **Android asks for nearby device access.** On Android 17 or later, grant this permission to connect to a server on your local network.
 - **The library changes during sign-in.** Pagehound retries automatically. If the server is still updating, choose **Retry library** within five minutes to continue without re-entering your password.
@@ -16,22 +16,22 @@ Use your Pagehound username and password. An account with streaming access can l
 
 **Home** shows where you left off and what’s new. In **Library**, search by title, author or series, switch between covers and rows, or filter by format and progress. Open **Collections** for your own lists and shelves shared with you.
 
-A paired EPUB and audiobook share one entry. Tap the open book to read or the headphones to listen. Long press an icon for its name. Tap the stars under the cover to rate the book or clear your rating. The rating applies to both editions.
+A paired EPUB and audiobook share one entry. Tap the open book to read or the headphones to listen. Long press a reading or navigation icon for its name. Wider layouts show names beside the icons. Tap the stars under the cover to rate the book or clear your rating. The rating applies to both editions.
 
-Tap the text to show or hide the reader controls. Scrolling hides them. During narration they disappear after five seconds. With a screen reader active, the controls stay available. In the player, drag across the waveform to seek or choose a chapter. Playback can continue when you leave the player.
+Tap the text to show or hide the reader controls. Scrolling hides them. During Read Along they disappear after five seconds. With a screen reader active, the controls stay available. In the player, drag across the waveform to seek or choose a chapter. Playback can continue when you leave the player.
 
-## Read with narration
+## Read Along
 
-Tap the icon with headphones over an open book to **Read with narration**. If you’re already listening, tap **Switch to reading** in the player.
+Tap the headphones over an open book to start **Read Along**. If you’re already listening, tap **Read Along** in the player to open the matching paragraph. When the editions can’t follow each other, **Switch to reading** pauses playback and opens your saved page.
 
 If you’ve read ahead of the narrator, choose **Start at reading position** to move the audio forward. Choose **Start at listening position** to return to the passage you last heard. Pagehound checks for a match before moving the other edition. If the recording skips that passage, try a nearby paragraph.
 
-A line beside the text marks the current paragraph. Tap the text and choose **Hide marker** to turn it off. To keep independent places, open **Book options → Read-along settings → Reading and listening** and choose **Separate**. This affects your progress only.
+A line beside the text marks the current paragraph. Tap the text and choose **Hide marker** to turn it off. To keep independent places, open **Book options → Read Along settings → When switching formats** and choose **Separate**. This affects your progress only.
 
-### When narration isn’t ready
+### When Read Along isn’t ready
 
 1. Check that the EPUB and audiobook appear together. A library manager can join them if they are separate entries.
-2. Open **Book options → Read-along settings**. Choose **Analyze editions** or **Request analysis**, depending on your permissions.
+2. Open **Book options → Read Along settings**. Choose **Analyze editions** or **Request analysis**, depending on your permissions.
 3. Follow the job in **Activity**. The server matches the recording to the text. You can read or listen while it works.
 
 Managers can pause, resume or cancel analysis. Canceling a job or choosing **Separate editions** affects everyone who uses that pair.
@@ -44,23 +44,23 @@ In **Account → Downloads**, choose what to save automatically for this account
 | --- | --- | --- |
 | EPUBs | On by default | Load sections as you read |
 | Audiobooks | Off by default | Stream as you listen |
-| Read-along timing | On by default | Fetch timing as you read along |
+| Read Along timing | On by default | Fetch timing during Read Along |
 
 Automatic transfers run while Pagehound is open and idle on unmetered Wi-Fi. Timing also needs a charger, both editions on the device and completed server analysis. Streaming an audiobook alone won’t save its timing.
 
 ### Prepare for a trip
 
 1. Open **Book options → Downloads**. Choose **Download** beside the EPUB or audiobook to start immediately on your current connection.
-2. To read along offline, save both editions, then download **Read-along timing**. Wait until all three show **Downloaded**.
+2. To use Read Along offline, save both editions, then download **Read Along timing**. Wait until all three show **Downloaded**.
 3. Choose **Open downloads** from the sign-in screen or **Account → Downloads** to check what’s available offline. The Downloads screen shows when access expires.
 
 Offline access lasts seven days after the server verifies your account. Use **Reconnect** to renew it. Without a saved session, choose **Sign in to sync** and use the same account.
 
-You can read, listen and follow saved narration offline. To match a new position between editions, change bookmarks or ratings, edit a book or manage analysis, reconnect to the server.
+You can read, listen and use Read Along offline. To match a new position between editions, change bookmarks or ratings, edit a book or manage analysis, reconnect to the server.
 
 ### Manage storage
 
-Turning off automatic downloads keeps existing copies. Choose **Remove** on a book to free space. It stays out of automatic downloads until you choose **Download** again. Removing either edition also removes the pair’s timing.
+Turning off automatic downloads keeps existing copies. Choose **Remove** on a book to free space. It stays out of automatic downloads until you choose **Download** again. Removing either edition also removes its Read Along timing.
 
 Pagehound reserves at least 1 GiB of free space for transfers and checks each track before making an audiobook available. If storage fails, you can keep using the server. Free some space and sign in again. Removing downloads to repair storage discards unsynced progress.
 

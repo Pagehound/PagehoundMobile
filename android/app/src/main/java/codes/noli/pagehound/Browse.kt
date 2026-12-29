@@ -5,6 +5,8 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -18,6 +20,9 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -89,14 +94,20 @@ internal class BrowseState {
     }
 }
 
+// Size every cell for the longest name, even when another tab is selected.
+@Composable
+internal fun BoxWithConstraintsScope.fitsLabels(longest: String, count: Int, gap: Dp = 0.dp): Boolean {
+    if (maxWidth < 480.dp || count == 0) return false
+    val style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+    val width = rememberTextMeasurer().measure(longest, style, maxLines = 1).size.width
+    // Up to 32dp for the icon, an 8dp gap and 12dp padding on either side.
+    val textWidth = with(androidx.compose.ui.platform.LocalDensity.current) { width.toDp() }
+    return maxWidth >= (textWidth + 64.dp) * count + gap * (count - 1)
+}
+
 @Composable
 internal fun Destinations() {
-    val state = app.browser
-    NavigationBar(
-        containerColor = colors.surface,
-        windowInsets = WindowInsets(0, 0, 0, 0),
-        modifier = Modifier.heightIn(min = 60.dp),
-    ) {
+    val tabs =
         listOf(
                 "Home" to R.drawable.house,
                 "Library" to R.drawable.books,
@@ -104,22 +115,56 @@ internal fun Destinations() {
                 "Activity" to R.drawable.pulse,
             )
             .take(if (app.offline) 2 else 4)
-            .forEach { (title, icon) ->
-                NavigationBarItem(
-                    state.tab == title,
-                    { state.select(title) },
-                    { Icon(painterResource(icon), null) },
-                    label = { Text(title, fontSize = 12.sp, maxLines = 1) },
-                    colors =
-                        NavigationBarItemDefaults.colors(
-                            selectedIconColor = colors.primary,
-                            selectedTextColor = colors.primary,
-                            unselectedIconColor = colors.onSurface.copy(alpha = .72f),
-                            unselectedTextColor = colors.onSurface.copy(alpha = .72f),
-                            indicatorColor = colors.primary.copy(alpha = .10f),
-                        ),
-                )
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val labels = fitsLabels(if (app.offline) "Library" else "Collections", tabs.size)
+        Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
+            tabs.forEach { (title, icon) ->
+                Destination(title, icon, labels)
             }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun RowScope.Destination(title: String, icon: Int, labels: Boolean) {
+    val selected = app.browser.tab == title
+    val tint = if (selected) colors.primary else colors.onSurface.copy(alpha = .72f)
+    Box(Modifier.weight(1f)) {
+        TooltipBox(
+            positionProvider =
+                TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+            tooltip = { PlainTooltip { Text(title) } },
+            state = rememberTooltipState(),
+        ) {
+            Box(
+                Modifier.fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .selectable(selected, role = Role.Tab) { app.browser.select(title) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    Modifier.widthIn(min = 60.dp)
+                        .background(
+                            if (selected) colors.primary.copy(alpha = .10f) else Color.Transparent,
+                            CircleShape,
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                ) {
+                    Icon(painterResource(icon), if (labels) null else title, tint = tint)
+                    if (labels)
+                        Text(
+                            title,
+                            color = tint,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                        )
+                }
+            }
+        }
     }
 }
 

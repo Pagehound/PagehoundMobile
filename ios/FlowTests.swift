@@ -51,7 +51,7 @@ final class FlowTests: XCTestCase {
   @MainActor func testReadingFocus() {
     let app = signIn()
     tap(app.buttons["Bracken"].firstMatch)
-    tap(app.buttons["Read with narration"].firstMatch)
+    tap(app.buttons["Read Along"].firstMatch)
     let choice = app.buttons["Start at listening position"]
     if choice.waitForExistence(timeout: 1) { choice.tap() }
     let paragraph = app.staticTexts.matching(
@@ -165,7 +165,7 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(audio.waitForExistence(timeout: 8))
     XCTAssertEqual(audio.value as? String, "0")
     XCTAssertEqual(app.switches["EPUBs"].firstMatch.value as? String, "1")
-    XCTAssertEqual(app.switches["Read-along timing"].firstMatch.value as? String, "1")
+    XCTAssertEqual(app.switches["Read Along timing"].firstMatch.value as? String, "1")
     capture("Download settings")
     audio.tap()
     Thread.sleep(forTimeInterval: 2)
@@ -186,7 +186,7 @@ final class FlowTests: XCTestCase {
     }
     save("EPUB")
     save("Audiobook")
-    save("Read-along timing")
+    save("Read Along timing")
     capture("Saved editions")
     app.terminate()
     app.launch()
@@ -206,16 +206,16 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 10))
     capture("Offline library")
     tap(app.buttons["Bracken"].firstMatch)
-    XCTAssertTrue(app.buttons["Read with narration"].waitForExistence(timeout: 8))
+    XCTAssertTrue(app.buttons["Read Along"].waitForExistence(timeout: 8))
     Thread.sleep(forTimeInterval: 0.75)
     XCTAssertFalse(app.buttons["Your rating"].exists)
     capture("Offline details")
-    tap(app.buttons["Read with narration"])
+    tap(app.buttons["Read Along"])
     XCTAssertTrue(app.staticTexts["High tide"].firstMatch.waitForExistence(timeout: 8))
     revealReader(app)
     XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 12))
     XCTAssertTrue(app.staticTexts["High tide"].firstMatch.waitForExistence(timeout: 8))
-    capture("Offline narration")
+    capture("Offline Read Along")
     tap(app.buttons["Pause"].firstMatch)
     tap(app.buttons["Reading options"])
     tap(app.buttons["Text"].firstMatch)
@@ -391,8 +391,8 @@ final class FlowTests: XCTestCase {
     hit("Activity")
     shot("Activity")
     tap(
-      app.buttons.matching(NSPredicate(format: "label CONTAINS 'Read-along analysis'")).firstMatch)
-    XCTAssertTrue(app.buttons["Read with narration"].firstMatch.waitForExistence(timeout: 8))
+      app.buttons.matching(NSPredicate(format: "label CONTAINS 'Read Along analysis'")).firstMatch)
+    XCTAssertTrue(app.buttons["Read Along"].firstMatch.waitForExistence(timeout: 8))
     back()
     hit("Account")
     hit("Account settings")
@@ -404,7 +404,7 @@ final class FlowTests: XCTestCase {
     XCTAssertFalse(app.staticTexts["On this device"].exists)
     hit("Sea Glass")
     XCTAssertTrue(app.staticTexts["Sea Glass"].firstMatch.waitForExistence(timeout: 6))
-    XCTAssertFalse(app.buttons["Read with narration"].exists)
+    XCTAssertFalse(app.buttons["Read Along"].exists)
     back()
     let manage = app.buttons["Manage editions"].firstMatch
     tap(manage)
@@ -560,13 +560,70 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 5))
   }
 
+  @MainActor func testNavigationAndBookOptions() {
+    let app = signIn()
+    for name in ["Home", "Library", "Collections", "Activity", "Read", "Listen", "Read Along"] {
+      let button = app.buttons[name].firstMatch
+      XCTAssertTrue(button.waitForExistence(timeout: 6), name)
+      XCTAssertEqual(app.buttons.matching(identifier: name).count, 1, name)
+      XCTAssertGreaterThanOrEqual(button.frame.height, 55, name)
+    }
+    capture("Home actions")
+    tap(app.buttons["Library"])
+    XCTAssertTrue(app.buttons["Library"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+    tap(app.buttons["Home"])
+    tap(app.buttons["Account"])
+    XCTAssertTrue(app.buttons["Downloads"].waitForExistence(timeout: 5))
+    capture("Account menu")
+    tap(app.buttons["Account settings"])
+    let downloads = app.buttons["Downloads"]
+    XCTAssertTrue(downloads.waitForExistence(timeout: 5))
+    capture("Account downloads")
+    tap(downloads)
+    XCTAssertTrue(app.switches["Read Along timing"].firstMatch.waitForExistence(timeout: 8))
+    tap(app.navigationBars.buttons.firstMatch)
+    tap(app.navigationBars.buttons.firstMatch)
+    tap(app.buttons["Bracken"].firstMatch)
+    XCTAssertTrue(app.buttons["Read Along"].waitForExistence(timeout: 5))
+    capture("Book actions")
+    tap(app.buttons["Book options"])
+    XCTAssertTrue(app.buttons["Read Along settings"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["Downloads"].exists)
+    capture("Book options")
+  }
+
+  @MainActor func testPlayerReadingModes() {
+    let app = signIn()
+    tap(app.buttons["Bracken"].firstMatch)
+    func select(_ mode: String) {
+      tap(app.buttons["Book options"])
+      tap(app.buttons["Read Along settings"])
+      let option = app.buttons[mode].firstMatch
+      XCTAssertTrue(option.waitForExistence(timeout: 8))
+      if !option.isSelected { option.tap() }
+      XCTAssertTrue(option.wait(for: \.isSelected, toEqual: true, timeout: 8))
+      tap(app.buttons["Done"])
+    }
+    select("Separate")
+    tap(app.buttons["Listen"].firstMatch)
+    XCTAssertTrue(app.buttons["Switch to reading"].waitForExistence(timeout: 8))
+    XCTAssertFalse(app.buttons["Read Along"].exists)
+    capture("Player without Read Along")
+    tap(app.buttons["Close player"])
+    select("Together")
+    tap(app.buttons["Listen"].firstMatch)
+    XCTAssertTrue(app.buttons["Read Along"].waitForExistence(timeout: 8))
+    XCTAssertFalse(app.buttons["Switch to reading"].exists)
+    tap(app.buttons["Close player"])
+  }
+
   @MainActor func testLibrary() throws {
     let app = signIn()
     let server = app.textFields["Server"]
     capture("Shelf")
     app.buttons["Bracken"].firstMatch.tap()
     tap(app.buttons["Book options"])
-    tap(app.buttons["Read-along settings"])
+    tap(app.buttons["Read Along settings"])
     let together = app.buttons["Together"].firstMatch
     XCTAssertTrue(together.waitForExistence(timeout: 8))
     if !together.isSelected { together.tap() }
@@ -577,14 +634,14 @@ final class FlowTests: XCTestCase {
     capture("Player")
     app.buttons["Back 15 seconds"].tap()
     app.buttons["Bookmark position"].tap()
-    app.buttons["Switch to reading"].tap()
+    tap(app.buttons["Read Along"])
     let choice = app.buttons["Start at listening position"].firstMatch
     if choice.waitForExistence(timeout: 1) {
       capture("Starting position")
       choice.tap()
     }
     XCTAssertTrue(app.staticTexts["High tide"].waitForExistence(timeout: 8))
-    capture("Narration")
+    capture("Read Along")
     revealReader(app)
     if app.buttons["Show marker"].exists { app.buttons["Show marker"].tap() }
     app.buttons["Hide marker"].tap()

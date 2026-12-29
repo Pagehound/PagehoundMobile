@@ -91,22 +91,22 @@ func (c *Client) NarrationHelp(id string) string {
 		return "This book needs a matching audiobook."
 	}
 	if !e.unheld(*a) {
-		return "Resolve the saved places before starting narration."
+		return "Resolve the saved places before starting Read Along."
 	}
 	if e.Place.Finished || a.Place.Finished {
-		return "Mark both editions as unfinished to read with narration."
+		return "Mark both editions as unfinished to use Read Along."
 	}
 	if a.duration() <= 15 {
-		return "This recording is too short for narration."
+		return "This recording is too short for Read Along."
 	}
 	if c.Offline() {
-		return "Sign in to check the reading mode and download read-along timing for both editions."
+		return "Sign in to check the reading mode and download Read Along timing for both editions."
 	}
 	if e.MapID == "" {
-		return "Pagehound needs to match this book to its narration."
+		return "Pagehound needs to match the ebook and audiobook before you can use Read Along."
 	}
 	if e.Follow == "apart" || a.Follow == "apart" {
-		return "Choose Ask me or Together to read with narration."
+		return "Choose Ask me or Together to use Read Along."
 	}
 	return "Refresh the library to check the match between editions."
 }
