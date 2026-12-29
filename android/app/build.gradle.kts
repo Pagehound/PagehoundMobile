@@ -2,6 +2,19 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+abstract class LicenseAssets : Sync() {
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+}
+
+androidComponents.onVariants { variant ->
+    val licenses = tasks.register<LicenseAssets>("bundle${variant.name.replaceFirstChar { it.uppercase() }}Licenses") {
+        from("../../LICENSE", "../../assets/NOTICE")
+        into(outputDirectory)
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(licenses, LicenseAssets::outputDirectory)
+}
+
 android {
     namespace = "codes.noli.pagehound"
     compileSdk { version = release(37) { minorApiLevel = 2 } }

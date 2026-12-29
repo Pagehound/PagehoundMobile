@@ -143,4 +143,8 @@ Start a fresh fixture with `--busy` for each recovery test. It adds 600 catalog 
 * On iOS, select `-only-testing:FlowTests/FlowTests/testCatalogRecovery` and check that the log records a tap on **Retry library**. The same flow also accepts a stable server in the normal suite.
 * On Android, add `-e busyCatalog true -e class codes.noli.pagehound.AudioBrowserTest#catalogRecovery` after `am instrument -w`. The test checks for an unpublished session, retries and verifies all 616 editions.
 
-See [artwork, typography and data credits](assets/NOTICE).
+## License
+
+Pagehound Mobile’s original source code is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+
+The dog and book artwork is excluded from the source code license. Fonts and third-party components retain their own licenses. See [credits and notices](assets/NOTICE).

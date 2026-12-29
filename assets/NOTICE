@@ -1,3 +1,11 @@
+Pagehound Mobile
+Copyright 2026 MelonSmasher
+
+Pagehound Mobile's original source code is licensed under the GNU Affero
+General Public License, version 3 only (AGPL-3.0-only). See LICENSE.
+Third-party materials retain their own licenses. In the app bundles, the
+license files listed below are alongside this notice.
+
 Pagehound artwork © MelonSmasher. The original dog and book artwork is shared with Sniff Reader and excluded from the source code license.
 Source Serif 4 and Literata are redistributed under the SIL Open Font License. See licenses/OFL.txt and licenses/literata-OFL.txt.
 The daylight calculation in mobile/appearance.go is adapted from Pagehound's browser/src/appearance.rs, Copyright 2026 MelonSmasher, Apache-2.0. The zone coordinates from browser/src/zones.json use public domain IANA zone.tab data.
