@@ -81,6 +81,12 @@ xcodebuild -project ios/Pagehound.xcodeproj -scheme Pagehound \
 
 For the full suite, create a folder named `Probe` in the simulator’s Files app. Put a new test EPUB named `Paperboat.epub` and a test JPEG named `Sunlight.jpg` in it. The EPUB must be distinct from those on the server. Remove the `-only-testing` options and leave `test` at the end of the command. The picker tests cancel at the server preview. Delete the dedicated simulator when you finish.
 
+## Changing window size
+
+Use the expanded test library. In Library, check Books, Authors, Series and Genres on a phone and tablet. Each option should have one accessible name, and only the current one should be selected. The whole row shows names beside icons when they fit. Try larger text, then a narrower window. Enter a search, tap the same tab and check that it stays. Change categories and check that the query clears.
+
+For the Read Along prompt, use *Bracken* with independent saved places. Keep the ebook in the first section and pause the recording at 36 seconds, inside the gap in the test timing. With **Ask me** selected, start Read Along on Home. Rotate a large phone to landscape and back while the choice is open. Check that both starting positions are still offered. Cancel or tap outside the popover. Neither position should move. Repeat from the Android player.
+
 ## Catalog recovery
 
 Start a fresh fixture with `--busy` in place of `--library` for each recovery test. Use the new certificate and the same device setup as above. Run this test before signing in or running any other checks. The fixture adds 600 entries backed by one synthetic EPUB and changes an edition for seven seconds after the first sign-in.

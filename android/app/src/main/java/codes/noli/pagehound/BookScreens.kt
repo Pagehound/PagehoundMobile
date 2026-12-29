@@ -127,8 +127,12 @@ internal fun BookButtons(
     val read = e != null && s.download
     val along = read && a != null && (unavailable != null || app.client?.canFollow(e.id) == true)
     BoxWithConstraints(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-        val count = listOf(read, a != null, along).count { it }
-        val labels = fitsLabels(if (along) "Read Along" else "Listen", count, 12.dp)
+        val titles = buildList {
+            if (read) add("Read")
+            if (a != null) add("Listen")
+            if (along) add("Read Along")
+        }
+        val labels = fitsLabels(titles, 12.dp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             if (read) FormatButton("Read", R.drawable.read_book, !listening, labels) { app.read(e) }
             if (a != null)

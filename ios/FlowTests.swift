@@ -571,6 +571,16 @@ final class FlowTests: XCTestCase {
     capture("Home actions")
     tap(app.buttons["Library"])
     XCTAssertTrue(app.buttons["Library"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+    for name in ["Books", "Authors", "Series", "Genres"] {
+      let tab = app.buttons[name]
+      XCTAssertTrue(tab.waitForExistence(timeout: 5))
+      XCTAssertEqual(app.buttons.matching(identifier: name).count, 1, name)
+      XCTAssertGreaterThanOrEqual(tab.frame.height, 47, name)
+      tab.tap()
+      XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 5))
+      XCTAssertTrue(app.textFields["Search " + name.lowercased()].waitForExistence(timeout: 5))
+      if name == "Series" { capture("Library categories") }
+    }
     tap(app.buttons["Home"])
     tap(app.buttons["Account"])
     XCTAssertTrue(app.buttons["Downloads"].waitForExistence(timeout: 5))

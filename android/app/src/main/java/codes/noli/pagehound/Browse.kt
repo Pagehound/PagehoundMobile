@@ -96,10 +96,12 @@ internal class BrowseState {
 
 // Size every cell for the longest name, even when another tab is selected.
 @Composable
-internal fun BoxWithConstraintsScope.fitsLabels(longest: String, count: Int, gap: Dp = 0.dp): Boolean {
+internal fun BoxWithConstraintsScope.fitsLabels(titles: List<String>, gap: Dp = 0.dp): Boolean {
+    val count = titles.size
     if (maxWidth < 480.dp || count == 0) return false
     val style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-    val width = rememberTextMeasurer().measure(longest, style, maxLines = 1).size.width
+    val measurer = rememberTextMeasurer()
+    val width = titles.maxOf { measurer.measure(it, style, maxLines = 1).size.width }
     // Up to 32dp for the icon, an 8dp gap and 12dp padding on either side.
     val textWidth = with(androidx.compose.ui.platform.LocalDensity.current) { width.toDp() }
     return maxWidth >= (textWidth + 64.dp) * count + gap * (count - 1)
@@ -115,11 +117,20 @@ internal fun Destinations() {
                 "Activity" to R.drawable.pulse,
             )
             .take(if (app.offline) 2 else 4)
-    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        val labels = fitsLabels(if (app.offline) "Library" else "Collections", tabs.size)
+    DestinationRow(tabs, app.browser.tab) { app.browser.select(it) }
+}
+
+@Composable
+private fun DestinationRow(
+    tabs: List<Pair<String, Int>>,
+    selected: String,
+    select: (String) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val labels = fitsLabels(tabs.map { it.first })
         Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
             tabs.forEach { (title, icon) ->
-                Destination(title, icon, labels)
+                Destination(title, icon, labels, title == selected) { select(title) }
             }
         }
     }
@@ -127,8 +138,13 @@ internal fun Destinations() {
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
-private fun RowScope.Destination(title: String, icon: Int, labels: Boolean) {
-    val selected = app.browser.tab == title
+private fun RowScope.Destination(
+    title: String,
+    icon: Int,
+    labels: Boolean,
+    selected: Boolean,
+    select: () -> Unit,
+) {
     val tint = if (selected) colors.primary else colors.onSurface.copy(alpha = .72f)
     Box(Modifier.weight(1f)) {
         TooltipBox(
@@ -140,7 +156,7 @@ private fun RowScope.Destination(title: String, icon: Int, labels: Boolean) {
             Box(
                 Modifier.fillMaxWidth()
                     .heightIn(min = 56.dp)
-                    .selectable(selected, role = Role.Tab) { app.browser.select(title) },
+                    .selectable(selected, role = Role.Tab, onClick = select),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
@@ -628,34 +644,16 @@ internal fun Browser(s: Shelf) {
                         Heading(p.title)
                     }
                 if (nav.tab == "Library" && nav.stack.isEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    DestinationRow(
+                        listOf(
+                            "Books" to R.drawable.volume,
+                            "Authors" to R.drawable.author,
+                            "Series" to R.drawable.series,
+                            "Genres" to R.drawable.genre,
+                        ),
+                        p.kind,
                     ) {
-                        for (k in listOf("Books", "Authors", "Series", "Genres")) {
-                            val selected = k == p.kind
-                            Column(
-                                Modifier.clickable {
-                                        if (!selected) nav.pages["Library"] = Section(k)
-                                    }
-                                    .heightIn(min = 46.dp),
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                Text(
-                                    k,
-                                    color = if (selected) colors.primary else colors.onSurface,
-                                    fontSize = 17.sp,
-                                )
-                                Spacer(Modifier.height(5.dp))
-                                Box(
-                                    Modifier.height(2.dp)
-                                        .width(36.dp)
-                                        .background(
-                                            if (selected) colors.primary else Color.Transparent
-                                        )
-                                )
-                            }
-                        }
+                        if (it != p.kind) nav.pages["Library"] = Section(it)
                     }
                 }
                 if (p.kind == "Authors" && p.group != "") Profile(s, p)

@@ -185,6 +185,45 @@ struct Filters: Hashable {
   var query = "", format = "", status = "", order = "", branch = ""
   var applied: Bool { !(format + status + order + branch).isEmpty }
 }
+private struct LibraryKinds: View {
+  @Environment(\.palette) private var palette
+  @ScaledMetric(relativeTo: .subheadline) private var titleWidth: CGFloat = 70
+  @Binding var selection: String
+  private let kinds = [
+    ("Books", "volume"), ("Authors", "author"), ("Series", "series"), ("Genres", "genre"),
+  ]
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      row(labels: true).frame(minWidth: max(480, (titleWidth + 56) * CGFloat(kinds.count)))
+      row(labels: false)
+    }
+    .padding(3).background(palette.ink.opacity(0.06), in: Capsule())
+  }
+
+  private func row(labels: Bool) -> some View {
+    HStack(spacing: 0) {
+      ForEach(kinds, id: \.0) { title, icon in
+        let selected = title == selection
+        Button {
+          selection = title
+        } label: {
+          HStack(spacing: 8) {
+            Image(decorative: icon).renderingMode(.template).resizable().frame(width: 24, height: 24)
+            if labels { Text(title).font(.subheadline.weight(.semibold)).fixedSize() }
+          }
+          .foregroundStyle(selected ? palette.spruce : palette.ink.opacity(0.78))
+          .frame(minWidth: 0, maxWidth: .infinity, minHeight: 48)
+          .background(selected ? palette.paper : .clear, in: Capsule())
+          .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(title)
+          .accessibilityAddTraits(selected ? .isSelected : [])
+          .contextMenu { Button(title) { selection = title } }
+      }
+    }
+  }
+}
+
 struct Directory: View {
   @Environment(\.openServerTools) private var openServerTools
   @EnvironmentObject var app: Library
@@ -234,9 +273,7 @@ struct Directory: View {
           Text(collection?.Name ?? heading).font(.heading(29))
         }
         if !home && heading.isEmpty && kind != "Collections" {
-          Picker("Browse", selection: $kind) {
-            ForEach(["Books", "Authors", "Series", "Genres"], id: \.self) { Text($0).tag($0) }
-          }.pickerStyle(.segmented).onChange(of: kind) { _, _ in
+          LibraryKinds(selection: $kind).onChange(of: kind) { _, _ in
             filters = Filters()
             rows = nil
           }
