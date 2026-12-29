@@ -13,7 +13,7 @@ final class FlowTests: XCTestCase {
     return app
   }
 
-  @MainActor func submitLogin() -> XCUIApplication {
+  @MainActor func submitLogin(username name: String = "reader") -> XCUIApplication {
     let app = freshLaunch()
     let server = app.textFields["Server"]
     XCTAssertTrue(server.waitForExistence(timeout: 10))
@@ -21,7 +21,7 @@ final class FlowTests: XCTestCase {
     server.typeText("127.0.0.1:29432")
     let username = app.textFields["Username"]
     username.tap()
-    username.typeText("reader")
+    username.typeText(name)
     let password = app.secureTextFields["Password"]
     password.tap()
     password.typeText("synthetic-fixture")
@@ -153,10 +153,41 @@ final class FlowTests: XCTestCase {
     tap(app.buttons["Cancel"].firstMatch)
   }
 
+  @MainActor private func checkAccountActions(
+    _ app: XCUIApplication, reconnect: String? = nil, menu: Bool = true, downloads: Bool = true
+  ) {
+    var expected = menu ? ["Account settings"] : []
+    if downloads { expected.append("Downloads") }
+    expected += [reconnect ?? "Appearance", "Sign out"]
+    for name in expected {
+      let buttons = app.buttons.matching(identifier: name)
+      XCTAssertTrue(buttons.firstMatch.waitForExistence(timeout: 5), name)
+      XCTAssertEqual(buttons.count, 1, name)
+      if !menu { XCTAssertGreaterThanOrEqual(buttons.firstMatch.frame.height, 47, name) }
+    }
+    XCTAssertFalse(app.buttons[reconnect == nil ? "Reconnect" : "Appearance"].exists)
+    if !downloads { XCTAssertFalse(app.buttons["Downloads"].exists) }
+  }
+
+  @MainActor func testAccountWithoutDownloads() {
+    let app = submitLogin(username: "guest")
+    tap(app.buttons["Account"])
+    checkAccountActions(app, downloads: false)
+    capture("Guest menu")
+    tap(app.buttons["Account settings"])
+    checkAccountActions(app, menu: false, downloads: false)
+    tap(app.buttons["Sign out"])
+    XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 8))
+  }
+
   @MainActor func testDownloads() throws {
     let app = signIn()
     tap(app.buttons["Account"])
+    checkAccountActions(app)
+    capture("Online menu")
     tap(app.buttons["Account settings"])
+    checkAccountActions(app, menu: false)
+    capture("Online account")
     XCTAssertTrue(app.links["Privacy policy"].waitForExistence(timeout: 5))
     tap(app.navigationBars.buttons.firstMatch)
     tap(app.buttons["Account"])
@@ -205,7 +236,11 @@ final class FlowTests: XCTestCase {
     tap(app.buttons["Show list"])
     tap(app.buttons["Home"])
     tap(app.buttons["Account"])
+    checkAccountActions(app, reconnect: "Reconnect")
+    capture("Offline menu")
     tap(app.buttons["Account settings"])
+    checkAccountActions(app, reconnect: "Reconnect", menu: false)
+    capture("Offline account")
     XCTAssertTrue(app.links["Privacy policy"].waitForExistence(timeout: 5))
     tap(app.buttons["Reconnect"])
     XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 12))
@@ -571,6 +606,8 @@ final class FlowTests: XCTestCase {
     wait(for: [synced], timeout: 8)
     capture("Website style")
     app.buttons["Account"].tap()
+    checkAccountActions(app)
+    capture("Light menu")
     app.buttons["Appearance"].tap()
     let save = app.buttons["Save appearance"]
     XCTAssertTrue(save.waitForExistence(timeout: 8))
@@ -588,6 +625,8 @@ final class FlowTests: XCTestCase {
     app.navigationBars.buttons.firstMatch.tap()
     capture("Saved library")
     app.buttons["Account"].tap()
+    checkAccountActions(app)
+    capture("Dark menu")
     app.buttons["Sign out"].tap()
     confirmRemoval(app)
     XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 5))

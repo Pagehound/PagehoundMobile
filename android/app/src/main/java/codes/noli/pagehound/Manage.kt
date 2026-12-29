@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
 import kotlinx.coroutines.*
@@ -534,17 +535,22 @@ internal fun Jobs(s: Shelf, visit: Section) {
 }
 
 @Composable
-private fun AccountLink(title: String, icon: Int? = null, go: () -> Unit) {
+private fun AccountLink(
+    title: String,
+    icon: Int? = null,
+    opensPage: Boolean = true,
+    go: () -> Unit,
+) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = go).heightIn(min = 48.dp),
+        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = go).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            Icon(painterResource(icon), null, tint = colors.primary)
-            Spacer(Modifier.width(8.dp))
+            Icon(painterResource(icon), null, Modifier.size(24.dp), tint = colors.primary)
+            Spacer(Modifier.width(12.dp))
         }
         Text(title, Modifier.weight(1f), color = colors.primary)
-        Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+        if (opensPage) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
     }
 }
 
@@ -561,10 +567,20 @@ internal fun Account(s: Shelf) {
             SelectionAddress()
             if (s.download || app.client?.storagePaused() == true)
                 AccountLink("Downloads", R.drawable.downloads) { app.showDownloads() }
-            FlowRow {
-                if (app.offline) Action(app.reconnectLabel) { app.leaveDownloads() }
-                else Action("Appearance") { app.route = "appearance" }
-                Action("Sign out") { app.requestExit() }
+            if (app.offline) {
+                AccountLink(app.reconnectLabel, R.drawable.reconnect, opensPage = false) {
+                    app.noteUse()
+                    app.leaveDownloads()
+                }
+            } else {
+                AccountLink("Appearance", R.drawable.appearance) {
+                    app.noteUse()
+                    app.route = "appearance"
+                }
+            }
+            AccountLink("Sign out", R.drawable.sign_out, opensPage = false) {
+                app.noteUse()
+                app.requestExit()
             }
         }
         item { PrivacyPolicyLink() }
@@ -612,7 +628,11 @@ internal fun Account(s: Shelf) {
                 Hint("Update Pagehound on the server and sign in again for account management.")
             }
         if (d.optBoolean("NativeManage"))
-            item { AccountLink("Account preferences and sessions") { app.tools("/settings") } }
+            item {
+                AccountLink("Account preferences and sessions", R.drawable.account_settings) {
+                    app.tools("/settings")
+                }
+            }
     }
 }
 

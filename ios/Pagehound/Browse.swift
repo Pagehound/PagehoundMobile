@@ -188,23 +188,25 @@ struct Masthead: View {
 
 private struct AccountMenu: View {
   @EnvironmentObject var app: Library
+  @EnvironmentObject private var appearance: Appearance
   var body: some View {
     Menu {
-      Button("Account settings") { app.path.append(.account) }
+      Button { app.path.append(.account) } label: {
+        Label("Account settings", image: "account_settings")
+      }
       if app.shelf?.Download == true {
         Button { app.path.append(.downloads) } label: { Label("Downloads", image: "downloads") }
       }
       if app.offline {
-        Button(app.reconnectLabel) { app.leaveDownloads() }
-        Button("Sign out") { app.requestExit() }
+        Button { app.leaveDownloads() } label: { Label(app.reconnectLabel, image: "reconnect") }
       } else {
-        Button("Appearance") { app.path.append(.appearance) }
-        Button("Sign out") { app.requestExit() }
+        Button { app.path.append(.appearance) } label: { Label("Appearance", image: "appearance") }
       }
+      Button { app.requestExit() } label: { Label("Sign out", image: "sign_out") }
     } label: {
       Image(systemName: "person.crop.circle").font(.title2).frame(width: 44, height: 44)
     }
-    .accessibilityLabel("Account").accessibilityValue(app.appearance.themeName)
+    .accessibilityLabel("Account").accessibilityValue(appearance.themeName)
   }
 }
 struct Filters: Hashable {

@@ -387,24 +387,40 @@ private struct EditionActions: View {
     }
   }
 }
+private struct AccountButton: View {
+  let title: String
+  var icon: String?
+  var opensPage = true
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 12) {
+        if let icon {
+          Image(decorative: icon).renderingMode(.template).resizable().frame(width: 24, height: 24)
+        }
+        Text(title).multilineTextAlignment(.leading)
+        Spacer(minLength: 0)
+        if opensPage {
+          Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+        }
+      }.frame(minHeight: 48).contentShape(Rectangle())
+    }.accessibilityLabel(title)
+  }
+}
+
 private struct AccountLink: View {
   let title: String
   let destination: String
+  let icon: String?
   @Environment(\.openServerTools) private var open
-  init(_ title: String, _ destination: String) {
+  init(_ title: String, _ destination: String, icon: String? = nil) {
     self.title = title
     self.destination = destination
+    self.icon = icon
   }
   var body: some View {
-    Button {
-      open(destination)
-    } label: {
-      HStack {
-        Text(title).multilineTextAlignment(.leading)
-        Spacer()
-        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
-      }.frame(minHeight: 48).contentShape(Rectangle())
-    }.accessibilityLabel(title)
+    AccountButton(title: title, icon: icon) { open(destination) }
   }
 }
 struct Administration: View {
@@ -448,26 +464,18 @@ struct Account: View {
         Text("Account").font(.heading(30))
         Text(s.Username)
         Text(app.client?.server() ?? "").textSelection(.enabled)
-        if s.Download || app.client?.storagePaused() == true {
-          Button {
-            app.path.append(.downloads)
-          } label: {
-            HStack {
-              Label("Downloads", image: "downloads")
-              Spacer()
-              Image(systemName: "chevron.right").font(.footnote)
-            }.frame(minHeight: 48).contentShape(Rectangle())
+        VStack(spacing: 0) {
+          if s.Download || app.client?.storagePaused() == true {
+            AccountButton(title: "Downloads", icon: "downloads") { app.path.append(.downloads) }
           }
-        }
-        if app.offline {
-          Button(app.reconnectLabel) { app.leaveDownloads() }
-          Button("Sign out") { app.requestExit() }
-        } else {
-          HStack {
-            Button("Appearance") { app.path.append(.appearance) }
-            Spacer()
-            Button("Sign out") { app.requestExit() }
+          if app.offline {
+            AccountButton(title: app.reconnectLabel, icon: "reconnect", opensPage: false) {
+              app.leaveDownloads()
+            }
+          } else {
+            AccountButton(title: "Appearance", icon: "appearance") { app.path.append(.appearance) }
           }
+          AccountButton(title: "Sign out", icon: "sign_out", opensPage: false) { app.requestExit() }
         }
         PrivacyPolicyLink()
         if !app.offline {
@@ -501,7 +509,7 @@ struct Account: View {
             }
           }
           if s.NativeManage {
-            AccountLink("Account preferences and sessions", "/settings")
+            AccountLink("Account preferences and sessions", "/settings", icon: "account_settings")
           } else {
             Text("Update Pagehound on the server and sign in again for account management.").font(
               .footnote)

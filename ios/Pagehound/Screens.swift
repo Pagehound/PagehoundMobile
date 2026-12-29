@@ -123,6 +123,7 @@ private struct Shell: View {
           .interactiveDismissDisabled()
       }
     }
+    .environmentObject(appearance)
     .environment(\.palette, palette)
     .environment(\.colorScheme, appearance.dark(system) ? .dark : .light)
     .confirmationDialog(

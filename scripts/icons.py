@@ -11,6 +11,7 @@ for name in (
     "house", "books", "shelves", "pulse", "activity", "server_tools",
     "headphones", "read_book", "narration", "downloads",
     "volume", "author", "series", "genre",
+    "account_settings", "appearance", "reconnect", "sign_out",
 ):
     vector = ET.parse(android / (name + ".xml")).getroot()
     width = vector.attrib[namespace + "viewportWidth"]
