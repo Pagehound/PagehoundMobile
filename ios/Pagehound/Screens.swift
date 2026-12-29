@@ -499,6 +499,7 @@ struct Details: View {
   @State private var panel: BookPanel?
   @State private var expanded = false
   @State private var synopsis = ""
+  @State private var displayedSource: String?
   @State private var alert = ""
   private var ebook: Book? { s.ebook(b) }
   private var audio: Book? { s.audio(b) }
@@ -541,11 +542,12 @@ struct Details: View {
         if !app.offline && ebook?.Analysis?.State == "failed" {
           Button("Narration needs attention") { panel = .matching }
         }
-        if !synopsis.isEmpty {
+        if displayedSource == b.Description && !synopsis.isEmpty {
           let preview = !expanded && synopsis.count > 190
-          let firstBreak = synopsis.range(of: "\n\n")?.lowerBound ?? synopsis.endIndex
           VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: preview ? String(synopsis[..<firstBreak]) : synopsis).font(
+            Text(
+              verbatim: preview ? synopsis.replacingOccurrences(of: "\n\n", with: " ") : synopsis
+            ).font(
               .custom("Literata-Regular", size: 16)
             ).lineSpacing(5)
               .lineLimit(preview ? 4 : nil)
@@ -565,11 +567,12 @@ struct Details: View {
     }.frame(maxWidth: .infinity).background(palette.paper)
       .task(id: b.Description) {
         let raw = b.Description
-        expanded = false
-        synopsis = ""
-        guard !raw.isEmpty else { return }
+        guard raw != displayedSource else { return }
         let cleaned = await Task.detached { MobileDescriptionText(raw) }.value
-        if !Task.isCancelled { synopsis = cleaned }
+        guard !Task.isCancelled else { return }
+        displayedSource = raw
+        expanded = false
+        synopsis = cleaned
       }
       .toolbar {
         if s.Download || (ebook != nil && audio != nil && !app.offline) {

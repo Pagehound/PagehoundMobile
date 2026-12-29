@@ -27,6 +27,12 @@ func TestDescriptionText(t *testing.T) {
 		{"<P>Dear <Name>, x <y", "Dear <Name>, x <y"},
 		{"<p>line one\n  continues <em>here</em>.</p>", "line one continues here."},
 		{"<p><br>&nbsp;</p>", ""},
+		{"<table><tbody><tr><td>One</td><td>Two</td></tr></tbody></table>", "One Two"},
+		{"<details><summary>More</summary>The tide turns</details>", "More\nThe tide turns"},
+		{"<i>North</i>\n  \nSouth", "North\n\nSouth"},
+		{"<head><title>Meta</title><p>Chapter", "Chapter"},
+		{"<svg><p>First", "First"},
+		{`Read more<a href="`, "Read more"},
 	} {
 		if got := DescriptionText(tc.raw); got != tc.want {
 			t.Errorf("%q: got %q, want %q", tc.raw, got, tc.want)

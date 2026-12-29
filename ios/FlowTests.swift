@@ -110,6 +110,10 @@ final class FlowTests: XCTestCase {
     XCTAssertFalse(book.label.contains("<"))
     XCTAssertFalse(book.label.contains("color:red"))
     capture("Description")
+    tap(app.buttons["Sea Glass"].firstMatch)
+    XCTAssertTrue(app.staticTexts["Sea Glass"].firstMatch.waitForExistence(timeout: 5))
+    tap(app.navigationBars.buttons.firstMatch)
+    XCTAssertTrue(app.buttons["Less"].firstMatch.waitForExistence(timeout: 5))
     if app.buttons["Less"].firstMatch.exists { tap(app.buttons["Less"].firstMatch) }
     func expect(_ value: String) {
       XCTAssertTrue(

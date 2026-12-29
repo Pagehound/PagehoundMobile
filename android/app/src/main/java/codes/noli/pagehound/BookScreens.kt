@@ -519,7 +519,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                 Column {
                     val preview = !expanded && description.length > 190
                     Text(
-                        if (preview) description.substringBefore("\n\n") else description,
+                        if (preview) description.replace("\n\n", " ") else description,
                         fontFamily = reading,
                         lineHeight = 26.sp,
                         maxLines = if (preview) 4 else Int.MAX_VALUE,

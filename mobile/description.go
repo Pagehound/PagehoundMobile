@@ -40,11 +40,19 @@ func descriptionFragment(source string, decoded bool) (text string, markup, stru
 	var space bool
 	breaks := 0
 	open := make(map[string]bool)
-	hasTitleEnd := strings.Contains(strings.ToLower(source), "</title")
+	// Whitespace in source often includes real paragraph breaks even when
+	// only inline emphasis is marked up.
+	newlines := 0
 	write := func(s string) {
 		for _, r := range s {
 			if unicode.IsSpace(r) {
 				space = true
+				if r == '\n' {
+					newlines++
+					if newlines >= 2 {
+						breaks = 2
+					}
+				}
 				continue
 			}
 			if out.Len() > 0 {
@@ -54,17 +62,24 @@ func descriptionFragment(source string, decoded bool) (text string, markup, stru
 					out.WriteByte(' ')
 				}
 			}
-			breaks, space = 0, false
+			newlines, breaks, space = 0, 0, false
 			out.WriteRune(r)
 		}
 	}
+	// A broken metadata container should not swallow the rest of the book
+	// description. Only raw script/style bodies stay hidden through EOF.
+	hasEnd := map[string]bool{}
 	for {
 		token := z.Next()
 		switch token {
 		case xhtml.ErrorToken:
 			// Keep a trailing, incomplete comparison such as "x <y".
-			if hidden == "" && len(z.Raw()) > 0 {
-				write(string(z.Raw()))
+			if tail := string(z.Raw()); hidden == "" && tail != "" {
+				if strings.HasPrefix(tail, "<") && strings.ContainsAny(tail, " \t\n") && strings.Contains(tail, "=") {
+					markup = true // truncated attributes, e.g. <a href="
+				} else {
+					write(tail)
+				}
 			}
 			return out.String(), markup, structural
 		case xhtml.CommentToken, xhtml.DoctypeToken:
@@ -93,22 +108,38 @@ func descriptionFragment(source string, decoded bool) (text string, markup, stru
 				continue
 			}
 			switch name {
-			case "script", "style", "head", "template", "noscript", "svg", "iframe", "title":
-				if token == xhtml.StartTagToken && (name != "title" || hasTitleEnd) {
+			case "script", "style":
+				if !end {
 					hidden = name
 				}
 				structural = true
-			case "p", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "hr":
+			case "head", "template", "noscript", "svg", "iframe", "title":
+				if token == xhtml.StartTagToken {
+					if _, ok := hasEnd[name]; !ok {
+						hasEnd[name] = strings.Contains(strings.ToLower(source), "</"+name)
+					}
+					if hasEnd[name] {
+						hidden = name
+					}
+				}
+				structural = true
+			case "p", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "hr",
+				"details", "dialog", "nav", "hgroup", "form", "fieldset", "search", "menu":
 				structural, breaks = true, 2
 			case "br":
 				structural, breaks = true, min(2, breaks+1)
-			case "li", "ul", "ol", "div", "pre", "tr", "table", "figure", "figcaption", "dl", "dt", "dd", "address", "header", "footer", "main", "aside":
+			case "li", "ul", "ol", "div", "pre", "tr", "table", "figure", "figcaption", "dl", "dt", "dd", "address", "header", "footer", "main", "aside",
+				"summary", "caption", "thead", "tbody", "tfoot", "legend", "option", "optgroup", "center", "dir":
 				structural, breaks = true, max(1, breaks)
 			case "td", "th":
 				space = true
-			case "html", "body", "img", "input", "link", "meta", "source", "wbr", "base":
+			case "html", "body", "img", "input", "link", "meta", "source", "wbr", "base",
+				"area", "col", "colgroup", "embed", "track", "param", "basefont", "frame", "keygen":
 				structural = true
-			case "a", "abbr", "b", "i", "em", "strong", "small", "s", "u", "span", "q", "cite", "code", "sub", "sup", "del", "ins", "strike", "font", "mark", "big", "center", "tt", "bdi", "bdo", "time", "label", "textarea":
+			case "a", "abbr", "b", "i", "em", "strong", "small", "s", "u", "span", "q", "cite", "code", "sub", "sup", "del", "ins", "strike", "font", "mark", "big", "tt", "bdi", "bdo", "time", "label", "textarea",
+				"button", "data", "datalist", "dfn", "kbd", "map", "meter", "object", "output", "picture", "progress",
+				"rp", "rt", "ruby", "samp", "select", "selectedcontent", "slot", "var", "video", "audio", "canvas",
+				"acronym", "applet", "blink", "frameset", "marquee", "nobr", "noembed", "noframes", "plaintext", "rb", "rtc", "xmp":
 				if end && open[name] {
 					structural = true
 				}
