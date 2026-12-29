@@ -194,6 +194,16 @@ final class FlowTests: XCTestCase {
     tap(app.buttons["Downloads"])
     tap(app.buttons["Open downloads"].firstMatch)
     XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 10))
+    XCTAssertFalse(app.buttons["Activity"].exists)
+    XCTAssertFalse(app.buttons["Collections"].exists)
+    tap(app.buttons["Library"])
+    tap(app.buttons["View options"])
+    XCTAssertTrue(app.buttons["Filter library"].waitForExistence(timeout: 5))
+    for name in ["Refresh library", "Administration", "Library tools"] {
+      XCTAssertFalse(app.buttons[name].exists, name)
+    }
+    tap(app.buttons["Show list"])
+    tap(app.buttons["Home"])
     tap(app.buttons["Account"])
     tap(app.buttons["Account settings"])
     XCTAssertTrue(app.links["Privacy policy"].waitForExistence(timeout: 5))
@@ -291,13 +301,13 @@ final class FlowTests: XCTestCase {
     tap(app.buttons["Sign in"])
     XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 30))
     tap(app.buttons["Library"])
-    tap(app.buttons["Series"])
+    category("Series", in: app)
     XCTAssertTrue(app.buttons["Salt Coast"].waitForExistence(timeout: 10))
     Thread.sleep(forTimeInterval: 1)
     capture("Series grid")
-    tap(app.buttons["Show list"])
+    libraryOption("Show list", in: app)
     capture("Series rows")
-    tap(app.buttons["Show covers"])
+    libraryOption("Show covers", in: app)
     app.swipeUp()
     capture("Scrolled series")
     app.swipeDown()
@@ -315,11 +325,22 @@ final class FlowTests: XCTestCase {
     }
     element.tap()
   }
+  @MainActor func category(_ name: String, in app: XCUIApplication) {
+    let menu = app.buttons["Choose category"]
+    if menu.exists { menu.tap() }
+    tap(app.buttons[name].firstMatch)
+  }
+
+  @MainActor func libraryOption(_ title: String, in app: XCUIApplication) {
+    tap(app.buttons["View options"])
+    tap(app.buttons[title].firstMatch)
+  }
+
   @MainActor func testCoverScroll() {
     let app = signIn()
     func library() {
       tap(app.buttons["Library"])
-      XCTAssertTrue(app.buttons["Show list"].waitForExistence(timeout: 8))
+      XCTAssertTrue(app.buttons["View options"].waitForExistence(timeout: 8))
     }
     library()
     Thread.sleep(forTimeInterval: 2)
@@ -332,20 +353,20 @@ final class FlowTests: XCTestCase {
     app.swipeDown(velocity: .fast)
     app.swipeDown(velocity: .fast)
     capture("Return to first rows")
-    tap(app.buttons["Refresh library"])
+    libraryOption("Refresh library", in: app)
     XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 10))
     capture("Refreshed covers")
     app.terminate()
     app.launch()
     library()
     capture("Relaunched covers")
-    tap(app.buttons["Show list"])
+    libraryOption("Show list", in: app)
     app.swipeUp()
     capture("Scrolled list")
     app.swipeDown()
-    tap(app.buttons["Authors"])
+    category("Authors", in: app)
     capture("Author art")
-    tap(app.buttons["Series"])
+    category("Series", in: app)
     capture("Stacked art")
     tap(app.buttons["Account"])
     tap(app.buttons["Sign out"])
@@ -364,21 +385,21 @@ final class FlowTests: XCTestCase {
     shot("Home")
     hit("Library")
     shot("Books")
-    hit("Show list")
+    libraryOption("Show list", in: app)
     shot("List")
-    hit("Show covers")
-    hit("Authors")
+    libraryOption("Show covers", in: app)
+    category("Authors", in: app)
     shot("Authors")
     hit("June Lane")
     shot("Profile")
     back()
-    hit("Series")
+    category("Series", in: app)
     shot("Series")
     if !app.buttons["Salt Coast"].isHittable { app.swipeUp() }
     hit("Salt Coast")
     shot("Series order")
     back()
-    hit("Genres")
+    category("Genres", in: app)
     shot("Genres")
     hit("Collections")
     shot("Collections")
@@ -394,6 +415,9 @@ final class FlowTests: XCTestCase {
       app.buttons.matching(NSPredicate(format: "label CONTAINS 'Read Along analysis'")).firstMatch)
     XCTAssertTrue(app.buttons["Read Along"].firstMatch.waitForExistence(timeout: 8))
     back()
+    XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 5))
+    back()
+    XCTAssertTrue(app.buttons["Collections"].isSelected)
     hit("Account")
     hit("Account settings")
     shot("Settings")
@@ -566,21 +590,36 @@ final class FlowTests: XCTestCase {
       let button = app.buttons[name].firstMatch
       XCTAssertTrue(button.waitForExistence(timeout: 6), name)
       XCTAssertEqual(app.buttons.matching(identifier: name).count, 1, name)
-      XCTAssertGreaterThanOrEqual(button.frame.height, 55, name)
+      XCTAssertGreaterThanOrEqual(button.frame.height, name == "Activity" ? 43 : 55, name)
     }
     capture("Home actions")
     tap(app.buttons["Library"])
     XCTAssertTrue(app.buttons["Library"].wait(for: \.isSelected, toEqual: true, timeout: 5))
     for name in ["Books", "Authors", "Series", "Genres"] {
+      let menu = app.buttons["Choose category"]
+      let compact = menu.exists
+      if compact { menu.tap() }
       let tab = app.buttons[name]
       XCTAssertTrue(tab.waitForExistence(timeout: 5))
       XCTAssertEqual(app.buttons.matching(identifier: name).count, 1, name)
-      XCTAssertGreaterThanOrEqual(tab.frame.height, 47, name)
+      if !compact { XCTAssertGreaterThanOrEqual(tab.frame.height, 47, name) }
+      if compact && name == "Series" { capture("Choose category") }
       tab.tap()
-      XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 5))
+      if !compact {
+        XCTAssertTrue(tab.wait(for: \.isSelected, toEqual: true, timeout: 5))
+      }
       XCTAssertTrue(app.textFields["Search " + name.lowercased()].waitForExistence(timeout: 5))
+      if compact { XCTAssertEqual(menu.value as? String, name) }
       if name == "Series" { capture("Library categories") }
     }
+    tap(app.buttons["Activity"])
+    XCTAssertTrue(app.staticTexts["Activity"].waitForExistence(timeout: 5))
+    tap(app.navigationBars.buttons.firstMatch)
+    XCTAssertTrue(app.textFields["Search genres"].waitForExistence(timeout: 5))
+    tap(app.buttons["View options"])
+    XCTAssertTrue(app.buttons["Refresh library"].waitForExistence(timeout: 5))
+    capture("View options")
+    tap(app.buttons["Show list"])
     tap(app.buttons["Home"])
     tap(app.buttons["Account"])
     XCTAssertTrue(app.buttons["Downloads"].waitForExistence(timeout: 5))

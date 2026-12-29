@@ -1,6 +1,6 @@
 # Pagehound mobile feature audit
 
-Build 4 covers Pagehound d13aae2. Both clients offer native Home, Library, Collections, Activity and Account screens. The table includes prior feature checks. Use the build verification record for the exact scope of the latest run.
+Build 4 covers Pagehound d13aae2. Both clients offer native Home, Library, Collections, Activity and Account screens. Current clients put Activity in the toolbar above the three main destinations. The table includes prior feature checks. Use the build verification record for the exact scope of the latest run.
 
 See the [permission inventory](Library.md#contract-addendum-and-acceptance-audit).
 

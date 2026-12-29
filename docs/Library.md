@@ -9,7 +9,7 @@ Compared web/view.rs, stacks.rs, activity.rs, settings.rs, native/catalog.rs, na
 | Web and Sniff behavior | Android and iOS/iPadOS delivery |
 |---|---|
 | Home lead book and See all | Use the most recently active unfinished place, cover, chapter, progress, remaining time or section and direct Read/Listen. Additional in-progress and recently added shelves open full filtered results. A fresh account gets latest books. |
-| Library and Sniff directories | Home, Library, Collections, Activity as persistent destinations. Books, Authors, Series, Genres within Library. Responsive covers and list. Search titles, contributors, genres, series, narrators, collection names and identifiers across both editions. Format (ebook, audio, both), progress (not started, in progress, finished), granted library and sorting (title, author, recent, added). Clear filters, actionable empty states, count and Back preserve search, selections and scroll. |
+| Library and Sniff directories | Home, Library and Collections in the bottom bar. Activity opens from the toolbar. The Library heading switches between Books, Authors, Series and Genres. Wider layouts show all four choices. View options holds filters, list and cover layouts, refresh and available server tools. Search titles, contributors, genres, series, narrators, collection names and identifiers across both editions. Filter by format, progress or granted library and sort by title, author, recent or added. Back preserves search, selections and scroll. |
 | Web stacks and profiles | Use one shared grouping function after all catalog pages. Canonical work is the EPUB of a reciprocal pair, else standalone. Union memberships and searchable fields from both, dedupe by work and group, retain raw member IDs. Active progress on either takes precedence over finished, then finished over untouched. Ignore zero place after reset. Sort with stable tie breaks. Three offset jackets, count including zero, numeric series order including decimals, non-numeric last, retain shared rank. Authors keyed by contributor ID with portrait and accessible fallback, biography where provided and their books. Link bylines, genres and series from details. |
 | Collections | List personal and read-only shared including empty. Create, rename, confirm delete, add from book and collection, create and add, remove. Add one member per work. When both editions were filed, remove each recorded member serially with its latest receipt revision. Report partial failure then require refresh. No shared writes in UI or core. |
 | Book and account | Edit selected edition title, authors, series and sequence, genres and description with metadata permission. Show narration and library. Keep pairing with manager rights, ratings, follow controls, bookmark jump/delete, appearance and sign-out. Add labeled bookmarks at exact saved text/audio targets, mark finished and confirmed reset to unread (warn for both formats), listening conflict choices, finish preference and library totals. Keep ordinary playback end separate from explicit paired finish. |
@@ -23,12 +23,12 @@ Web-only fields absent at baseline include additional series IDs and sequences, 
 
 Paper #fcfbf8, ink #272722, spruce #23594a, night #211f1c, ivory #f6f2e9, mint #a8d9c4, with the account appearance applied throughout. Original dog/book at the masthead, Source Serif 4 for headings and book names, system controls and Literata prose. Left align shelves and labels on an 8 point rhythm with at least 44/48 point controls. A fan of actual jackets identifies each group, portraits identify people. No ornamental badges, repeated status lines or dashboard counters.
 
-    A. Single long home       B. Four destinations         C. Always-open sidebar
-    lead, shelves, indexes    dog Pagehound       account   Home     | lead and shelf
-    collections and activity  Books Authors Series Genres   Library  | portraits
-    below the fold            search   filter   layout      ...      | book grid
+    A. Single long home       B. Three destinations         C. Always-open sidebar
+    lead, shelves, indexes    Books       Activity Account  Home     | lead and shelf
+    collections and activity  search          view options  Library  | portraits
+    below the fold                                         ...      | book grid
                               covers or compact rows
-                              Home Library Collections Activity
+                              Home Library Collections
 
 Choose B with wider grids and a constrained reading column on tablets. A hides controls, C squeezes a phone. Use menus and routed editors for occasional actions, with clear selection state and confirmations. Preserve the mini player and server theme. Check real compact and tablet renders, scaled text, empty and populated states, touch targets, contrast and clipping. Review copy and hierarchy after rendering.
 
@@ -87,4 +87,4 @@ The open book, headphones and headphones over an open book mean Read, Listen and
 
 The next shelf starts at the following available volume and wraps around. Select the shelf heading for the full list. Series, author and genre matches use the same rules as Library. Only saved editions appear offline. The fallback shelf shows other available books. Titles, covers, descriptions and chapter names come from Pagehound.
 
-Ratings, collections, edition management and pairing are further down the page. Bookmarks and decisions about conflicting places stay visible. File details and automatic transfers live in Downloads. Account holds personal controls. A separate server icon opens Administration or Library tools according to the current grants. Activity shows progress only for unfinished work.
+Ratings, collections, edition management and pairing are further down the page. Bookmarks and decisions about conflicting places stay visible. File details and automatic transfers live in Downloads. Account holds personal controls. A separate server icon opens Administration or Library tools according to the current grants. Library also offers those tools in View options. The segmented clock opens Activity, which shows progress only for unfinished work.

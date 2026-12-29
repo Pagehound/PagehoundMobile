@@ -521,13 +521,13 @@ struct Activity: View {
   @Environment(\.openServerTools) private var openServerTools
   @EnvironmentObject var app: Library
   let s: Shelf
+  let visit: UUID
   @State private var visible = false
   @State var jobs: [ActivityJob]?
   @State private var counter = 0
   var body: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 20) {
-        Masthead()
         HStack {
           Text("Activity").font(.heading(28))
           Spacer()
@@ -541,7 +541,9 @@ struct Activity: View {
             Button {
               if j.Kind == "align" {
                 app.poll(cover.ID) {
-                  if visible && app.path.isEmpty { app.path.append(.detail(cover.ID)) }
+                  if visible && app.path.last == .activity(visit) {
+                    app.path.append(.detail(cover.ID))
+                  }
                 }
               } else if !s.NativeManage {
                 app.path.append(.detail(cover.ID))

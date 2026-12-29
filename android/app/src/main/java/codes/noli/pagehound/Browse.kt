@@ -21,6 +21,9 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -51,13 +54,18 @@ internal class Section(
     var order by mutableStateOf(initialSort)
     var branch by mutableStateOf("")
     val scroll = LazyGridState()
+    val jobScroll by lazy { androidx.compose.foundation.lazy.LazyListState() }
 
-    fun clear() {
-        query = ""
+    fun clearFilters() {
         format = ""
         status = ""
         order = ""
         branch = ""
+    }
+
+    fun clear() {
+        query = ""
+        clearFilters()
     }
 }
 
@@ -67,7 +75,6 @@ internal class BrowseState {
             "Home" to Section(),
             "Library" to Section(),
             "Collections" to Section("Collections"),
-            "Activity" to Section(),
         )
     var tab by mutableStateOf("Home")
     var list by mutableStateOf(false)
@@ -114,9 +121,8 @@ internal fun Destinations() {
                 "Home" to R.drawable.house,
                 "Library" to R.drawable.books,
                 "Collections" to R.drawable.shelves,
-                "Activity" to R.drawable.pulse,
             )
-            .take(if (app.offline) 2 else 4)
+            .take(if (app.offline) 2 else 3)
     DestinationRow(tabs, app.browser.tab) { app.browser.select(it) }
 }
 
@@ -186,6 +192,36 @@ private fun RowScope.Destination(
 
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
+private fun ActivityAction() {
+    if (app.offline) return
+    val open = {
+        if (!app.offline && app.route == "home" && app.browser.stack.isEmpty())
+            app.browser.push(Section("Activity"))
+    }
+    val roomy = with(androidx.compose.ui.platform.LocalDensity.current) {
+        androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() >=
+            640.dp * fontScale.coerceAtLeast(1f)
+    }
+    if (roomy) {
+        TextButton(open) {
+            Icon(painterResource(R.drawable.activity), null)
+            Spacer(Modifier.width(8.dp))
+            Text("Activity")
+        }
+    } else {
+        TooltipBox(
+            positionProvider =
+                TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+            tooltip = { PlainTooltip { Text("Activity") } },
+            state = rememberTooltipState(),
+        ) {
+            IconButton(open) { Icon(painterResource(R.drawable.activity), "Activity") }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
 private fun Masthead() {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Image(
@@ -201,10 +237,12 @@ private fun Masthead() {
                 Text("Pagehound", fontFamily = display, fontSize = size.sp, maxLines = 1)
         }
         if (app.offline) Hint("Offline")
-        else
+        else {
+            ActivityAction()
             IconButton({ app.refresh() }, enabled = !app.busy) {
                 Icon(Icons.Default.Refresh, "Refresh library")
             }
+        }
         app.client
             ?.serverToolsTitle()
             ?.takeIf { it.isNotEmpty() }
@@ -223,6 +261,120 @@ private fun Masthead() {
                 }
             }
         IconButton({ app.route = "account" }) { Icon(Icons.Default.AccountCircle, "Account") }
+    }
+}
+
+private val categories = listOf(
+    "Books" to R.drawable.volume,
+    "Authors" to R.drawable.author,
+    "Series" to R.drawable.series,
+    "Genres" to R.drawable.genre,
+)
+
+@Composable
+private fun LibraryHeader(nav: BrowseState, p: Section) {
+    var menu by remember { mutableStateOf(false) }
+    val choose: (String) -> Unit = { name ->
+        menu = false
+        if (name != p.kind) nav.pages["Library"] = Section(name)
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val wide = maxWidth >= 600.dp
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BoxWithConstraints(Modifier.weight(1f)) {
+                if (wide && fitsLabels(categories.map { it.first })) {
+                    DestinationRow(categories, p.kind, choose)
+                } else {
+                    Row(
+                        Modifier.clickable { menu = true }.heightIn(min = 48.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(painterResource(categories.first { it.first == p.kind }.second), null)
+                        Text(p.kind, Modifier.weight(1f, fill = false), fontSize = 26.sp, fontFamily = display)
+                        Icon(Icons.Default.KeyboardArrowDown, "Choose category")
+                    }
+                    DropdownMenu(menu, { menu = false }) {
+                        categories.forEach { (name, icon) ->
+                            DropdownMenuItem(
+                                text = { Text(name) },
+                                leadingIcon = { Icon(painterResource(icon), null) },
+                                trailingIcon = {
+                                    if (name == p.kind) Icon(Icons.Default.Check, null)
+                                },
+                                modifier = Modifier.semantics { selected = name == p.kind },
+                                onClick = { choose(name) },
+                            )
+                        }
+                    }
+                }
+            }
+            if (app.offline) Hint("Offline") else ActivityAction()
+            IconButton({ app.route = "account" }) { Icon(Icons.Default.AccountCircle, "Account") }
+        }
+    }
+}
+
+@Composable
+private fun LibrarySearch(nav: BrowseState, p: Section, filter: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val filtered = (p.format + p.status + p.order + p.branch).isNotEmpty()
+    val fill = colors.onSurface.copy(alpha = .06f)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TextField(
+            value = p.query,
+            onValueChange = { p.query = it },
+            modifier = Modifier.weight(1f),
+            placeholder = { Text("Search " + p.kind.lowercase()) },
+            singleLine = true,
+            leadingIcon = { Icon(Icons.Default.Search, null) },
+            trailingIcon = if (p.query.isEmpty()) null else {
+                { IconButton({ p.query = "" }) { Icon(Icons.Default.Clear, "Clear search") } }
+            },
+            shape = RoundedCornerShape(14.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = fill, unfocusedContainerColor = fill,
+                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+            ),
+        )
+        Box {
+            IconButton(
+                { menu = true },
+                Modifier.semantics { if (filtered) stateDescription = "Filtered" },
+            ) {
+                Icon(
+                    Icons.Default.MoreVert, "View options",
+                    if (filtered) Modifier.background(colors.primary, CircleShape).padding(3.dp) else Modifier,
+                    tint = if (filtered) colors.surface else colors.onSurface,
+                )
+            }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem({ Text("Filter library") }, {
+                    menu = false
+                    filter()
+                })
+                if (filtered) DropdownMenuItem({ Text("Clear filters") }, {
+                    menu = false
+                    p.clearFilters()
+                })
+                DropdownMenuItem({ Text(if (nav.list) "Show covers" else "Show list") }, {
+                    menu = false
+                    nav.list = !nav.list
+                })
+                if (!app.offline) {
+                    DropdownMenuItem({ Text("Refresh library") }, {
+                        menu = false
+                        app.refresh()
+                    }, enabled = !app.busy)
+                    app.client?.serverToolsTitle()?.takeIf { it.isNotEmpty() }?.let { label ->
+                        DropdownMenuItem({ Text(label) }, {
+                            menu = false
+                            app.route = "administration"
+                        }, trailingIcon = { Icon(painterResource(R.drawable.server_tools), null) })
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -493,7 +645,7 @@ private fun Filters(s: Shelf, p: Section, directory: Boolean, close: () -> Unit)
         confirmButton = { Action("Done", true, close) },
         dismissButton = {
             Action("Clear filters") {
-                p.clear()
+                p.clearFilters()
                 close()
             }
         },
@@ -539,13 +691,11 @@ internal fun Browser(s: Shelf) {
             androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.width.toDp() >=
                 700.dp
         }
-    if (nav.tab == "Activity" && nav.stack.isEmpty()) {
-        Column(pad.widthIn(max = 1080.dp)) {
-            Masthead()
-            Jobs(s)
-        }
+    if (p.kind == "Activity") {
+        Column(pad.widthIn(max = 1080.dp)) { Jobs(s, p) }
         return
     }
+    val library = nav.tab == "Library" && nav.stack.isEmpty()
     var filter by remember(p) { mutableStateOf(false) }
     if (filter) Filters(s, p, directory) { filter = false }
     val query = p.query
@@ -635,7 +785,8 @@ internal fun Browser(s: Shelf) {
         }
         full {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (nav.stack.isEmpty()) Masthead()
+                if (library) LibraryHeader(nav, p)
+                else if (nav.stack.isEmpty()) Masthead()
                 else
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ nav.back() }) {
@@ -643,22 +794,10 @@ internal fun Browser(s: Shelf) {
                         }
                         Heading(p.title)
                     }
-                if (nav.tab == "Library" && nav.stack.isEmpty()) {
-                    DestinationRow(
-                        listOf(
-                            "Books" to R.drawable.volume,
-                            "Authors" to R.drawable.author,
-                            "Series" to R.drawable.series,
-                            "Genres" to R.drawable.genre,
-                        ),
-                        p.kind,
-                    ) {
-                        if (it != p.kind) nav.pages["Library"] = Section(it)
-                    }
-                }
                 if (p.kind == "Authors" && p.group != "") Profile(s, p)
                 if (p.kind == "Collections") CollectionControls(s, p)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (library) LibrarySearch(nav, p) { filter = true }
+                else Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         query,
                         { p.query = it },

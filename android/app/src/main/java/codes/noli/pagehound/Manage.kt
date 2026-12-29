@@ -4,6 +4,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -460,7 +461,7 @@ internal fun Organize(s: Shelf, b: Book) {
 }
 
 @Composable
-internal fun Jobs(s: Shelf) {
+internal fun Jobs(s: Shelf, visit: Section) {
     val c = app.client ?: return
     var jobs by remember { mutableStateOf<List<JSONObject>?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -477,14 +478,12 @@ internal fun Jobs(s: Shelf) {
             delay(12000)
         }
     }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Heading("Activity")
-                Spacer(Modifier.weight(1f))
-                Action("Refresh") { reload++ }
-            }
-        }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton({ app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+        Box(Modifier.weight(1f)) { Heading("Activity") }
+        Action("Refresh") { reload++ }
+    }
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp), state = visit.jobScroll) {
         if (jobs == null) item { CircularProgressIndicator() }
         if (jobs?.isEmpty() == true) item { Text("No jobs yet. Open a book to request analysis.") }
         items(jobs.orEmpty()) { j ->
@@ -497,11 +496,7 @@ internal fun Jobs(s: Shelf) {
                         val id = (s.ebook(b) ?: b).id
                         app.perform(
                             done = {
-                                if (
-                                    app.browser.tab == "Activity" &&
-                                        app.route == "home" &&
-                                        app.browser.stack.isEmpty()
-                                )
+                                if (app.route == "home" && app.browser.page === visit)
                                     app.shelf?.books?.get(id)?.let { app.open(it) }
                             }
                         ) {

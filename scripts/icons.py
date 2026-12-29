@@ -8,7 +8,7 @@ android = root / "android/app/src/main/res/drawable"
 assets = root / "ios/Pagehound/Assets.xcassets"
 namespace = "{http://schemas.android.com/apk/res/android}"
 for name in (
-    "house", "books", "shelves", "pulse", "server_tools",
+    "house", "books", "shelves", "pulse", "activity", "server_tools",
     "headphones", "read_book", "narration", "downloads",
     "volume", "author", "series", "genre",
 ):

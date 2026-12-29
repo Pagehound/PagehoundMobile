@@ -14,7 +14,9 @@ Use your Pagehound username and password. An account with streaming access can l
 
 ## Find a book
 
-**Home** shows where you left off and what’s new. In **Library**, search by title, author or series, switch between covers and rows, or filter by format and progress. Open **Collections** for your own lists and shelves shared with you.
+**Home** shows where you left off and what’s new. Open **Collections** for your own lists and shelves shared with you.
+
+In **Library**, tap the heading to choose **Books**, **Authors**, **Series** or **Genres**. On wider screens these choices appear side by side. Search within the selected category. Open **View options** beside search to filter results, switch between covers and a list, or refresh the library.
 
 A paired EPUB and audiobook share one entry. Tap the open book to read or the headphones to listen. Long press a reading or navigation icon for its name. Wider layouts show names beside the icons. Tap the stars under the cover to rate the book or clear your rating. The rating applies to both editions.
 
@@ -32,7 +34,7 @@ A line beside the text marks the current paragraph. Tap the text and choose **Hi
 
 1. Check that the EPUB and audiobook appear together. A library manager can join them if they are separate entries.
 2. Open **Book options → Read Along settings**. Choose **Analyze editions** or **Request analysis**, depending on your permissions.
-3. Follow the job in **Activity**. The server matches the recording to the text. You can read or listen while it works.
+3. Tap the segmented clock at the top of Home, Library or Collections to open **Activity**. You can read or listen while the server matches the recording to the text.
 
 Managers can pause, resume or cancel analysis. Canceling a job or choosing **Separate editions** affects everyone who uses that pair.
 

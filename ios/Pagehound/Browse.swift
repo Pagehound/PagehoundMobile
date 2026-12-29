@@ -103,17 +103,13 @@ struct Browser: View {
   @State private var tab = "Home"
   var body: some View {
     VStack(spacing: 0) {
-      if tab == "Activity" {
-        Activity(s: s)
-      } else {
-        Directory(s: s, kind: tab == "Collections" ? "Collections" : "Books", home: tab == "Home")
-          .id(tab)
-      }
-      let tabs = app.offline ? ["Home", "Library"] : ["Home", "Library", "Collections", "Activity"]
+      Directory(s: s, kind: tab == "Collections" ? "Collections" : "Books", home: tab == "Home")
+        .id(tab)
+      let tabs = app.offline ? ["Home", "Library"] : ["Home", "Library", "Collections"]
       HStack(spacing: 0) {
         ForEach(tabs, id: \.self) { title in
           let icon = [
-            "Home": "house", "Library": "books", "Collections": "shelves", "Activity": "pulse",
+            "Home": "house", "Library": "books", "Collections": "shelves",
           ][title]!
           Button {
             tab = title
@@ -131,21 +127,44 @@ struct Browser: View {
     }.background(palette.paper)
   }
 }
+private struct ActivityButton: View {
+  @EnvironmentObject var app: Library
+  @Environment(\.horizontalSizeClass) var size
+  @Environment(\.dynamicTypeSize) var typeSize
+  private func open() {
+    if app.path.isEmpty && !app.offline { app.path.append(.activity(UUID())) }
+  }
+  var body: some View {
+    if app.offline {
+      Text("Offline").font(.footnote)
+    } else {
+      Button(action: open) {
+        HStack(spacing: 8) {
+          Image(decorative: "activity").renderingMode(.template).resizable()
+            .frame(width: 24, height: 24)
+          if size == .regular && !typeSize.isAccessibilitySize {
+            Text("Activity").font(.subheadline).fixedSize()
+          }
+        }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+      }.accessibilityLabel("Activity").contextMenu { Button("Activity", action: open) }
+    }
+  }
+}
+
 struct Masthead: View {
   @EnvironmentObject var app: Library
   var body: some View {
-    HStack(spacing: 8) {
+    HStack(spacing: 0) {
       Image("Hound").resizable().frame(width: 38, height: 38).clipShape(.rect(cornerRadius: 9))
-        .accessibilityHidden(true)
+        .accessibilityHidden(true).padding(.trailing, 8)
       ViewThatFits(in: .horizontal) {
         Text("Pagehound").font(.heading(27)).fixedSize()
         Text("Pagehound").font(.heading(21)).fixedSize()
         EmptyView()
       }.layoutPriority(-1)
-      Spacer()
-      if app.offline {
-        Text("Offline").font(.footnote)
-      } else {
+      Spacer(minLength: 0)
+      ActivityButton()
+      if !app.offline {
         Button {
           app.reload()
         } label: {
@@ -162,23 +181,30 @@ struct Masthead: View {
           Button(title) { app.path.append(.administration) }
         }
       }
-      Menu {
-        Button("Account settings") { app.path.append(.account) }
-        if app.shelf?.Download == true {
-          Button { app.path.append(.downloads) } label: { Label("Downloads", image: "downloads") }
-        }
-        if app.offline {
-          Button(app.reconnectLabel) { app.leaveDownloads() }
-          Button("Sign out") { app.requestExit() }
-        } else {
-          Button("Appearance") { app.path.append(.appearance) }
-          Button("Sign out") { app.requestExit() }
-        }
-      } label: {
-        Image(systemName: "person.crop.circle").font(.title2).frame(width: 44, height: 44)
-      }
-      .accessibilityLabel("Account").accessibilityValue(app.appearance.themeName)
+      AccountMenu()
     }
+  }
+}
+
+private struct AccountMenu: View {
+  @EnvironmentObject var app: Library
+  var body: some View {
+    Menu {
+      Button("Account settings") { app.path.append(.account) }
+      if app.shelf?.Download == true {
+        Button { app.path.append(.downloads) } label: { Label("Downloads", image: "downloads") }
+      }
+      if app.offline {
+        Button(app.reconnectLabel) { app.leaveDownloads() }
+        Button("Sign out") { app.requestExit() }
+      } else {
+        Button("Appearance") { app.path.append(.appearance) }
+        Button("Sign out") { app.requestExit() }
+      }
+    } label: {
+      Image(systemName: "person.crop.circle").font(.title2).frame(width: 44, height: 44)
+    }
+    .accessibilityLabel("Account").accessibilityValue(app.appearance.themeName)
   }
 }
 struct Filters: Hashable {
@@ -194,14 +220,33 @@ private struct LibraryKinds: View {
   ]
 
   var body: some View {
-    ViewThatFits(in: .horizontal) {
-      row(labels: true).frame(minWidth: max(480, (titleWidth + 56) * CGFloat(kinds.count)))
-      row(labels: false)
+    HStack(spacing: 0) {
+      ViewThatFits(in: .horizontal) {
+        row.frame(minWidth: max(512, (titleWidth + 56) * CGFloat(kinds.count)))
+        categoryMenu
+      }.frame(maxWidth: .infinity, alignment: .leading)
+      ActivityButton()
+      AccountMenu()
     }
-    .padding(3).background(palette.ink.opacity(0.06), in: Capsule())
   }
 
-  private func row(labels: Bool) -> some View {
+  private var categoryMenu: some View {
+    Menu {
+      Picker("Browse", selection: $selection) {
+        ForEach(kinds, id: \.0) { title, icon in Label(title, image: icon).tag(title) }
+      }.pickerStyle(.inline)
+    } label: {
+      HStack(spacing: 8) {
+        if let icon = kinds.first(where: { $0.0 == selection })?.1 {
+          Image(decorative: icon).renderingMode(.template).resizable().frame(width: 24, height: 24)
+        }
+        Text(selection).font(.heading(26)).foregroundStyle(palette.ink)
+        Image(systemName: "chevron.down").font(.subheadline.weight(.medium))
+      }.frame(minHeight: 48).contentShape(Rectangle())
+    }.accessibilityLabel("Choose category").accessibilityValue(selection)
+  }
+
+  private var row: some View {
     HStack(spacing: 0) {
       ForEach(kinds, id: \.0) { title, icon in
         let selected = title == selection
@@ -210,7 +255,7 @@ private struct LibraryKinds: View {
         } label: {
           HStack(spacing: 8) {
             Image(decorative: icon).renderingMode(.template).resizable().frame(width: 24, height: 24)
-            if labels { Text(title).font(.subheadline.weight(.semibold)).fixedSize() }
+            Text(title).font(.subheadline.weight(.semibold)).fixedSize()
           }
           .foregroundStyle(selected ? palette.spruce : palette.ink.opacity(0.78))
           .frame(minWidth: 0, maxWidth: .infinity, minHeight: 48)
@@ -220,7 +265,7 @@ private struct LibraryKinds: View {
           .accessibilityAddTraits(selected ? .isSelected : [])
           .contextMenu { Button(title) { selection = title } }
       }
-    }
+    }.padding(3).background(palette.ink.opacity(0.06), in: Capsule()).padding(.trailing, 10)
   }
 }
 
@@ -254,6 +299,7 @@ struct Directory: View {
     _filters = State(initialValue: initial)
   }
   var showHome: Bool { home && filters.query.isEmpty }
+  var library: Bool { !home && heading.isEmpty && kind != "Collections" }
   var directory: Bool { group.isEmpty && kind != "Books" }
   var listMode: Bool { list && !showHome }
   var columns: [GridItem] {
@@ -267,16 +313,15 @@ struct Directory: View {
   var body: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 16) {
-        if heading.isEmpty {
-          Masthead()
-        } else {
-          Text(collection?.Name ?? heading).font(.heading(29))
-        }
-        if !home && heading.isEmpty && kind != "Collections" {
+        if library {
           LibraryKinds(selection: $kind).onChange(of: kind) { _, _ in
             filters = Filters()
             rows = nil
           }
+        } else if heading.isEmpty {
+          Masthead()
+        } else {
+          Text(collection?.Name ?? heading).font(.heading(29))
         }
         if kind == "Authors" && !group.isEmpty { author }
         if kind == "Collections" { CollectionControls(s: s, entry: collection) }
@@ -361,7 +406,25 @@ struct Directory: View {
         }
       }.padding(.horizontal, 12).frame(minHeight: 46).background(
         palette.ink.opacity(0.06), in: .rect(cornerRadius: 12))
-      if !showHome {
+      if library {
+        Menu {
+          Button("Filter library") { showFilters = true }
+          if filters.applied {
+            Button("Clear filters") { filters = Filters(query: filters.query) }
+          }
+          Button(list ? "Show covers" : "Show list") { list.toggle() }
+          if !app.offline {
+            Divider()
+            Button("Refresh library") { app.reload() }.disabled(app.busy)
+            if let title = app.client?.serverToolsTitle(), !title.isEmpty {
+              Button { app.path.append(.administration) } label: { Label(title, image: "server_tools") }
+            }
+          }
+        } label: {
+          Image(systemName: filters.applied ? "ellipsis.circle.fill" : "ellipsis.circle")
+            .font(.title2).frame(width: 44, height: 44)
+        }.accessibilityLabel("View options").accessibilityValue(filters.applied ? "Filtered" : "")
+      } else if !showHome {
         Button {
           showFilters = true
         } label: {
@@ -409,7 +472,7 @@ struct Directory: View {
             ForEach(libs) { Text($0.Name).tag($0.ID) }
           }
         }
-        Button("Clear filters") { filters = Filters() }
+        Button("Clear filters") { filters = Filters(query: filters.query) }
       }.navigationTitle("Filter library").navigationBarTitleDisplayMode(.inline).toolbar {
         Button("Done") { showFilters = false }
       }

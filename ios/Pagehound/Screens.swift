@@ -58,6 +58,7 @@ private struct Shell: View {
       .navigationDestination(for: Route.self) { destination in
         if let shelf = app.shelf {
           switch destination {
+          case .activity(let visit): Activity(s: shelf, visit: visit)
           case .downloads: DownloadSettings()
           case .account: Account(s: shelf)
           case .administration: Administration(s: shelf)

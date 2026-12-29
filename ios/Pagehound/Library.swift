@@ -137,6 +137,7 @@ struct Shelf: Decodable {
 }
 
 enum Route: Hashable {
+  case activity(UUID)
   case detail(String)
   case reader(String, Int, Int, Bool)
   case downloads

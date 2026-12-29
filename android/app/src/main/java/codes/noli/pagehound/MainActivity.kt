@@ -358,7 +358,7 @@ private fun Pagehound() {
                         }
                         if (active != null && app.route != "player" && app.route != "read")
                             MiniPlayer(active)
-                        if (app.route == "home") Destinations()
+                        if (app.route == "home" && app.browser.page.kind != "Activity") Destinations()
                     }
             }
         }

@@ -83,7 +83,7 @@ For the full suite, create a folder named `Probe` in the simulator’s Files app
 
 ## Changing window size
 
-Use the expanded test library. In Library, check Books, Authors, Series and Genres on a phone and tablet. Each option should have one accessible name, and only the current one should be selected. The whole row shows names beside icons when they fit. Try larger text, then a narrower window. Enter a search, tap the same tab and check that it stays. Change categories and check that the query clears.
+Use the expanded test library. In Library, check Books, Authors, Series and Genres on a phone and tablet. Each option should have one accessible name, and only the current one should be selected. When all four names fit beside the icons on a wide screen, the category menu becomes a row of tabs. Try larger text, then a narrower window. Enter a search, choose the same category and check that it stays. Open Activity, visit a job and go back twice. The query should still be there. Change categories and check that the query clears.
 
 For the Read Along prompt, use *Bracken* with independent saved places. Keep the ebook in the first section and pause the recording at 36 seconds, inside the gap in the test timing. With **Ask me** selected, start Read Along on Home. Rotate a large phone to landscape and back while the choice is open. Check that both starting positions are still offered. Cancel or tap outside the popover. Neither position should move. Repeat from the Android player.
 
