@@ -23,7 +23,7 @@ var disk = struct {
 	sync.Mutex
 	owners map[string]*store
 }{owners: map[string]*store{}}
-var locked = errors.New("Sign in again to renew offline access.")
+var locked = errors.New("Connect to Pagehound to renew offline access.")
 var storageError = errors.New("Couldn’t save on this device. Check available storage.")
 var onlineOnly = errors.New("Sign in to Pagehound to use this feature.")
 var noSpace = errors.New("Downloads paused. Keep at least 1 GB free.")

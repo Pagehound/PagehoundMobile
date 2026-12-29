@@ -28,7 +28,7 @@ internal fun DownloadWorker() {
     val client = app.client ?: return
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(client, lifecycle) {
+    LaunchedEffect(app.clientEpoch, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             val network =
                 context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -114,12 +114,13 @@ internal fun DownloadSettings() {
 internal fun DownloadPanel(id: String) {
     val client = app.client ?: return
     val context = LocalContext.current
-    var info by remember(client, id) { mutableStateOf<JSONObject?>(null) }
-    var selected by remember(client, id) { mutableStateOf<JSONObject?>(null) }
+    val epoch = app.clientEpoch
+    var info by remember(epoch, id) { mutableStateOf<JSONObject?>(null) }
+    var selected by remember(epoch, id) { mutableStateOf<JSONObject?>(null) }
     var changes by remember { mutableIntStateOf(0) }
-    var paused by remember(client) { mutableStateOf(client.storagePaused()) }
+    var paused by remember(epoch) { mutableStateOf(client.storagePaused()) }
     var reset by remember { mutableStateOf(false) }
-    LaunchedEffect(client, id, changes) {
+    LaunchedEffect(epoch, id, changes) {
         while (isActive) {
             val raw = withContext(Dispatchers.IO) { client.downloads(id) }
             paused = client.storagePaused()
@@ -150,7 +151,7 @@ internal fun DownloadPanel(id: String) {
             val date =
                 DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
                     .format(Date(d.getLong("Until") * 1000))
-            Hint("Sign in by $date to renew offline access.")
+            Hint("Offline access until $date.")
             Heading("Automatic downloads", 22)
             val prefs = d.getJSONObject("Settings")
             for ((key, name) in

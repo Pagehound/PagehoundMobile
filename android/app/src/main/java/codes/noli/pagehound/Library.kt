@@ -130,7 +130,9 @@ internal class Shelf(val data: JSONObject) {
 internal object Library {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val ordered = Mutex()
-    var client by mutableStateOf<Client?>(null)
+    // gomobile compares all Client wrappers equal. An online-to-offline
+    // switch can publish both clients within one Compose frame.
+    var client by mutableStateOf<Client?>(null, referentialEqualityPolicy())
         private set
 
     var artRevision by mutableIntStateOf(0)
@@ -362,7 +364,8 @@ internal object Library {
     val unconfirmed
         get() = unsaved.values.sorted().joinToString("\n")
 
-    private var epoch = 0
+    private var epoch by mutableIntStateOf(0)
+    val clientEpoch get() = epoch
 
     private var downloadOrigin = "account"
 
