@@ -279,7 +279,7 @@ func (c *Client) Biography(id string) (string, error) {
 	if profile.ID != id {
 		return "", invalid
 	}
-	return profile.Description, nil
+	return DescriptionText(profile.Description), nil
 }
 
 type activity struct {

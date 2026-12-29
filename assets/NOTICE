@@ -3,3 +3,4 @@ Source Serif 4 and Literata are redistributed under the SIL Open Font License. S
 The daylight calculation in mobile/appearance.go is adapted from Pagehound's browser/src/appearance.rs, Copyright 2026 MelonSmasher, Apache-2.0. The zone coordinates from browser/src/zones.json use public domain IANA zone.tab data.
 
 Atkinson Hyperlegible is redistributed under the SIL Open Font License. See licenses/atkinson-OFL.txt.
+Pagehound formats descriptions with golang.org/x/net/html under the BSD 3-Clause license. See licenses/go-net.txt.

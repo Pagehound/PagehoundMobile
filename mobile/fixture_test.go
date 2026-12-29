@@ -3,6 +3,7 @@ package mobile
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -94,6 +95,12 @@ func TestIsolatedServer(t *testing.T) {
 	recording, _ := c.item(a.ID)
 	if recording.Rating != 4 {
 		t.Fatal("paired rating missing")
+	}
+	if err = c.Change(a.ID, "rating", "", 0, 0, 0); err != nil {
+		t.Fatal("clear rating", err)
+	}
+	if err = c.Reload(); err != nil || c.shelf.find(e.ID).Rating != 0 || c.shelf.find(a.ID).Rating != 0 {
+		t.Fatal("paired rating survived clear", err)
 	}
 	if err = c.Change(e.ID, "unbookmark", key, 0, 0, 0); err != nil {
 		t.Fatal("remove mark", err)
@@ -199,6 +206,10 @@ func TestIsolatedLibrary(t *testing.T) {
 	}
 	if b.ID == "" || a.ID == "" || !c.shelf.BookmarkNotes || !c.shelf.Metadata || !c.shelf.NativeManage || len(c.shelf.Collections) < 5 {
 		t.Fatal("need full fixture")
+	}
+	if !strings.Contains(a.Description, "<P><I>Bracken</I>") ||
+		!strings.HasPrefix(DescriptionText(a.Description), "Bracken begins with a letter") {
+		t.Fatal("raw and displayed descriptions must stay distinct")
 	}
 	guest := open("guest")
 	if guest.shelf.Download || guest.shelf.Metadata || guest.shelf.Admin || guest.shelf.Upload || guest.Manage("metadata", b.ID, "{}", "", 0) != denied {

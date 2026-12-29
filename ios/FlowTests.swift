@@ -88,6 +88,57 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(app.buttons["Book options"].firstMatch.waitForExistence(timeout: 5))
   }
 
+  // Uses Bracken from the expanded synthetic library.
+  @MainActor func testBookDetails() {
+    let app = signIn()
+    tap(app.buttons["Bracken"].firstMatch)
+    let rating = app.buttons["Your rating"].firstMatch
+    XCTAssertTrue(rating.waitForExistence(timeout: 8))
+    let book = app.staticTexts.matching(
+      NSPredicate(format: "label BEGINSWITH %@", "Bracken begins with a letter")
+    ).firstMatch
+    XCTAssertTrue(book.waitForExistence(timeout: 5))
+    XCTAssertLessThan(rating.frame.maxY, app.buttons["Read"].firstMatch.frame.minY)
+    XCTAssertGreaterThanOrEqual(rating.frame.height, 44)
+    capture("Book details")
+    if app.buttons["More"].firstMatch.exists {
+      tap(app.buttons["More"].firstMatch)
+      XCTAssertTrue(app.buttons["Less"].firstMatch.waitForExistence(timeout: 3))
+    }
+    XCTAssertTrue(book.label.contains("June & her brother"))
+    XCTAssertTrue(book.label.contains("still running."))
+    XCTAssertFalse(book.label.contains("<"))
+    XCTAssertFalse(book.label.contains("color:red"))
+    capture("Description")
+    if app.buttons["Less"].firstMatch.exists { tap(app.buttons["Less"].firstMatch) }
+    func expect(_ value: String) {
+      XCTAssertTrue(
+        app.buttons.matching(
+          NSPredicate(format: "label == %@ AND value == %@", "Your rating", value)
+        ).firstMatch.waitForExistence(timeout: 6))
+    }
+    tap(rating)
+    tap(app.buttons["3 stars"].firstMatch)
+    expect("3 of 5 stars")
+    capture("Three stars")
+    tap(rating)
+    capture("Rating choices")
+    tap(app.buttons["Clear rating"].firstMatch)
+    expect("Not rated")
+    capture("Unrated")
+    tap(rating)
+    tap(app.buttons["4 stars"].firstMatch)
+    expect("4 of 5 stars")
+    capture("Rated")
+    tap(app.buttons["Manage editions"].firstMatch)
+    tap(app.buttons["Edit metadata"].firstMatch)
+    let field = app.descendants(matching: .any).matching(
+      NSPredicate(format: "value BEGINSWITH %@", "<P><I>Bracken</I>")
+    ).firstMatch
+    XCTAssertTrue(field.waitForExistence(timeout: 6))
+    tap(app.buttons["Cancel"].firstMatch)
+  }
+
   @MainActor func testDownloads() throws {
     let app = signIn()
     tap(app.buttons["Account"])
@@ -127,6 +178,7 @@ final class FlowTests: XCTestCase {
     tap(app.buttons["Bracken"].firstMatch)
     XCTAssertTrue(app.buttons["Read with narration"].waitForExistence(timeout: 8))
     Thread.sleep(forTimeInterval: 0.75)
+    XCTAssertFalse(app.buttons["Your rating"].exists)
     capture("Offline details")
     tap(app.buttons["Read with narration"])
     XCTAssertTrue(app.staticTexts["High tide"].firstMatch.waitForExistence(timeout: 8))

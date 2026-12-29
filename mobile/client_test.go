@@ -179,6 +179,9 @@ func TestReceiptsAndConflicts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if c.shelf.find("e").Rating != 5 || c.shelf.find("a").Rating != 5 {
+		t.Fatal("a rejected rating displaced the confirmed stars")
+	}
 	if len(calls) != 3 || c.NeedsReload() {
 		t.Fatal("resent conflict")
 	}

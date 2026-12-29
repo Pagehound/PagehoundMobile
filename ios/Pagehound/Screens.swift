@@ -446,6 +446,50 @@ private enum BookPanel: String, Identifiable {
   var id: String { rawValue }
 }
 
+private struct RatedCover: View {
+  @Environment(\.palette) private var palette
+  @EnvironmentObject var app: Library
+  let b: Book
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Cover(b: b)
+      if !app.offline {
+        Menu {
+          ForEach(1...5, id: \.self) { value in
+            let title = value == 1 ? "1 star" : "\(value) stars"
+            Button {
+              if value != b.Rating { app.edit(b, "rating", time: Double(value)) }
+            } label: {
+              if value == b.Rating {
+                Label(title, systemImage: "checkmark")
+              } else {
+                Text(title)
+              }
+            }.accessibilityAddTraits(value == b.Rating ? .isSelected : [])
+          }
+          if b.Rating > 0 {
+            Button("Clear rating") { app.edit(b, "rating", time: 0) }
+          }
+        } label: {
+          HStack(spacing: 4) {
+            ForEach(1...5, id: \.self) { value in
+              Image(systemName: value <= b.Rating ? "star.fill" : "star")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(value <= b.Rating ? palette.spruce : palette.ink.opacity(0.62))
+                .frame(width: 20)
+            }
+          }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Your rating")
+        .accessibilityValue(b.Rating == 0 ? "Not rated" : "\(b.Rating) of 5 stars")
+        .disabled(app.blocked || app.busy)
+      }
+    }.frame(width: 116)
+  }
+}
+
 struct Details: View {
   @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
@@ -454,6 +498,7 @@ struct Details: View {
   @Environment(\.dynamicTypeSize) private var typeSize
   @State private var panel: BookPanel?
   @State private var expanded = false
+  @State private var synopsis = ""
   @State private var alert = ""
   private var ebook: Book? { s.ebook(b) }
   private var audio: Book? { s.audio(b) }
@@ -466,9 +511,9 @@ struct Details: View {
         let layout =
           typeSize.isAccessibilitySize
           ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
-          : AnyLayout(HStackLayout(spacing: 20))
+          : AnyLayout(HStackLayout(alignment: .top, spacing: 20))
         layout {
-          Cover(b: b).frame(width: 116)
+          RatedCover(b: b)
           VStack(alignment: .leading, spacing: 8) {
             Text(b.Title).font(.heading(28)).fixedSize(horizontal: false, vertical: true)
             Text(b.byline).foregroundStyle(.secondary)
@@ -479,7 +524,11 @@ struct Details: View {
             if let a = audio, a.Place.Seconds > 0, !a.Place.Finished {
               Text(a.location).font(.subheadline).foregroundStyle(palette.spruce)
             }
-          }.frame(maxWidth: .infinity, alignment: .leading).layoutPriority(1)
+          }.frame(
+            maxWidth: .infinity,
+            minHeight: typeSize.isAccessibilitySize ? nil : (b.audio ? 116 : 174),
+            alignment: .leading
+          ).layoutPriority(1)
         }
         BookButtons(s: s, b: b, unavailable: { panel = .matching })
         if !app.offline { PlaceDecision(s: s, b: b) }
@@ -492,11 +541,15 @@ struct Details: View {
         if !app.offline && ebook?.Analysis?.State == "failed" {
           Button("Narration needs attention") { panel = .matching }
         }
-        if !b.Description.isEmpty {
+        if !synopsis.isEmpty {
+          let preview = !expanded && synopsis.count > 190
+          let firstBreak = synopsis.range(of: "\n\n")?.lowerBound ?? synopsis.endIndex
           VStack(alignment: .leading, spacing: 2) {
-            Text(b.Description).font(.custom("Literata-Regular", size: 16)).lineSpacing(5)
-              .lineLimit(expanded || b.Description.count <= 190 ? nil : 4)
-            if b.Description.count > 190 {
+            Text(verbatim: preview ? String(synopsis[..<firstBreak]) : synopsis).font(
+              .custom("Literata-Regular", size: 16)
+            ).lineSpacing(5)
+              .lineLimit(preview ? 4 : nil)
+            if synopsis.count > 190 {
               Button(expanded ? "Less" : "More") { expanded.toggle() }.frame(minHeight: 44)
             }
           }
@@ -505,21 +558,19 @@ struct Details: View {
         RelatedBooks(s: s, b: b)
         if !app.offline {
           Divider()
-          HStack(spacing: 0) {
-            ForEach(1...5, id: \.self) { i in
-              Button {
-                app.edit(b, "rating", time: Double(i))
-              } label: {
-                Image(systemName: i <= b.Rating ? "star.fill" : "star").frame(width: 44, height: 44)
-              }.accessibilityLabel("\(i) stars")
-            }
-            if b.Rating > 0 { Button("Clear") { app.edit(b, "rating", time: 0) } }
-          }
           Organize(s: s, b: b)
           if s.Manage { pairing }
         }
       }.padding(20).frame(maxWidth: 820)
     }.frame(maxWidth: .infinity).background(palette.paper)
+      .task(id: b.Description) {
+        let raw = b.Description
+        expanded = false
+        synopsis = ""
+        guard !raw.isEmpty else { return }
+        let cleaned = await Task.detached { MobileDescriptionText(raw) }.value
+        if !Task.isCancelled { synopsis = cleaned }
+      }
       .toolbar {
         if s.Download || (ebook != nil && audio != nil && !app.offline) {
           ToolbarItem(placement: .topBarTrailing) {

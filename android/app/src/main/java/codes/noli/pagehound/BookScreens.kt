@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
 import kotlin.math.*
 import kotlinx.coroutines.*
+import mobile.Mobile
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -265,6 +266,69 @@ private fun RelatedRow(row: JSONObject, s: Shelf) {
 }
 
 @Composable
+private fun RatedCover(b: Book, width: Dp = 116.dp) {
+    Column(Modifier.width(width), horizontalAlignment = Alignment.CenterHorizontally) {
+        Cover(b, Modifier.fillMaxWidth())
+        if (!app.offline) {
+            val rating = b.raw.getInt("Rating")
+            var open by remember { mutableStateOf(false) }
+            Box {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .height(48.dp)
+                        .clickable(enabled = !app.blocked && !app.busy, role = Role.Button) {
+                            open = true
+                        }
+                        .semantics {
+                            contentDescription = "Your rating"
+                            stateDescription =
+                                if (rating == 0) "Not rated" else "$rating of 5 stars"
+                        },
+                    horizontalArrangement =
+                        Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (value in 1..5) {
+                        val filled = value <= rating
+                        Icon(
+                            painterResource(
+                                if (filled) R.drawable.star_filled else R.drawable.star_outline
+                            ),
+                            null,
+                            Modifier.size(20.dp),
+                            tint =
+                                if (filled) colors.primary else colors.onSurface.copy(alpha = .62f),
+                        )
+                    }
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    for (value in 1..5) {
+                        DropdownMenuItem(
+                            text = { Text(if (value == 1) "1 star" else "$value stars") },
+                            onClick = {
+                                open = false
+                                if (value != rating)
+                                    app.edit(b.id, "rating", time = value.toDouble())
+                            },
+                            modifier = Modifier.semantics { selected = value == rating },
+                            trailingIcon = { if (value == rating) Icon(Icons.Default.Check, null) },
+                        )
+                    }
+                    if (rating > 0)
+                        DropdownMenuItem(
+                            text = { Text("Clear rating") },
+                            onClick = {
+                                open = false
+                                app.edit(b.id, "rating")
+                            },
+                        )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit) {
     val a = s.audio(b)
@@ -376,7 +440,15 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
             }
         }
     }
-    var expanded by remember { mutableStateOf(false) }
+    val raw = b.raw.getString("Description")
+    val description by
+        key(raw) {
+            produceState("") {
+                if (raw.isNotEmpty())
+                    value = withContext(Dispatchers.Default) { Mobile.descriptionText(raw) }
+            }
+        }
+    var expanded by remember(raw) { mutableStateOf(false) }
     val client = app.client ?: return
     val rows by
         produceState<List<JSONObject>?>(null, client, s, b.id) {
@@ -411,18 +483,23 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                         )
                 }
             }
-            if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.35f) {
+            if (LocalDensity.current.fontScale > 1.35f) {
                 Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Cover(b, Modifier.width(128.dp))
+                    RatedCover(b, 128.dp)
                     words()
                 }
             } else
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
                 ) {
-                    Cover(b, Modifier.width(116.dp))
-                    Box(Modifier.weight(1f)) { words() }
+                    RatedCover(b)
+                    Box(
+                        Modifier.weight(1f).heightIn(min = if (b.audio) 116.dp else 174.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        words()
+                    }
                 }
         }
         item { BookButtons(s, b, unavailable = { choose("Read-along settings") }) }
@@ -437,15 +514,15 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
         if (notice.isNotBlank()) item { Action(notice) { app.showDownloads() } }
         if (!app.offline && state == "failed")
             item { Action("Narration needs attention") { choose("Read-along settings") } }
-        val description = b.raw.getString("Description")
         if (description.isNotBlank())
             item {
                 Column {
+                    val preview = !expanded && description.length > 190
                     Text(
-                        description,
+                        if (preview) description.substringBefore("\n\n") else description,
                         fontFamily = reading,
                         lineHeight = 26.sp,
-                        maxLines = if (expanded || description.length <= 190) Int.MAX_VALUE else 4,
+                        maxLines = if (preview) 4 else Int.MAX_VALUE,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (description.length > 190)
@@ -468,19 +545,6 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
             }
         if (app.offline) return@LazyColumn
         item { HorizontalDivider() }
-        item {
-            val rating = b.raw.getInt("Rating")
-            FlowRow {
-                for (i in 1..5) IconButton({ app.edit(b.id, "rating", time = i.toDouble()) }) {
-                    Icon(
-                        Icons.Default.Star,
-                        "$i stars",
-                        tint = colors.primary.copy(alpha = if (i <= rating) 1f else .28f),
-                    )
-                }
-                if (rating > 0) Action("Clear") { app.edit(b.id, "rating") }
-            }
-        }
         item { Organize(s, b) }
         val marks = listOfNotNull(e, a).flatMap { book -> book.marks.map { book to it } }
         for (book in listOfNotNull(e, a)) item { UndoMark(book) }
@@ -635,10 +699,9 @@ internal fun Reader(s: Shelf, b: Book) {
     }
     if (Build.VERSION.SDK_INT >= 33 && accessibility != null) {
         DisposableEffect(accessibility) {
-            val services =
-                AccessibilityManager.AccessibilityServicesStateChangeListener {
-                    assisted = it.needsReaderControls()
-                }
+            val services = AccessibilityManager.AccessibilityServicesStateChangeListener {
+                assisted = it.needsReaderControls()
+            }
             accessibility.addAccessibilityServicesStateChangeListener(services)
             onDispose { accessibility.removeAccessibilityServicesStateChangeListener(services) }
         }

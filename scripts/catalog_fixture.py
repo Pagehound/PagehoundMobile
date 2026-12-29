@@ -79,6 +79,13 @@ def populate(db,items,user):
                       genres=[genre,'Coastal fiction' if not audio else 'Drama'],tags=['shore','tides'],publisher='Tern Press',
                       publishedYear=str(2012+index),isbn='97810000000%02d'%index,language='English',
                       description='A letter found on the last ferry brings a family back to the coast they left behind. A story of old promises, changing tides and a house at the edge of the water.')
+            if title == 'Bracken':
+                data['description'] = (
+                    '<P><I>Bracken</I> begins with a letter left on the last ferry. '
+                    'One name on the envelope brings June &amp; her brother back to Salt Coast.</P>'
+                    '<p>At low tide they follow a path to a house they thought the sea had taken. '
+                    'Inside, the kitchen clock is still running.</p>'
+                    '<style>body {color:red}</style>')
             if audio:
                 data['narrators']=['Elise Wood']
                 data['series'].append(dict(id='on-air',name='On air',sequence=str(index+1)))
