@@ -32,6 +32,9 @@ func TestDescriptionText(t *testing.T) {
 		{"<i>North</i>\n  \nSouth", "North\n\nSouth"},
 		{"<head><title>Meta</title><p>Chapter", "Chapter"},
 		{"<svg><p>First", "First"},
+		{"<p>First</p", "First"},
+		{"First<a", "First"},
+		{"<i>First</i><span class", "First"},
 		{`Read more<a href="`, "Read more"},
 	} {
 		if got := DescriptionText(tc.raw); got != tc.want {

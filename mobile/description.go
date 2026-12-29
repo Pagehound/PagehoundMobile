@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	xhtml "golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 // DescriptionText returns text for native labels only. Keep the source field
@@ -75,8 +76,8 @@ func descriptionFragment(source string, decoded bool) (text string, markup, stru
 		case xhtml.ErrorToken:
 			// Keep a trailing, incomplete comparison such as "x <y".
 			if tail := string(z.Raw()); hidden == "" && tail != "" {
-				if strings.HasPrefix(tail, "<") && strings.ContainsAny(tail, " \t\n") && strings.Contains(tail, "=") {
-					markup = true // truncated attributes, e.g. <a href="
+				if cutOffTag(tail) {
+					markup = true
 				} else {
 					write(tail)
 				}
@@ -154,4 +155,17 @@ func descriptionFragment(source string, decoded bool) (text string, markup, stru
 			markup = true
 		}
 	}
+}
+
+// The tokenizer leaves a partial tag in Raw at EOF. Keep comparisons and
+// unfamiliar placeholders rather than dropping everything after a '<'.
+func cutOffTag(tail string) bool {
+	if len(tail) < 2 || tail[0] != '<' {
+		return false
+	}
+	name := strings.TrimPrefix(tail[1:], "/")
+	if i := strings.IndexAny(name, " \t\n\r/"); i >= 0 {
+		name = name[:i]
+	}
+	return atom.Lookup([]byte(strings.ToLower(name))) != 0
 }

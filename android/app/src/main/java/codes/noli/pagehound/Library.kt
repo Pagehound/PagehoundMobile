@@ -256,13 +256,16 @@ internal object Library {
         route = "downloads"
     }
 
-    private val visited = ArrayDeque<String>()
+    private data class BookVisit(val id: String, val expanded: Boolean)
+    private val visited = ArrayDeque<BookVisit>()
+    var synopsisExpanded by mutableStateOf(false)
 
     fun open(b: Book, related: Boolean = false) {
         if (related && route == "book") {
             if (visited.size >= 64) visited.removeFirst()
-            visited.addLast(selected)
+            visited.addLast(BookVisit(selected, synopsisExpanded))
         } else visited.clear()
+        synopsisExpanded = false
         selected = b.id
         route = "book"
     }
@@ -273,8 +276,9 @@ internal object Library {
             "book" -> {
                 while (visited.isNotEmpty()) {
                     val previous = visited.removeLast()
-                    if (shelf?.books?.containsKey(previous) == true) {
-                        selected = previous
+                    if (shelf?.books?.containsKey(previous.id) == true) {
+                        synopsisExpanded = previous.expanded
+                        selected = previous.id
                         return
                     }
                 }
@@ -547,6 +551,7 @@ internal object Library {
         speed = 1f
         search = ""
         selected = ""
+        synopsisExpanded = false
         visited.clear()
         section = 0
         para = 0

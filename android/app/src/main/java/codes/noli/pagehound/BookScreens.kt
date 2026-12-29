@@ -448,7 +448,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                     value = withContext(Dispatchers.Default) { Mobile.descriptionText(raw) }
             }
         }
-    var expanded by remember(raw) { mutableStateOf(false) }
+    val expanded = app.synopsisExpanded
     val client = app.client ?: return
     val rows by
         produceState<List<JSONObject>?>(null, client, s, b.id) {
@@ -526,7 +526,9 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (description.length > 190)
-                        Action(if (expanded) "Less" else "More") { expanded = !expanded }
+                        Action(if (expanded) "Less" else "More") {
+                            app.synopsisExpanded = !expanded
+                        }
                 }
             }
         rows?.forEach { row -> item { RelatedRow(row, s) } }
