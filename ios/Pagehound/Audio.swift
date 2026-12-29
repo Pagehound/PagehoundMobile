@@ -266,7 +266,7 @@ final class Audio: NSObject, ObservableObject {
       playing = false
       player.pause()
       save()
-      lib.leaveDownloads("Sign in to renew your downloads.", expired: true)
+      lib.leaveDownloads(expired: true)
       return
     }
     let actuallyPlaying = player.timeControlStatus == .playing

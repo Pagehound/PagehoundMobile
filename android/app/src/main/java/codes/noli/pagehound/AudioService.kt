@@ -106,7 +106,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
                 if (player.isPlaying) {
                     tick()
                     if (lib.client?.accessEnded() == true) {
-                        lib.leaveDownloads("Sign in to renew your downloads.")
+                        lib.leaveDownloads(expired = true)
                         delay(1000)
                         continue
                     }

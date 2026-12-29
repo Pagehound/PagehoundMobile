@@ -258,7 +258,7 @@ final class Library: ObservableObject {
     }
     run { try $0.download(key, save: save) }
   }
-  func leaveDownloads(_ message: String = "", expired: Bool = false, discard: Bool = false) {
+  func leaveDownloads(expired: Bool = false, discard: Bool = false) {
     guard let c = client, !busy else { return }
     if !expired && !discard { audio.pause() }
     guard !busy else { return }
@@ -268,8 +268,15 @@ final class Library: ObservableObject {
       DispatchQueue.main.async {
         guard self.client === c else { return }
         if ready || c.accessEnded() {
-          self.logout(message, detach: true)
-          if self.remembered { self.restore() }
+          self.logout(
+            expired && !self.remembered ? "Sign in to renew your downloads." : "", detach: true)
+          // Expiration is a passive event, even if the reader is visible.
+          if expired && self.remembered {
+            self.restoring = true
+            self.recovery = "Reconnect to renew access to your downloads."
+          } else if self.remembered {
+            self.restore()
+          }
         } else {
           self.busy = false
           self.confirmSwitch = true

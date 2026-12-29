@@ -7,6 +7,7 @@ import (
 )
 
 const activityRoute = "/v1/session/activity"
+const useInterval = 10 * time.Minute
 
 // One counter per login. No input data, persisted queue or heartbeat. The
 // next real input checks the interval. Leaving the foreground flushes the
@@ -14,8 +15,16 @@ const activityRoute = "/v1/session/activity"
 type activityMarks struct {
 	sync.Mutex
 	latest, credited              uint64
-	next                          time.Time
+	next, lastInput               time.Time
 	pending, running, unsupported bool
+}
+
+// The server credits receipt time. After an idle interval, reporting an
+// old interaction would move the deadline even though nobody used the app.
+// Keep wall time so time spent asleep also counts on mobile devices.
+func (a *activityMarks) fresh(now time.Time) bool {
+	age := now.Sub(a.lastInput)
+	return a.latest != a.credited && age >= 0 && age < useInterval
 }
 
 // NoteUse and FlushUse return true only to the caller responsible for
@@ -36,10 +45,12 @@ func (c *Client) scheduleUse(input, immediate bool) bool {
 	if a.unsupported {
 		return false
 	}
+	now := time.Now()
 	if input {
 		a.latest++
+		a.lastInput = now.Round(0)
 	}
-	if a.latest == a.credited || (!immediate && time.Now().Before(a.next)) {
+	if !a.fresh(now) || (!immediate && now.Before(a.next)) {
 		return false
 	}
 	a.pending = true
@@ -64,7 +75,7 @@ func (c *Client) creditUse(through uint64) {
 	defer a.Unlock()
 	if through > a.credited {
 		a.credited = through
-		a.next = time.Now().Add(10 * time.Minute)
+		a.next = time.Now().Add(useInterval)
 	}
 }
 
@@ -72,7 +83,7 @@ func (c *Client) DrainUse() {
 	a := &c.use
 	for {
 		a.Lock()
-		if !a.pending || a.latest == a.credited || c.Closed() || a.unsupported {
+		if !a.pending || !a.fresh(time.Now()) || c.Closed() || a.unsupported {
 			a.pending = false
 			a.running = false
 			a.Unlock()

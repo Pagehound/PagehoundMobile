@@ -72,6 +72,41 @@ func TestReadingActivityIsEventDriven(t *testing.T) {
 	})
 }
 
+func TestIdleBackgroundDoesNotExtendSession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		c := testClient(t, func(_, _, _, _, _ string) (*Reply, error) {
+			calls++
+			return ok(`{"ok":true}`)
+		})
+		if !c.NoteUse(true) {
+			t.Fatal("foreground")
+		}
+		c.DrainUse()
+		time.Sleep(time.Minute)
+		if c.NoteUse(false) {
+			t.Fatal("unexpected immediate send")
+		}
+		time.Sleep(24 * time.Hour)
+		if c.FlushUse() {
+			t.Fatal("credited a day of idle time")
+		}
+		if !c.NoteUse(true) {
+			t.Fatal("new visit ignored")
+		}
+		// A worker suspended after scheduling must check freshness again.
+		time.Sleep(useInterval)
+		c.DrainUse()
+		if calls != 1 || !c.NoteUse(false) {
+			t.Fatal("late worker or lost new input", calls)
+		}
+		c.DrainUse()
+		if calls != 2 || c.FlushUse() {
+			t.Fatal("new input was not credited exactly once", calls)
+		}
+	})
+}
+
 func TestActivityDuringRequest(t *testing.T) {
 	for _, route := range []string{"change", "playback/a/1", "session/activity"} {
 		t.Run(route, func(t *testing.T) {

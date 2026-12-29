@@ -40,14 +40,14 @@ If storage fails, you can still use the server. Try signing in again after freei
 
 ## What counts as activity
 
-Opening Pagehound or using it while connected restarts the 90-day window on supported servers. This includes reading saved books in the online library. The app batches interactions, sends a final pending update when you leave, and uses successful reading saves and streamed audio when available. The activity request has an empty body. It contains no gesture details or book identifiers.
+Opening Pagehound or using it while connected restarts the 90-day window on supported servers. This includes reading saved books in the online library. The app batches interactions, sends a final update if you used it in the last ten minutes, and uses successful reading saves and streamed audio when available. The activity request has an empty body. It contains no gesture details or book identifiers.
 
 An idle screen, a background library check and renewing access credentials do not keep a session alive. **Open downloads** remains offline. Choose **Reconnect** to resume online activity. A device without a connection cannot extend the server deadline.
 
 ## Session and data boundaries
 
 * The app never saves your password. It keeps one server address, server and account identifiers, and the rotating access and refresh tokens on this device. Apple uses a device-only Keychain item after first unlock. Android uses a Keystore key and an encrypted file excluded from backups. If the server replaces the tokens but the response is lost before the device saves them, sign in again. The full catalog stays in memory.
-* **Sign out** removes the device’s downloads and pending places. Switching accounts or losing download permission removes them too. Expiry locks downloads until a new sign-in. Offline access lasts seven days from a verified login. Revocations cannot take effect on a disconnected device until it reconnects or the lease expires.
+* **Sign out** removes the device’s downloads and pending places. Switching accounts or losing download permission removes them too. Offline access lasts seven days after verification. When access expires, choose **Reconnect** to renew it with your saved login. Revocations cannot take effect on a disconnected device until it reconnects or the lease expires.
 * The private, backup-excluded folder holds saved files, jackets, server timing, the information needed to open those editions, device settings and pending places. A transfer leaves at least 1 GiB free and verifies every track before making a book available. No local import or on-device analysis. Stream-only accounts can listen via the server.
 * Car audio shares the same session and waits for the library to open. If a sign-in or offline choice is needed, use your phone while parked. Close a screen to keep listening in the background. Now Playing and media controls share title, author and playback state with the OS.
 * Native management uses the same Pagehound login. Only a selected system document can be sent for upload. An interrupted upload can leave a temporary server draft. Check the server before repeating an interrupted publication. A converted copy explicitly exported through Files is independent of the private library and survives sign-out.

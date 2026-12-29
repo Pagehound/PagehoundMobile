@@ -54,7 +54,7 @@ internal fun DownloadWorker() {
                         if (app.client !== client) return@repeatOnLifecycle
                         if (client.accessEnded()) {
                             if (!app.busy) {
-                                app.leaveDownloads(e.message ?: "Sign in again to continue.")
+                                app.leaveDownloads(expired = true)
                                 return@repeatOnLifecycle
                             }
                         } else app.error = e.message ?: "Couldn’t save on this device."

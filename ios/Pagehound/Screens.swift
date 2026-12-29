@@ -221,7 +221,7 @@ private struct SignIn: View {
               Button {
                 app.retryLibrary()
               } label: {
-                Text("Retry").frame(maxWidth: .infinity)
+                Text(app.openingLibrary ? "Retry" : "Reconnect").frame(maxWidth: .infinity)
               }
               .buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
               .buttonBorderShape(.capsule).controlSize(.large)

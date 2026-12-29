@@ -319,7 +319,7 @@ internal object Library {
         }
     }
 
-    fun leaveDownloads(message: String = "", discard: Boolean = false) {
+    fun leaveDownloads(expired: Boolean = false, discard: Boolean = false) {
         val c = client ?: return
         if (busy) return
         if (!discard) service?.pause()
@@ -327,9 +327,16 @@ internal object Library {
         scope.launch {
             ordered.withLock {
                 if (client !== c) return@withLock
-                if (c.accessEnded() || discard || c.canLeaveLibrary()) {
-                    logout(message, detach = true)
-                    if (remembered) application?.let { restore(it) }
+                if (expired || c.accessEnded() || discard || c.canLeaveLibrary()) {
+                    logout(
+                        if (expired && !remembered) "Sign in to renew your downloads." else "",
+                        detach = true,
+                    )
+                    // Expiration is a passive event, even if the reader is visible.
+                    if (expired && remembered) {
+                        restoring = true
+                        recovery = "Reconnect to renew access to your downloads."
+                    } else if (remembered) application?.let { restore(it) }
                 } else {
                     busy = false
                     confirmSwitch = true

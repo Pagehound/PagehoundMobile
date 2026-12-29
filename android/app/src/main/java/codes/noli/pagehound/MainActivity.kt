@@ -462,7 +462,9 @@ private fun SignIn() {
                         if (app.needsPermission && Build.VERSION.SDK_INT >= 37)
                             localPermission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
                         else app.retryLibrary()
-                    }, field.heightIn(min = 48.dp)) { Text("Retry") }
+                    }, field.heightIn(min = 48.dp)) {
+                        Text(if (app.openingLibrary || app.needsPermission) "Retry" else "Reconnect")
+                    }
                     SavedSignIn(reconnecting = true)
                     TextButton({ app.requestExit() }, field) { Text("Sign out") }
                 }

@@ -250,7 +250,7 @@ final class DownloadWorker {
           guard app.client === client else { return }
           if client.accessEnded() {
             if !app.busy {
-              app.leaveDownloads(error.localizedDescription, expired: true)
+              app.leaveDownloads(expired: true)
               return
             }
           } else {
