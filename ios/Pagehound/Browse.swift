@@ -404,36 +404,48 @@ struct Directory: View {
         stacked
         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
         : AnyLayout(HStackLayout(spacing: 20))
-      layout {
+      let cover = Button {
+        app.path.append(.detail(b.id))
+      } label: {
+        Cover(b: b).frame(width: size == .regular ? 176 : 116)
+      }.accessibilityLabel(b.Title)
+      let summary = VStack(alignment: .leading, spacing: 12) {
         Button {
           app.path.append(.detail(b.id))
         } label: {
-          Cover(b: b).frame(width: size == .regular ? 176 : 116)
-        }.accessibilityLabel(b.Title)
-        VStack(alignment: .leading, spacing: 12) {
-          Button {
-            app.path.append(.detail(b.id))
-          } label: {
-            VStack(alignment: .leading, spacing: 4) {
-              Text(b.Title).font(.heading(size == .regular ? 36 : 27))
-                .fixedSize(horizontal: false, vertical: true)
-              Text(b.byline).font(.subheadline).foregroundStyle(.secondary)
-            }.multilineTextAlignment(.leading)
-          }.buttonStyle(.plain).accessibilityLabel(b.Title)
           VStack(alignment: .leading, spacing: 4) {
-            if recent.audio {
-              if let ch = recent.chapter(recent.Place.Seconds), ch != recent.Title {
-                Text(ch).font(.subheadline)
-              }
-              Wave(progress: recent.Place.Seconds / recent.duration).frame(height: 32)
+            Text(b.Title).font(.heading(size == .regular ? 36 : 27))
+              .fixedSize(horizontal: false, vertical: true)
+            Text(b.byline).font(.subheadline).foregroundStyle(.secondary)
+          }.multilineTextAlignment(.leading)
+        }.buttonStyle(.plain).accessibilityLabel(b.Title)
+        VStack(alignment: .leading, spacing: 4) {
+          if recent.audio {
+            if let ch = recent.chapter(recent.Place.Seconds), ch != recent.Title {
+              Text(ch).font(.subheadline)
             }
-            Text(recent.location).font(.subheadline).monospacedDigit().foregroundStyle(
-              palette.spruce)
+            Wave(progress: recent.Place.Seconds / recent.duration).frame(height: 32)
           }
-          if size == .regular { BookButtons(s: s, b: b, recent: recent) }
+          Text(recent.location).font(.subheadline).monospacedDigit().foregroundStyle(
+            palette.spruce)
+        }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+      // Move the cover around the summary while keeping a single, stable
+      // presenter for the Read Along position choice across size classes.
+      layout {
+        if size == .regular { cover }
+        VStack(alignment: .leading, spacing: size == .regular ? 12 : 24) {
+          if size == .regular {
+            summary
+          } else {
+            layout {
+              cover
+              summary
+            }
+          }
+          BookButtons(s: s, b: b, recent: recent)
         }.frame(maxWidth: .infinity, alignment: .leading)
-      }.padding(.vertical, 8)
-      if size != .regular { BookButtons(s: s, b: b, recent: recent) }
+      }.padding(.top, 8).padding(.bottom, size == .regular ? 8 : 0)
     }
     if current.count > 1 {
       shelfHeading("In progress", "current", "recent")
