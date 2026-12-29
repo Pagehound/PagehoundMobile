@@ -1,5 +1,7 @@
 package codes.noli.pagehound
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.os.Build
 import android.view.accessibility.AccessibilityManager
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -600,16 +602,46 @@ private fun Narration(
         )
 }
 
+// A password manager can enable the system accessibility service without
+// needing reader controls pinned. Keep spoken and switch access reachable.
+private fun AccessibilityManager.needsReaderControls(): Boolean {
+    if (isTouchExplorationEnabled) return true
+    val spoken =
+        AccessibilityServiceInfo.FEEDBACK_SPOKEN or AccessibilityServiceInfo.FEEDBACK_BRAILLE
+    return getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
+        it.feedbackType and spoken != 0 || (Build.VERSION.SDK_INT >= 31 && it.isAccessibilityTool)
+    }
+}
+
 @Composable
 internal fun Reader(s: Shelf, b: Book) {
     val context = LocalContext.current
     val accessibility =
         remember(context) { context.getSystemService(AccessibilityManager::class.java) }
-    var assisted by remember(accessibility) { mutableStateOf(accessibility.isEnabled) }
+    var assisted by
+        remember(accessibility) { mutableStateOf(accessibility?.needsReaderControls() == true) }
     DisposableEffect(accessibility) {
-        val listener = AccessibilityManager.AccessibilityStateChangeListener { assisted = it }
-        accessibility.addAccessibilityStateChangeListener(listener)
-        onDispose { accessibility.removeAccessibilityStateChangeListener(listener) }
+        fun update() {
+            assisted = accessibility?.needsReaderControls() == true
+        }
+        val state = AccessibilityManager.AccessibilityStateChangeListener { update() }
+        val exploration = AccessibilityManager.TouchExplorationStateChangeListener { update() }
+        accessibility?.addAccessibilityStateChangeListener(state)
+        accessibility?.addTouchExplorationStateChangeListener(exploration)
+        onDispose {
+            accessibility?.removeAccessibilityStateChangeListener(state)
+            accessibility?.removeTouchExplorationStateChangeListener(exploration)
+        }
+    }
+    if (Build.VERSION.SDK_INT >= 33 && accessibility != null) {
+        DisposableEffect(accessibility) {
+            val services =
+                AccessibilityManager.AccessibilityServicesStateChangeListener {
+                    assisted = it.needsReaderControls()
+                }
+            accessibility.addAccessibilityServicesStateChangeListener(services)
+            onDispose { accessibility.removeAccessibilityServicesStateChangeListener(services) }
+        }
     }
     val pinned = assisted || LocalInputModeManager.current.inputMode == InputMode.Keyboard
     var showing by remember { mutableStateOf(false) }
@@ -628,38 +660,52 @@ internal fun Reader(s: Shelf, b: Book) {
             showing = false
         }
     }
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().semantics { isTraversalGroup = true }) {
         ReaderPage(
             s,
             b,
-            showing || pinned,
             toggle = { if (!pinned) showing = !showing },
             scrolling = { showing = false },
-        )
-        if (showing || pinned) {
-            ReaderBar(b, touch)
-            s.books[app.current]?.let { active ->
-                Box(Modifier.align(Alignment.BottomCenter)) { MiniPlayer(active, touch) }
+        ) { loaded, waiting ->
+            if (showing || pinned || waiting) {
+                ReaderBar(b, loaded, touch)
+                s.books[app.current]?.let { active ->
+                    Box(
+                        Modifier.align(Alignment.BottomCenter).semantics {
+                            isTraversalGroup = true
+                            traversalIndex = -1f
+                        }
+                    ) {
+                        MiniPlayer(active, touch)
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ReaderBar(b: Book, touch: () -> Unit) {
+private fun ReaderBar(b: Book, loaded: Boolean, touch: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .height(56.dp)
             .background(colors.surface)
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 12.dp)
+            .semantics {
+                isTraversalGroup = true
+                traversalIndex = -2f
+            },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton({ app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
         Spacer(Modifier.weight(1f))
-        IconButton({
-            touch()
-            app.type.menu = true
-        }) {
+        IconButton(
+            {
+                touch()
+                app.type.menu = true
+            },
+            enabled = loaded,
+        ) {
             Text(
                 "Aa",
                 Modifier.semantics { contentDescription = "Reading options" },
@@ -697,10 +743,13 @@ private fun ReaderBar(b: Book, touch: () -> Unit) {
             }
         }
         if (!app.offline)
-            IconButton({
-                touch()
-                app.edit(b.id, "bookmark", spine = app.section, paragraph = app.para)
-            }) {
+            IconButton(
+                {
+                    touch()
+                    app.edit(b.id, "bookmark", spine = app.section, paragraph = app.para)
+                },
+                enabled = loaded,
+            ) {
                 Icon(painterResource(R.drawable.bookmark), "Bookmark page")
             }
     }
@@ -710,9 +759,9 @@ private fun ReaderBar(b: Book, touch: () -> Unit) {
 private fun ReaderPage(
     s: Shelf,
     b: Book,
-    controls: Boolean,
     toggle: () -> Unit,
     scrolling: () -> Unit,
+    overlay: @Composable (loaded: Boolean, waiting: Boolean) -> Unit,
 ) {
     val c = app.client ?: return
     val index = app.section
@@ -724,9 +773,9 @@ private fun ReaderPage(
     var page by
         remember(index, b.id, b.raw.getString("MapID")) { mutableStateOf<JSONObject?>(null) }
     var retry by remember { mutableIntStateOf(0) }
-    var failed by remember(index) { mutableStateOf(false) }
+    var loadError by remember(index) { mutableStateOf<String?>(null) }
     LaunchedEffect(index, retry, b.raw.getString("MapID")) {
-        failed = false
+        loadError = null
         try {
             val result = withContext(Dispatchers.IO) { JSONObject(c.section(b.id, index.toLong())) }
             if (c !== app.client || index != app.section || b.id != app.selected)
@@ -742,19 +791,35 @@ private fun ReaderPage(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            failed = true
-            app.failure(c, e)
+            if (c.closed()) app.failure(c, e)
+            else loadError = e.message?.takeIf { it.isNotBlank() } ?: "Couldn’t open this section."
         }
     }
     val data = page
+    val tap by rememberUpdatedState(toggle)
     if (data == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (failed) Action("Retry") { retry++ } else CircularProgressIndicator()
-            if (!controls && failed)
-                IconButton({ app.back() }, Modifier.align(Alignment.TopStart)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
-                }
+        var delayed by remember(index) { mutableStateOf(false) }
+        LaunchedEffect(index) {
+            delay(400)
+            delayed = true
         }
+        Box(
+            Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { tap() } },
+            contentAlignment = Alignment.Center,
+        ) {
+            val message = loadError
+            if (message != null) {
+                Column(
+                    Modifier.padding(start = 24.dp, end = 24.dp, top = 56.dp, bottom = 80.dp)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(message)
+                    Action("Retry") { retry++ }
+                }
+            } else CircularProgressIndicator()
+        }
+        overlay(false, delayed || loadError != null)
         return
     }
     val rows = data.getJSONArray("Rows")
@@ -839,7 +904,6 @@ private fun ReaderPage(
                 }
             }
     }
-    val tap by rememberUpdatedState(toggle)
     BoxWithConstraints(
         Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { tap() } },
         contentAlignment = Alignment.TopCenter,
@@ -851,9 +915,9 @@ private fun ReaderPage(
                 56.dp + (choice.size * if (choice.wide) 1.92 else 1.58).sp.toDp()
             }
         val narrated = audio != null && audio.id == app.current && c.canFollow(b.id)
-        val readingLine =
-            if (narrated) (maxHeight * 0.18f).coerceIn(clearance, maxOf(180.dp, clearance))
-            else clearance
+        val preferred =
+            if (narrated) maxOf(clearance, minOf(180.dp, maxHeight * 0.18f)) else clearance
+        val readingLine = minOf(preferred, maxOf(56.dp, maxHeight * 0.35f))
         LazyColumn(
             Modifier.widthIn(max = choice.width.dp).fillMaxWidth().nestedScroll(input),
             state,
@@ -915,6 +979,7 @@ private fun ReaderPage(
             }
         }
     }
+    overlay(true, false)
 }
 
 @Composable

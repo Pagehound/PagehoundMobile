@@ -258,6 +258,7 @@ struct Reader: View {
   @Environment(\.dismiss) private var dismiss
   @Environment(\.layoutDirection) private var direction
   @State private var waiting = false
+  @State private var comfortable: Set<Int> = []
   @State private var keyboard = false
   @State private var showing = false
   @State private var interaction = 0
@@ -271,7 +272,7 @@ struct Reader: View {
   @State private var page: Page?
   @State private var visible: Int?
   @State private var manual = false
-  @State private var failed = false
+  @State private var loadError: String?
   @State private var retry = 0
   @State private var options = false
   @State private var pending: Task<Void, Never>?
@@ -280,9 +281,9 @@ struct Reader: View {
     return Int(c.cue(b.Pair, seconds: audio.at))
   }
   private var pinned: Bool { voiceOver || switchControl || keyboard }
-  private var controls: Bool { showing || pinned || failed }
+  private var controls: Bool { showing || pinned || loadError != nil || (page == nil && waiting) }
   private var hideAfter: Int? {
-    showing && !pinned && !options && audio.playing && !failed ? interaction : nil
+    showing && !pinned && !options && audio.playing && loadError == nil ? interaction : nil
   }
   private func touch() { interaction += 1 }
   private func toggleControls() {
@@ -302,17 +303,26 @@ struct Reader: View {
         palette.paper.ignoresSafeArea()
         if let page {
           text(page, size: size.size)
-        } else if failed {
-          Button("Retry") { retry += 1 }
+        } else if let loadError {
+          ScrollView {
+            VStack(spacing: 12) {
+              Text(loadError).multilineTextAlignment(.center)
+              Button("Retry") { retry += 1 }.frame(minHeight: 44)
+            }.frame(maxWidth: .infinity).padding(.horizontal, 24)
+          }.defaultScrollAnchor(.center, for: .alignment).padding(.top, 56).padding(.bottom, 80)
         } else {
-          ProgressView()
+          ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle()).onTapGesture { toggleControls() }
         }
       }
       .overlay(alignment: .top) {
-        if controls || (page == nil && waiting) { tools }
+        if controls { tools.accessibilityElement(children: .contain).accessibilitySortPriority(2) }
       }
       .overlay(alignment: .bottom) {
-        if controls { MiniPlayer(s: s, audio: audio, touched: touch) }
+        if controls {
+          MiniPlayer(s: s, audio: audio, touched: touch)
+            .accessibilityElement(children: .contain).accessibilitySortPriority(1)
+        }
       }
       // A hidden navigation bar disables the standard leading-edge swipe.
       .simultaneousGesture(
@@ -365,7 +375,7 @@ struct Reader: View {
       }
     }
     .task(id: requestID) {
-      failed = false
+      loadError = nil
       manual = false
       let target = index
       let id = b.id
@@ -389,8 +399,7 @@ struct Reader: View {
         }
       } catch {
         guard !Task.isCancelled else { return }
-        failed = true
-        app.fail(c, error)
+        if c.closed() { app.fail(c, error) } else { loadError = error.localizedDescription }
       }
     }
   }
@@ -434,7 +443,9 @@ struct Reader: View {
   private func text(_ page: Page, size: CGSize) -> some View {
     let clearance = 56 + CGFloat(app.type.size) * (app.type.wide ? 1.95 : 1.6)
     let narrated = audio.current == b.Pair && c.canFollow(b.id)
-    let line = narrated ? min(180, max(clearance, size.height * 0.18)) : clearance
+    let preferred = narrated ? max(clearance, min(180, size.height * 0.18)) : clearance
+    let line = min(preferred, max(56, size.height * 0.35))
+    let section = index
     let active = page.Ready ? cue : -1
     return ScrollView {
       VStack(spacing: 0) {
@@ -449,12 +460,25 @@ struct Reader: View {
                 Rectangle().fill(palette.spruce).frame(width: 3).accessibilityIdentifier(
                   "Current paragraph")
               }
-            }.id(i)
+            }
+            // Leave nearby dialogue in place until the next cue needs more room.
+            .onGeometryChange(for: Bool.self) { proxy in
+              let rect = proxy.frame(in: .scrollView)
+              return rect.minY >= line - 1 && rect.minY <= line + (size.height - line) / 5
+                && rect.maxY <= size.height - 88
+            } action: { fits in
+              let id = section * 100001 + i
+              if fits { comfortable.insert(id) } else { comfortable.remove(id) }
+            }
+            .onDisappear { comfortable.remove(section * 100001 + i) }
+            .id(i)
           }
         }.scrollTargetLayout()
           .contentShape(Rectangle()).onTapGesture { toggleControls() }
-          .accessibilityAction(named: showing ? "Hide controls" : "Show controls") {
-            toggleControls()
+          .accessibilityActions {
+            if !voiceOver && !switchControl {
+              Button(controls ? "Hide controls" : "Show controls") { toggleControls() }
+            }
           }
         footer(page)
       }
@@ -486,7 +510,7 @@ struct Reader: View {
       if spine != index {
         self.page = nil
         index = spine
-      } else if page.Rows.indices.contains(row), visible != row {
+      } else if page.Rows.indices.contains(row), visible != row, !comfortable.contains(value) {
         visible = row
       }
     }
