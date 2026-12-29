@@ -398,8 +398,15 @@ struct Reader: View {
           app.edit(b, "place", spine: target, paragraph: paragraph)
         }
       } catch {
-        guard !Task.isCancelled else { return }
-        if c.closed() { app.fail(c, error) } else { loadError = error.localizedDescription }
+        guard !Task.isCancelled, app.client === c else { return }
+        if c.closed() {
+          app.fail(c, error)
+          return
+        }
+        // A timing refresh can fail while the previous page is still visible.
+        options = false
+        page = nil
+        loadError = error.localizedDescription
       }
     }
   }
