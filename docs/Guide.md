@@ -78,6 +78,8 @@ If the connection drops during streaming, an unsaved audiobook won’t appear in
 
 ## Account and privacy
 
+Read the [privacy policy](../PRIVACY.md) to see what stays on your device and what goes to your server. Open it from the sign-in screen, **Account** on Android or **Account → Account settings** on iPhone and iPad.
+
 **Account** holds reading defaults, appearance, sessions, downloads and libraries. In **Appearance**, choose from the themes installed on your server. If another device changes the same preference, review that change before saving.
 
 Pagehound remembers one account across restarts and updates. Current servers keep you signed in for 90 days after your last online activity. Opening or using the connected app renews that window, including when you read a saved book. An idle screen, a background check and offline reading don’t renew it. Older servers may require sign-in after 30 days. Upgrading from mobile build 6 or earlier requires one new sign-in.

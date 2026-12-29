@@ -2,6 +2,7 @@ package codes.noli.pagehound
 
 import android.Manifest
 import android.app.SearchManager
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -43,6 +45,7 @@ import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.*
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import codes.noli.pagehound.Library as app
@@ -549,6 +552,35 @@ private fun SignIn() {
             Button({ connect() }, field.heightIn(min = 48.dp), enabled = !checking && !app.busy) {
                 Text(if (app.busy || checking) "Signing in…" else "Sign in")
             }
+        }
+        PrivacyPolicyLink()
+    }
+}
+
+private const val POLICY_URL = "https://github.com/Pagehound/PagehoundMobile/blob/main/PRIVACY.md"
+
+@Composable
+internal fun PrivacyPolicyLink() {
+    val context = LocalContext.current
+    var unavailable by remember { mutableStateOf(false) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        TextButton(
+            onClick = {
+                unavailable =
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, POLICY_URL.toUri()))
+                        false
+                    } catch (_: ActivityNotFoundException) {
+                        true
+                    } catch (_: SecurityException) {
+                        true
+                    }
+            },
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) { Text("Privacy policy") }
+        if (unavailable) {
+            Text("Couldn’t open the policy. Copy this address into a browser.")
+            SelectionContainer { Text(POLICY_URL) }
         }
     }
 }

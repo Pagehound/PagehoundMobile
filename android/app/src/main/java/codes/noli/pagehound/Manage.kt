@@ -562,6 +562,7 @@ internal fun Account(s: Shelf) {
                 Action("Sign out") { app.requestExit() }
             }
         }
+        item { PrivacyPolicyLink() }
         if (app.offline) return@LazyColumn
         item {
             Heading("Reading and listening", 22)

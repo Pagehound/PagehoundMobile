@@ -156,6 +156,10 @@ final class FlowTests: XCTestCase {
   @MainActor func testDownloads() throws {
     let app = signIn()
     tap(app.buttons["Account"])
+    tap(app.buttons["Account settings"])
+    XCTAssertTrue(app.links["Privacy policy"].waitForExistence(timeout: 5))
+    tap(app.navigationBars.buttons.firstMatch)
+    tap(app.buttons["Account"])
     tap(app.buttons["Downloads"])
     let audio = app.switches["Audiobooks"].firstMatch
     XCTAssertTrue(audio.waitForExistence(timeout: 8))
@@ -191,6 +195,8 @@ final class FlowTests: XCTestCase {
     tap(app.buttons["Open downloads"].firstMatch)
     XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 10))
     tap(app.buttons["Account"])
+    tap(app.buttons["Account settings"])
+    XCTAssertTrue(app.links["Privacy policy"].waitForExistence(timeout: 5))
     tap(app.buttons["Reconnect"])
     XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 12))
     XCTAssertFalse(app.staticTexts["Offline"].exists)
@@ -247,6 +253,7 @@ final class FlowTests: XCTestCase {
     app.terminate()
     app.launch()
     XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 8))
+    XCTAssertTrue(app.links["Privacy policy"].exists)
     XCTAssertFalse(app.buttons["Account"].exists)
   }
 

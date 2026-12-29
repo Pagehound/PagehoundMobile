@@ -468,6 +468,9 @@ struct Account: View {
             Spacer()
             Button("Sign out") { app.requestExit() }
           }
+        }
+        PrivacyPolicyLink()
+        if !app.offline {
           Text("Reading and listening").font(.heading(22))
           if let pref = app.preferences {
             Text("When switching formats")

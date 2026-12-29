@@ -163,6 +163,28 @@ private struct Shell: View {
   }
 }
 
+struct PrivacyPolicyLink: View {
+  @Environment(\.openURL) private var openURL
+  @State private var unavailable = false
+  private static let url = URL(string: "https://github.com/Pagehound/PagehoundMobile/blob/main/PRIVACY.md")!
+
+  var body: some View {
+    VStack(spacing: 6) {
+      Button {
+        openURL(Self.url) { accepted in unavailable = !accepted }
+      } label: {
+        Text("Privacy policy").font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+      }
+      .accessibilityRemoveTraits(.isButton)
+      .accessibilityAddTraits(.isLink)
+      if unavailable {
+        Text("Couldn’t open the policy. Copy this address into a browser.")
+        Text(verbatim: Self.url.absoluteString).textSelection(.enabled)
+      }
+    }
+  }
+}
+
 private struct SignIn: View {
   @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
@@ -293,6 +315,7 @@ private struct SignIn: View {
               .capsule
             ).controlSize(.large)
           }
+          PrivacyPolicyLink().frame(maxWidth: .infinity)
         }.frame(maxWidth: 380).padding(24).frame(maxWidth: .infinity, minHeight: box.size.height)
       }.background(palette.paper)
     }.task(id: app.busy) {
