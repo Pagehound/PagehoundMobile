@@ -217,6 +217,21 @@ final class FlowTests: XCTestCase {
     tap(app.buttons["Done"])
   }
 
+  @MainActor func testForegroundUse() {
+    let app = submitLogin()
+    tap(app.buttons["Library"])
+    tap(app.buttons["Home"])
+    XCUIDevice.shared.press(.home)
+    XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    XCTAssertTrue(app.buttons["Account"].waitForExistence(timeout: 10))
+    XCTAssertFalse(app.secureTextFields["Password"].exists)
+    tap(app.buttons["Account"])
+    tap(app.buttons["Sign out"])
+    confirmRemoval(app)
+    XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 8))
+  }
+
   @MainActor func testStaySignedIn() {
     let app = signIn()
     for _ in 0..<2 {

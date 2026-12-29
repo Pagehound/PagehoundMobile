@@ -48,6 +48,7 @@ internal class Network : Transport {
                     header("Accept-Encoding", "identity")
                     if (body.isNotEmpty())
                         method(method, body.toRequestBody("application/json".toMediaType()))
+                    else if (method == "POST") post(ByteArray(0).toRequestBody(null))
                     if (bearer.isNotEmpty()) header("Authorization", "Bearer $bearer")
                     if (span.isNotEmpty()) {
                         header("Range", span)
@@ -155,6 +156,37 @@ internal object Library {
         private set
     private var remembered by mutableStateOf(false)
     val reconnectLabel get() = if (remembered) "Reconnect" else "Sign in to sync"
+
+    // Keep media-service startup separate from a visible reader. A replacement
+    // Activity after rotation continues the same visit.
+    private var windows = 0
+    private var foreground = false
+
+    fun readerStarted() {
+        windows++
+        if (!foreground) {
+            foreground = true
+            noteUse(entry = true)
+        }
+    }
+
+    fun readerStopped(replacing: Boolean) {
+        windows--
+        if (windows == 0 && !replacing) {
+            foreground = false
+            noteUse(flush = true)
+        }
+    }
+
+    fun noteUse(entry: Boolean = false, flush: Boolean = false) {
+        val c = client ?: return
+        val start = if (flush) c.flushUse() else c.noteUse(entry)
+        if (!start) return
+        scope.launch {
+            withContext(Dispatchers.IO) { c.drainUse() }
+            if (client === c && c.closed()) logout("Your session ended. Sign in again.")
+        }
+    }
 
     // Both a trusted media controller and the phone can start this process.
     fun start(context: Context) {
@@ -621,6 +653,7 @@ internal object Library {
                     error =
                         "Downloads are paused. You can still stream. Check Downloads in Account."
                 client = c
+                if (foreground) noteUse(entry = true)
                 readPreferences()
                 shelf = listing
                 service?.changed()
@@ -841,6 +874,7 @@ internal object Library {
     fun read(b: Book, spine: Int? = null, paragraph: Int? = null, along: Boolean = false) {
         if (busy || blocked || grant != null) return
         if (route != "player") returnTo = if (route == "book") "book" else "home"
+        noteUse()
         if (!along) service?.pause()
         selected = b.id
         saveJump = spine != null
@@ -857,6 +891,7 @@ internal object Library {
                     error = "The player is starting. Try again."
                     return
                 }
+        noteUse()
         if (current != b.id || position != null) owner.start(b, position) else owner.resume()
         if (!stay) {
             returnTo = if (route == "book") "book" else "home"

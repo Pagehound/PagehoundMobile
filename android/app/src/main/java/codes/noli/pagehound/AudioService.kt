@@ -267,6 +267,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
             val requested =
                 queue(b, if (lib.current == b.id) lib.at else null)
                     ?: return Futures.immediateFailedFuture(IllegalStateException("Session ended"))
+            lib.noteUse()
             return Futures.immediateFuture(requested)
         }
     }

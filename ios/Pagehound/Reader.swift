@@ -287,6 +287,7 @@ struct Reader: View {
   }
   private func touch() { interaction += 1 }
   private func toggleControls() {
+    app.noteUse()
     if voiceOver || switchControl { return }
     if keyboard {
       keyboard = false
@@ -502,6 +503,7 @@ struct Reader: View {
         manual = true
         showing = false
       } else if phase == .idle && manual {
+        app.noteUse()
         manual = false
         if let visible, page.Rows.indices.contains(visible), paragraph != visible {
           paragraph = visible
@@ -558,6 +560,7 @@ struct Reader: View {
     }.padding(.vertical, 24)
   }
   func move(_ next: Int) {
+    app.noteUse()
     pending?.cancel()
     audio.pause()
     manual = false

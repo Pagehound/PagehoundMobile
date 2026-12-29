@@ -44,6 +44,7 @@ type session struct {
 	AccessToken, RefreshToken string
 }
 type Client struct {
+	use          activityMarks
 	origin       string
 	ctx          context.Context
 	stop         context.CancelFunc
@@ -202,7 +203,9 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 		return nil, invalid
 	}
 	method := http.MethodGet
-	if body != "" {
+	if route == activityRoute {
+		method = http.MethodPost
+	} else if body != "" {
 		method = http.MethodPost
 		if route == "/v1/appearance" || route == "/v1/reading" {
 			method = http.MethodPut
@@ -426,12 +429,19 @@ func (c *Client) remoteRange(b edition, index int, start, size int64, route stri
 	path := fmt.Sprintf("/v1/%s/%s/%d", route, b.ID, index+1)
 	span := fmt.Sprintf("%d-%d", start, start+size-1)
 	tag := "\"" + t.SHA256 + "\""
+	var through uint64
+	if route == "playback" {
+		through = c.useSnapshot()
+	}
 	r, err := c.request(path, "", "bytes="+span, tag, size)
 	if err != nil {
 		return nil, err
 	}
 	if r.Span != fmt.Sprintf("bytes %s/%d", span, t.Bytes) || r.Tag != tag || int64(len(r.Data)) != size {
 		return nil, invalid
+	}
+	if through != 0 {
+		c.creditUse(through)
 	}
 	return r.Data, nil
 }

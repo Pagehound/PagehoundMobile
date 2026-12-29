@@ -667,7 +667,10 @@ internal fun ReadOptions(page: JSONObject, b: Book, select: (Int, Int) -> Unit) 
     var tab by remember { mutableStateOf("Contents") }
     val rows = page.getJSONArray("Rows")
     AlertDialog(
-        onDismissRequest = { pref.menu = false },
+        onDismissRequest = {
+            app.noteUse()
+            pref.menu = false
+        },
         title = { Heading("Reading options", 23) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -688,13 +691,17 @@ internal fun ReadOptions(page: JSONObject, b: Book, select: (Int, Int) -> Unit) 
                                     "Book’s own",
                                 )
                                 .forEach { f ->
-                                    FilterChip(pref.face == f, { pref.face = f }, { Text(f) })
+                                    FilterChip(pref.face == f, {
+                                        app.noteUse()
+                                        pref.face = f
+                                    }, { Text(f) })
                                 }
                         }
                         Text("Text size ${pref.size}")
                         Slider(
                             pref.size.toFloat(),
                             { pref.size = it.toInt() },
+                            onValueChangeFinished = { app.noteUse() },
                             valueRange = 10f..32f,
                             steps = 21,
                         )

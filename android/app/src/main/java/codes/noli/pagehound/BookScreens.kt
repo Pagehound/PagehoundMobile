@@ -306,6 +306,7 @@ private fun RatedCover(b: Book, width: Dp = 116.dp) {
                         DropdownMenuItem(
                             text = { Text(if (value == 1) "1 star" else "$value stars") },
                             onClick = {
+                                app.noteUse()
                                 open = false
                                 if (value != rating)
                                     app.edit(b.id, "rating", time = value.toDouble())
@@ -319,6 +320,7 @@ private fun RatedCover(b: Book, width: Dp = 116.dp) {
                             text = { Text("Clear rating") },
                             onClick = {
                                 open = false
+                                app.noteUse()
                                 app.edit(b.id, "rating")
                             },
                         )
@@ -893,6 +895,7 @@ private fun ReaderPage(
     val choice = app.type
     val scope = rememberCoroutineScope()
     ReadOptions(data, b) { part, para ->
+        app.noteUse()
         choice.menu = false
         app.service?.pause()
         app.para = para
@@ -960,6 +963,7 @@ private fun ReaderPage(
         snapshotFlow { manual && !state.isScrollInProgress }
             .collect { finished ->
                 if (finished) {
+                    app.noteUse()
                     manual = false
                     val row = state.firstVisibleItemIndex
                     if (row != app.para && row < rows.length()) {

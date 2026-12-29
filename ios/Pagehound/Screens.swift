@@ -492,6 +492,7 @@ private struct RatedCover: View {
           ForEach(1...5, id: \.self) { value in
             let title = value == 1 ? "1 star" : "\(value) stars"
             Button {
+              app.noteUse()
               if value != b.Rating { app.edit(b, "rating", time: Double(value)) }
             } label: {
               if value == b.Rating {
@@ -502,7 +503,10 @@ private struct RatedCover: View {
             }.accessibilityAddTraits(value == b.Rating ? .isSelected : [])
           }
           if b.Rating > 0 {
-            Button("Clear rating") { app.edit(b, "rating", time: 0) }
+            Button("Clear rating") {
+              app.noteUse()
+              app.edit(b, "rating", time: 0)
+            }
           }
         } label: {
           HStack(spacing: 4) {

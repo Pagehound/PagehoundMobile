@@ -13,6 +13,20 @@ final class Application: UIResponder, UIApplicationDelegate {
   }
 }
 
+// Observe completion without retaining event details or changing how UIKit
+// delivers touches to SwiftUI and the reader's scrolling gestures.
+private final class ReaderWindow: UIWindow {
+  override func sendEvent(_ event: UIEvent) {
+    if windowScene?.activationState == .foregroundActive {
+      if event.allTouches?.contains(where: { $0.phase == .ended }) == true
+        || (event as? UIPressesEvent)?.allPresses.contains(where: { $0.phase == .ended }) == true {
+        Library.shared.noteUse()
+      }
+    }
+    super.sendEvent(event)
+  }
+}
+
 final class PhoneScene: UIResponder, UIWindowSceneDelegate {
   var window: UIWindow?
   private var curtain: UIView?
@@ -20,13 +34,17 @@ final class PhoneScene: UIResponder, UIWindowSceneDelegate {
     _ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions
   ) {
     guard let scene = scene as? UIWindowScene else { return }
-    let window = UIWindow(windowScene: scene)
+    let window = ReaderWindow(windowScene: scene)
     window.rootViewController = UIHostingController(
       rootView: Root(sceneID: session.persistentIdentifier).environmentObject(Library.shared))
     window.makeKeyAndVisible()
     self.window = window
   }
+  func sceneDidEnterBackground(_ scene: UIScene) {
+    Library.shared.leaveForeground(scene.session.persistentIdentifier)
+  }
   func sceneDidDisconnect(_ scene: UIScene) {
+    Library.shared.leaveForeground(scene.session.persistentIdentifier)
     Library.shared.disconnect(scene.session.persistentIdentifier)
     Library.shared.setActive(scene.session.persistentIdentifier, false)
   }

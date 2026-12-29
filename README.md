@@ -2,7 +2,7 @@
 
 Android, iPhone and iPad clients for a Pagehound v1 server. Open the app, enter an HTTPS server origin, and sign in with one Pagehound account. A bare host or host and port uses HTTPS. Use a trusted certificate. On Android 17 and later the app asks for nearby device access when you connect to a local server. The server must be at the origin root.
 
-Pagehound remembers your sign-in across restarts and updates. After upgrading from build 6 or earlier, sign in once. The server currently allows up to 30 days per session. You’ll need to sign in again if the session expires or is revoked. If Pagehound can’t reach your server, choose **Retry** or **Open downloads**.
+Pagehound remembers your sign-in across restarts and updates. After upgrading from build 6 or earlier, sign in once. With a server that supports rolling sessions, your login lasts for 90 days of inactivity. Older servers can still impose their original 30-day limit. You’ll need to sign in again if the session expires or is revoked. If Pagehound can’t reach your server, choose **Retry** or **Open downloads**.
 
 If the catalog changes during a new sign-in, Pagehound retries from the first page. If updates continue, choose **Retry library** to load it again without entering your password. You can also **Sign out** while it loads. The waiting session expires after five idle minutes.
 
@@ -37,6 +37,12 @@ If the connection drops while playing or reading a saved book, Pagehound keeps y
 If storage fails, you can still use the server. Try signing in again after freeing space. Removing downloads to repair local storage also discards unsynced places.
 
 **Open downloads** on the sign-in screen or in Downloads opens just the saved editions, without a server connection. Choose **Reconnect** to return online with the saved session. If no session is saved, choose **Sign in to sync** and use the same account. Review saved places in Downloads. You can keep the server place or apply the device place separately for each edition. If the reply was lost, **Retry same save** reuses the exact request. Ratings, edits, bookmarks, job management and matching one edition’s position to the other require an online session.
+
+## What counts as activity
+
+Opening Pagehound or using it while connected restarts the 90-day window on supported servers. This includes reading saved books in the online library. The app batches interactions, sends a final pending update when you leave, and uses successful reading saves and streamed audio when available. The activity request has an empty body. It contains no gesture details or book identifiers.
+
+An idle screen, a background library check and renewing access credentials do not keep a session alive. **Open downloads** remains offline. Choose **Reconnect** to resume online activity. A device without a connection cannot extend the server deadline.
 
 ## Session and data boundaries
 
@@ -93,6 +99,8 @@ python3 scripts/fixture.py /absolute/path/to/pagehound-server
 ```
 
 For the expanded library suite append `--library` to the fixture command. Use a server built with its web UI and embedded browser assets. This seeds 14 synthetic ebooks, two recordings, profiles, shelves, reading places and a stream-only guest. Include `PAGEHOUND_LIBRARY_FIXTURE=1` alongside `PAGEHOUND_FIXTURE=1` for these Go tests. The browse and file tests require this larger fixture. File UI tests also require the dedicated test provider described below.
+
+With a server implementing rolling sessions, set PAGEHOUND_ACTIVITY_FIXTURE=1 alongside PAGEHOUND_FIXTURE=1 to check that the new bodyless activity request is accepted.
 
 In a separate terminal set FIXTURE to the directory printed at startup. Run the suites one at a time since they update the same test account.
 

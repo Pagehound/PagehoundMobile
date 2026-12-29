@@ -222,6 +222,8 @@ final class Library: ObservableObject {
   @Published private var unsaved: [String: String] = [:]
   var unconfirmed: String { unsaved.values.sorted().joined(separator: "\n") }
   @Published var appearance = Appearance()
+  // Resigning active for a system overlay is not a trip to the background.
+  private var foregroundScenes = Set<String>()
   private var activeScenes = Set<String>()
   private var appearanceTimer: Timer?
   let audio = Audio()
@@ -316,8 +318,29 @@ final class Library: ObservableObject {
 
   // UIKit owns the window scenes, including a separate CarPlay scene. Poll
   // only while at least one reader window is active, once per process.
+  func noteUse(entry: Bool = false, flush: Bool = false) {
+    guard let c = client else { return }
+    guard flush ? c.flushUse() : c.noteUse(entry) else { return }
+    Task { @MainActor in
+      let lifetime = ActivityLifetime()
+      await Task.detached(priority: .utility) { c.drainUse() }.value
+      lifetime.finish()
+      if self.client === c && c.closed() {
+        self.logout("Your session ended. Sign in again.")
+      }
+    }
+  }
+
+  func leaveForeground(_ id: String) {
+    if foregroundScenes.remove(id) != nil && foregroundScenes.isEmpty {
+      noteUse(flush: true)
+    }
+  }
+
   func setActive(_ id: String, _ active: Bool) {
     if active {
+      if foregroundScenes.isEmpty { noteUse(entry: true) }
+      foregroundScenes.insert(id)
       expireRetry()
       checkSignIn()
       if activeScenes.isEmpty && restoring && pending != nil && !busy && !confirmExit {
@@ -449,6 +472,7 @@ final class Library: ObservableObject {
                 self.remembered = true
                 self.checkSignIn()
                 self.client = c
+                if !self.foregroundScenes.isEmpty { self.noteUse(entry: true) }
                 self.readPreferences()
                 self.shelf = listing
                 if c.storagePaused() {
@@ -777,11 +801,13 @@ final class Library: ObservableObject {
   }
   func listen(_ b: Book, at: Double? = nil, show: Bool = true) {
     guard !blocked, !busy, grant == nil, let c = client else { return }
+    noteUse()
     audio.start(b, client: c, at: at)
     if show { path.append(.player) }
   }
   func read(_ b: Book, at mark: Mark? = nil, along: Bool = false) {
     guard !busy, !blocked, grant == nil else { return }
+    noteUse()
     if !along { audio.pause() }
     let s = mark?.Spine ?? (b.Place.Finished ? 0 : b.Place.Spine ?? 0)
     let p = mark?.Paragraph ?? (b.Place.Finished ? 0 : b.Place.Paragraph)
@@ -794,4 +820,19 @@ func clock(_ seconds: Double) -> String {
   return n >= 3600
     ? String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)
     : String(format: "%d:%02d", n / 60, n % 60)
+}
+
+// Give the last pending interaction time to finish when the phone locks.
+@MainActor private final class ActivityLifetime {
+  private var token = UIBackgroundTaskIdentifier.invalid
+  init() {
+    token = UIApplication.shared.beginBackgroundTask(withName: "Pagehound activity") { [weak self] in
+      self?.finish()
+    }
+  }
+  func finish() {
+    guard token != .invalid else { return }
+    UIApplication.shared.endBackgroundTask(token)
+    token = .invalid
+  }
 }

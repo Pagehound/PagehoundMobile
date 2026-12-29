@@ -9,6 +9,7 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -31,6 +32,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -79,6 +83,21 @@ class MainActivity : ComponentActivity() {
         app.route = "home"
     }
 
+    override fun onStart() {
+        super.onStart()
+        app.readerStarted()
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_UP) app.noteUse()
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) app.noteUse()
+        return super.dispatchGenericMotionEvent(event)
+    }
+
     override fun onResume() {
         super.onResume()
         app.expireRetry()
@@ -88,6 +107,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        app.readerStopped(isChangingConfigurations)
         if (app.upload != null) app.finishTools("Transfer stopped. Check the server for changes.")
         super.onStop()
     }
@@ -146,7 +166,11 @@ internal fun Hint(text: String) =
 
 @Composable
 internal fun Action(text: String, primary: Boolean = false, onClick: () -> Unit) {
-    if (primary) Button(onClick) { Text(text) } else TextButton(onClick) { Text(text) }
+    val perform = {
+        app.noteUse()
+        onClick()
+    }
+    if (primary) Button(perform) { Text(text) } else TextButton(perform) { Text(text) }
 }
 
 @Composable
@@ -205,7 +229,12 @@ private fun Pagehound() {
         }
     }
     MaterialTheme(colorScheme = scheme) {
-        Surface(Modifier.fillMaxSize()) {
+        Surface(
+            Modifier.fillMaxSize().onPreviewKeyEvent {
+                if (it.type == KeyEventType.KeyUp && !it.nativeKeyEvent.isCanceled) app.noteUse()
+                false
+            }
+        ) {
             Column(Modifier.safeDrawingPadding().imePadding()) {
                 val s = app.shelf
                 if (app.error.isNotEmpty()) {

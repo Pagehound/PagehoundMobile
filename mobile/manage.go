@@ -44,6 +44,7 @@ func (c *Client) sendChange(f fields, observation bool) (receipt, error) {
 	body := encode(f)
 	var r *Reply
 	var err error
+	through := c.useSnapshot()
 	for range 2 {
 		r, err = c.request("/v1/change", body, "", "", 128<<10)
 		if err != offline {
@@ -53,6 +54,7 @@ func (c *Client) sendChange(f fields, observation bool) (receipt, error) {
 	if err == nil {
 		var header struct{ Revision *int64 }
 		if json.Unmarshal(r.Data, &header) == nil && header.Revision != nil && *header.Revision >= 0 && json.Unmarshal(r.Data, &result) == nil {
+			c.creditUse(through)
 			return result, nil
 		}
 		err = invalid
