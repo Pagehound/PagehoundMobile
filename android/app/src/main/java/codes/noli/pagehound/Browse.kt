@@ -283,7 +283,7 @@ private fun LibraryHeader(nav: BrowseState, p: Section) {
                     DestinationRow(categories, p.kind, choose)
                 } else {
                     Row(
-                        Modifier.clickable { menu = true }.heightIn(min = 48.dp),
+                        Modifier.clickable(role = Role.Button) { menu = true }.heightIn(min = 48.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -322,7 +322,7 @@ private fun LibrarySearch(nav: BrowseState, p: Section, filter: () -> Unit) {
             value = p.query,
             onValueChange = { p.query = it },
             modifier = Modifier.weight(1f),
-            placeholder = { Text("Search " + p.kind.lowercase()) },
+            label = { Text("Search " + p.kind.lowercase(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             singleLine = true,
             leadingIcon = { Icon(Icons.Default.Search, null) },
             trailingIcon = if (p.query.isEmpty()) null else {

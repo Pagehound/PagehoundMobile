@@ -483,10 +483,15 @@ internal fun Jobs(s: Shelf, visit: Section) {
         Box(Modifier.weight(1f)) { Heading("Activity") }
         Action("Refresh") { reload++ }
     }
+    // Measuring a single loading row would reset the saved position on return from a book.
+    val rows = jobs
+    if (rows == null) {
+        CircularProgressIndicator()
+        return
+    }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp), state = visit.jobScroll) {
-        if (jobs == null) item { CircularProgressIndicator() }
-        if (jobs?.isEmpty() == true) item { Text("No jobs yet. Open a book to request analysis.") }
-        items(jobs.orEmpty()) { j ->
+        if (rows.isEmpty()) item { Text("No jobs yet. Open a book to request analysis.") }
+        items(rows) { j ->
             val b = s.books[j.getString("Item")] ?: return@items
             val a = j.getString("Kind") == "align"
             val state = j.getString("State")
