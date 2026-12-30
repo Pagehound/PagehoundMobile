@@ -898,6 +898,22 @@ final class FlowTests: XCTestCase {
     capture("Home waveform")
   }
 
+  // A book with several jobs has one title. Older servers have no summary.
+  @MainActor func testActivityGroupsWork() {
+    let app = signIn()
+    tap(app.buttons["Activity"])
+    XCTAssertTrue(app.staticTexts["Read Along analysis"].firstMatch.waitForExistence(timeout: 8)
+      || app.buttons.matching(NSPredicate(format: "label CONTAINS 'Read Along analysis'")).firstMatch.exists)
+    capture("Activity by book")
+    let summary = app.descendants(matching: .any)
+      .matching(NSPredicate(format: "label BEGINSWITH 'Audiobook waveforms'")).firstMatch
+    if summary.exists {
+      XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == 'Bracken'")).count, 1)
+    }
+    tap(app.buttons["Bracken"].firstMatch)
+    XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 5))
+  }
+
   @MainActor func testPlayerReadingModes() {
     let app = signIn()
     tap(app.buttons["Bracken"].firstMatch)

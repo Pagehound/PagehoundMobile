@@ -26,6 +26,14 @@ final class WaveformTests: XCTestCase {
     XCTAssertEqual(WaveShape.marks([1], duration: 0, width: 100), [])
   }
 
+  // The web's shape for job progress, never for a recording.
+  func testDecoration() {
+    XCTAssertEqual(WaveShape.decoration.count, 96)
+    for (i, value) in [(0, 0.7194), (46, 0.9781), (95, 0.3857)] {
+      XCTAssertEqual(WaveShape.decoration[i], value, accuracy: 0.0001)
+    }
+  }
+
   func testAnswers() {
     XCTAssertEqual(WaveShape.parse(""), [])
     XCTAssertEqual(WaveShape.parse("[0.2,1]"), [])

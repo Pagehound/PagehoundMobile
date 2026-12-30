@@ -212,6 +212,8 @@ internal object Library {
     // Read only by a waveform that has nothing to draw yet.
     var waveChecks by mutableIntStateOf(0)
         private set
+
+    fun drawWaves() { waveChecks++ }
     var appearance by mutableStateOf(Appearance())
     var shelf by mutableStateOf<Shelf?>(null)
     var error by mutableStateOf("")

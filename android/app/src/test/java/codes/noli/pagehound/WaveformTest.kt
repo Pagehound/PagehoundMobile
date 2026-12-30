@@ -33,6 +33,28 @@ class WaveformTest {
         assertTrue(WaveShape.marks(listOf(1.0), 0.0, 100f, 8f, 3f).isEmpty())
     }
 
+    // The web's shape for job progress, never for a recording.
+    @Test
+    fun decoration() {
+        assertEquals(96, WaveShape.decoration.size)
+        for ((i, value) in listOf(0 to 0.7194, 46 to 0.9781, 95 to 0.3857)) assertEquals(value, WaveShape.decoration[i], .0001)
+    }
+
+    @Test
+    fun activity() {
+        val job = """{"ID":"%s","Item":"a","Ebook":"e%s","Kind":"align","State":"running","Refresh":true}"""
+        val jobs = listOf("1" to "1", "2" to "1", "3" to "2", "4" to "3", "5" to "4", "6" to "5")
+            .joinToString(",") { (id, book) -> job.format(id, book) }
+        val view = ActivityView(
+            """{"Summary":null,"Entries":[{"Key":"a","Item":"a","Jobs":[$jobs],"Wave":null,"Failures":null}],"Empty":"","Every":10}"""
+        )
+        assertNull(view.summary)
+        assertEquals(10, view.every)
+        assertEquals(listOf("e1", "e2", "e3", "e4"), view.refresh)
+        assertNull(view.entries.single().optJSONObject("Wave"))
+        assertEquals("No jobs yet.", ActivityView("""{"Summary":null,"Entries":[],"Empty":"No jobs yet.","Every":12}""").empty)
+    }
+
     @Test
     fun answers() {
         assertTrue(WaveShape.parse("").isEmpty())

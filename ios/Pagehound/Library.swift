@@ -434,7 +434,11 @@ final class Library: ObservableObject {
   @Published var appearance = Appearance()
   // Resigning active for a system overlay is not a trip to the background.
   private var foregroundScenes = Set<String>()
-  private var activeScenes = Set<String>()
+  private var activeScenes = Set<String>() {
+    didSet { if inFront == activeScenes.isEmpty { inFront.toggle() } }
+  }
+  // UIKit owns the windows, so SwiftUI's scenePhase stays inactive here.
+  @Published private(set) var inFront = false
   private var appearanceTimer: Timer?
   let audio = Audio()
   private let worker = DownloadWorker()
@@ -815,6 +819,13 @@ final class Library: ObservableObject {
     }
   }
 
+  var readingItem: String {
+    path.reversed().compactMap { route -> String? in
+      if case .reader(let id, _, _, _, _) = route { return id }
+      return nil
+    }.first ?? ""
+  }
+
   // The playback clock also drives this check when the phone is locked.
   func pollAccess(_ c: MobileClient) {
     guard client === c, !busy, grant == nil, checkingClient == nil,
@@ -823,10 +834,7 @@ final class Library: ObservableObject {
     checkingClient = c
     nextAccessCheck = .now + .seconds(30)
     let playing = audio.current
-    let reading = path.reversed().compactMap { route -> String? in
-      if case .reader(let id, _, _, _, _) = route { return id }
-      return nil
-    }.first ?? ""
+    let reading = readingItem
     DispatchQueue.global(qos: .utility).async {
       c.checkLibraryAccess(for: reading, playing: playing)
       DispatchQueue.main.async {

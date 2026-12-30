@@ -8,9 +8,11 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
+import kotlin.math.*
 import kotlinx.coroutines.*
 import org.json.JSONArray
 
@@ -30,6 +32,15 @@ internal object WaveShape {
         return Rect(Offset(i * pitch + (pitch - bar) / 2, (area - height) / 2), Size(bar, height))
     }
 
+    /** The web's drawing for job progress. It stands for no recording. */
+    val decoration = List(COUNT) { i ->
+        val x = i.toDouble() / COUNT
+        fun peak(center: Double, width: Double) = exp(-((x - center) / width).pow(2))
+        (3 + (25 * peak(.01, .039) + 8 * peak(.085, .043) + 27 * peak(.236, .048) + 6 * peak(.35, .032) +
+            30 * peak(.48, .06) + 7 * peak(.59, .034) + 20 * peak(.724, .05) + 8 * peak(.83, .035) +
+            27 * peak(.946, .05)) * (.88 + .12 * sin(x * 398))) / 33
+    }
+
     fun played(i: Int, progress: Double) = i.toDouble() / COUNT < progress
 
     /** Chapter marks that fit without touching. The start needs no mark. */
@@ -47,7 +58,7 @@ internal object WaveShape {
 }
 
 @Composable
-private fun waveHeights(book: Book): List<Double> =
+private fun waveHeights(book: Book, plain: (Boolean) -> Unit): List<Double> =
     key(app.clientEpoch, book.id, book.generation) {
         var heights by remember { mutableStateOf(emptyList<Double>()) }
         // The server can finish measuring while this is on screen. Ask again
@@ -59,21 +70,48 @@ private fun waveHeights(book: Book): List<Double> =
             val text = withContext(Dispatchers.IO) { c.waveform(book.id, book.generation) }
             if (app.client !== c) return@LaunchedEffect
             if (c.closed()) app.logout("Your session ended. Sign in again.")
-            else heights = WaveShape.parse(text)
+            else {
+                heights = WaveShape.parse(text)
+                plain(heights.isEmpty())
+            }
         }
         heights
     }
 
-/** A recording's measured loudness, and the seek control when [seek] is set. */
+private fun DrawScope.drawBars(heights: List<Double>, progress: Double, accent: Color, text: Color, top: Float = 0f) {
+    for (i in 0 until WaveShape.COUNT) {
+        val bar = WaveShape.bar(i, heights.getOrElse(i) { 0.0 }, size.width, size.height - top, 2.dp.toPx())
+        drawRoundRect(
+            if (WaveShape.played(i, progress)) accent else text.copy(alpha = WaveShape.MUTED),
+            bar.topLeft.copy(y = top + bar.top),
+            bar.size,
+            CornerRadius(bar.width / 2),
+        )
+    }
+}
+
+/** Library progress. The counts beside it are what a screen reader needs. */
+@Composable
+internal fun WaveMeter(progress: Double) {
+    val accent = colors.primary
+    val text = colors.onSurface
+    Canvas(Modifier.fillMaxWidth().height(32.dp)) { drawBars(WaveShape.decoration, progress, accent, text) }
+}
+
+/**
+ * A recording's measured loudness, and the seek control when [seek] is set.
+ * [plain] learns whether there was anything to draw.
+ */
 @Composable
 internal fun Wave(
     book: Book,
     seconds: Double,
     preview: (Double?) -> Unit = {},
+    plain: (Boolean) -> Unit = {},
     seek: ((Double) -> Unit)? = null,
 ) {
     var drag by remember(book.id) { mutableStateOf<Float?>(null) }
-    val heights = waveHeights(book)
+    val heights = waveHeights(book, plain)
     val progress =
         drag?.toDouble() ?: if (book.duration > 0) (seconds / book.duration).coerceIn(0.0, 1.0) else 0.0
     val accent = colors.primary
@@ -89,15 +127,7 @@ internal fun Wave(
             val area = size.height - top
             val line = 2.dp.toPx()
             if (size.width <= line || area <= 0) return@Canvas
-            for (i in 0 until WaveShape.COUNT) {
-                val bar = WaveShape.bar(i, heights.getOrElse(i) { 0.0 }, size.width, area, 2.dp.toPx())
-                drawRoundRect(
-                    if (WaveShape.played(i, progress)) accent else text.copy(alpha = WaveShape.MUTED),
-                    bar.topLeft.copy(y = top + bar.top),
-                    bar.size,
-                    CornerRadius(bar.width / 2),
-                )
-            }
+            drawBars(heights, progress, accent, text, top)
             if (seek == null) return@Canvas
             for (x in WaveShape.marks(chapters, book.duration, size.width, 8.dp.toPx(), 3.dp.toPx()))
                 drawCircle(text.copy(alpha = .55f), 1.5.dp.toPx(), Offset(x, 2.5.dp.toPx()))

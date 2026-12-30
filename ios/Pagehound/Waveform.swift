@@ -14,6 +14,19 @@ enum WaveShape {
     return CGRect(x: Double(i) * pitch + (pitch - bar) / 2, y: (area - height) / 2, width: bar, height: height)
   }
 
+  /// The web's drawing for job progress. It stands for no recording.
+  static let decoration: [Double] = {
+    let peaks: [(height: Double, center: Double, width: Double)] = [
+      (25, 0.01, 0.039), (8, 0.085, 0.043), (27, 0.236, 0.048), (6, 0.35, 0.032), (30, 0.48, 0.06),
+      (7, 0.59, 0.034), (20, 0.724, 0.05), (8, 0.83, 0.035), (27, 0.946, 0.05),
+    ]
+    return (0..<count).map { i in
+      let x = Double(i) / Double(count)
+      let sum = peaks.reduce(0.0) { $0 + $1.height * exp(-pow((x - $1.center) / $1.width, 2)) }
+      return (3 + sum * (0.88 + 0.12 * sin(x * 398))) / 33
+    }
+  }()
+
   static func played(_ i: Int, progress: Double) -> Bool { Double(i) / Double(count) < progress }
 
   /// Chapter marks that fit without touching. The start needs no mark.

@@ -27,6 +27,8 @@ The observations below use an isolated HTTPS server with invented titles, people
 
 Home and the player draw the server’s measured waveform for a recording, with the same bars as the web player. Shared tests cover the reduction, rejected answers, storage, offline use, late answers and arrival by catalog update. Both apps also ran the shared test values through the compiled client and drew *Bracken* from a Pagehound Server 0.1.3 container. The Android player replaced an even line with the finished waveform during playback. The mini-player, book cards and car screens have no waveform.
 
+Activity lists each book once and shows waveform progress on servers that report it. The player explains an even line. Both apps were taken through waiting, drawing, failed, many failures and ready against a server built from the release candidate, with states set in its test database. Older servers keep one row for each job and show no waveform status.
+
 ## Limits
 
 Test fixtures contain only invented media and readers. Device exports are explicit, user-owned copies. The apps do not import device libraries or derive timing. Network-dependent operations need an authenticated connection. For the offline lease, sign-out behavior and conflict choices see [Downloads](Guide.md#downloads).
