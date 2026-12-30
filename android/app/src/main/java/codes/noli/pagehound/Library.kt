@@ -1170,7 +1170,7 @@ internal object Library {
     fun analyze(book: Book, action: String, done: () -> Unit = {}) {
         if (!book.sameEdition(shelf?.books?.get(book.id))) return
         val job = book.job
-        perform(write = true, editions = listOf(book.id), done = done, reconcileOnFailure = true) {
+        perform(write = true, editions = listOf(book.id), done = done, failed = done, reconcileOnFailure = true) {
             it.analysisAction(book.id, action, job?.optString("ID").orEmpty(), job?.optLong("Revision") ?: 0)
         }
     }

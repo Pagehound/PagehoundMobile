@@ -199,9 +199,10 @@ func noteOf(t *testing.T, c *Client) waveNote {
 	t.Helper()
 	raw, err := c.WaveformNote("a", "genA", "", "a")
 	var n waveNote
-	if err != nil || json.Unmarshal([]byte(raw), &n) != nil {
+	if err != nil || json.Unmarshal([]byte(raw), &n) != nil || !n.Ready && n.Paths != c.WavePaths() {
 		t.Fatal(raw, err)
 	}
+	n.Paths = 0
 	return n
 }
 
@@ -373,55 +374,74 @@ func TestRetryWaveforms(t *testing.T) {
 	}
 }
 
-// A slow list from before the retry must not bring the old buttons back.
+// A slow list from before the retry must not bring the old failure back,
+// in Activity or under the player.
 func TestOldActivityAfterRetry(t *testing.T) {
-	for _, order := range []string{"list ends first", "retry ends first"} {
-		t.Run(order, func(t *testing.T) {
-			waves := `"ready":2,"total":7,"waiting":4,"failed":[{"item":"a"}]`
-			started, list, retry := make(chan string), make(chan bool), make(chan bool)
-			slow := true
-			c := statusClient(t, func(path, _ string) (*Reply, error) {
-				reply := `{` + statusJobs + `,"waveforms":{` + waves + `}}`
-				if slow {
-					started <- path
-					if path == "manage" {
-						<-retry
-						return ok(`{}`)
+	for _, order := range []string{"list ends first", "retry ends first", "asked during the retry"} {
+		for _, player := range []bool{false, true} {
+			t.Run(fmt.Sprint(order, player), func(t *testing.T) {
+				waves := `"ready":2,"total":7,"waiting":4,"failed":[{"item":"a"}]`
+				started, list, retry := make(chan string, 2), make(chan bool), make(chan bool)
+				slow := true
+				c := statusClient(t, func(path, _ string) (*Reply, error) {
+					reply := `{` + statusJobs + `,"waveforms":{` + waves + `}}`
+					if slow {
+						started <- path
+						if path == "manage" {
+							<-retry
+							return ok(`{}`)
+						}
+						<-list
 					}
-					<-list
+					return ok(reply)
+				})
+				ask := func() string {
+					if player {
+						raw, err := c.WaveformNote("a", "genA", "", "a")
+						if err != overtaken {
+							t.Error("kept an old reason", raw, err)
+						}
+						return raw
+					}
+					raw, err := c.Activity("", "")
+					if err != nil {
+						t.Error(err)
+					}
+					return raw
 				}
-				return ok(reply)
+				listed, sent := make(chan string, 1), make(chan error, 1)
+				if order != "asked during the retry" {
+					go func() { listed <- ask() }()
+					<-started
+				}
+				go func() { sent <- c.RetryWaveforms("a") }()
+				<-started
+				switch order {
+				case "list ends first":
+					close(list)
+					listed <- <-listed
+					close(retry)
+				case "retry ends first":
+					close(retry)
+					sent <- <-sent
+					close(list)
+				default:
+					listed <- ask() // answered without a request
+					close(retry)
+				}
+				if raw, err := <-listed, <-sent; raw != "" || err != nil {
+					t.Fatal("published an old list", raw, err)
+				}
+				slow = false
+				waves = `"ready":2,"total":7,"waiting":5,"retrying":["a"]`
+				if got := entries(viewOf(t, c)); got != "a=Waiting to start!+m4b+align g=Waveform ready+mp3" {
+					t.Fatal(got)
+				}
+				if n := noteOf(t, c); n.Text != "Waveform waiting its turn." || !n.Poll {
+					t.Fatal(n)
+				}
 			})
-			listed, sent := make(chan string), make(chan error)
-			go func() { raw, _ := c.Activity("", ""); listed <- raw }()
-			<-started
-			go func() { sent <- c.RetryWaveforms("a") }()
-			<-started
-			var raw string
-			if order == "list ends first" {
-				close(list)
-				raw = <-listed
-				close(retry)
-				if err := <-sent; err != nil {
-					t.Fatal(err)
-				}
-			} else {
-				close(retry)
-				if err := <-sent; err != nil {
-					t.Fatal(err)
-				}
-				close(list)
-				raw = <-listed
-			}
-			if raw != "" {
-				t.Fatal("published an old list", raw)
-			}
-			slow = false
-			waves = `"ready":2,"total":7,"waiting":5,"retrying":["a"]`
-			if got := entries(viewOf(t, c)); got != "a=Waiting to start!+m4b+align g=Waveform ready+mp3" {
-				t.Fatal(got)
-			}
-		})
+		}
 	}
 }
 

@@ -92,7 +92,8 @@ type activityView struct {
 	Summary *waveSummary
 	Entries []activityEntry
 	Empty   string
-	Every   int // seconds until the next refresh, or 0
+	Every   int   // seconds until the next refresh, or 0
+	Paths   int64 // WavePaths when this was built
 }
 
 func hoursText(seconds float64) string {
@@ -250,11 +251,10 @@ func (c *Client) fetchActivity() ([]activity, *waveStatus, error) {
 		}
 		return jobs, nil, nil
 	}
+	seen := map[string]bool{}
 	for _, j := range res.Jobs {
-		if slices.ContainsFunc(jobs, func(other activity) bool { return other.ID == j.ID }) {
-			continue
-		}
-		if b := c.shelf.find(j.Item); b != nil && keyPattern.MatchString(j.ID) && (j.Ebook == "" || b.Pair == j.Ebook) {
+		if b := c.shelf.find(j.Item); b != nil && !seen[j.ID] && keyPattern.MatchString(j.ID) && (j.Ebook == "" || b.Pair == j.Ebook) {
+			seen[j.ID] = true
 			j.Refresh = j.refreshJob(b)
 			jobs = append(jobs, j)
 		}
@@ -268,7 +268,10 @@ func (c *Client) fetchActivity() ([]activity, *waveStatus, error) {
 // Activity lists each book once, with all its work under one title. An
 // empty answer was overtaken by a retry. Ask again and keep what is shown.
 func (c *Client) Activity(reading, playing string) (string, error) {
-	retries := c.waveRetries.Load()
+	retries, clear := c.retryRound()
+	if !clear {
+		return "", nil
+	}
 	jobs, w, err := c.fetchActivity()
 	if err != nil {
 		return "", err
@@ -297,9 +300,10 @@ func (c *Client) Activity(reading, playing string) (string, error) {
 	if c.AccessChanged() {
 		return "", denied
 	}
-	if now := c.waveRetries.Load(); now != retries || now%2 != 0 {
+	if now, _ := c.retryRound(); now != retries {
 		return "", nil
 	}
+	v.Paths = c.WavePaths()
 	v.Summary = w.summary()
 	v.Entries = c.activityEntries(jobs, w, known, time.Now())
 	if len(v.Entries) == 0 && w.Waiting <= 0 {
@@ -391,7 +395,17 @@ type waveNote struct {
 	Ready      bool
 	Text       string
 	Link, Poll bool
+	Paths      int64 // WavePaths when this was built
 }
+
+// The number changes when a retry starts and again when it ends. A list
+// that overlaps one may still show the failure.
+func (c *Client) retryRound() (round int64, clear bool) {
+	round = c.waveRetries.Load()
+	return round, round%2 == 0
+}
+
+var overtaken = errors.New("Pagehound is updating this waveform.")
 
 // WaveformNote says why the player has an even line. An error means nothing
 // new is known, so keep what is shown and ask again.
@@ -409,12 +423,17 @@ func (c *Client) WaveformNote(id, generation, reading, playing string) (string, 
 	if b.wavePath() != "" {
 		return encode(waveNote{Ready: true}), nil
 	}
+	retries, clear := c.retryRound()
+	if !clear {
+		return "", overtaken
+	}
+	paths := c.WavePaths()
 	_, w, err := c.fetchActivity()
 	if err != nil {
 		return "", err
 	}
 	if w == nil {
-		return encode(waveNote{}), nil
+		return encode(waveNote{Paths: paths}), nil
 	}
 	n := waveNote{}
 	switch {
@@ -426,6 +445,7 @@ func (c *Client) WaveformNote(id, generation, reading, playing string) (string, 
 		n = waveNote{Text: "Couldn’t draw this book’s waveform.", Link: true}
 	default:
 		known := c.catchUp(w, reading, playing)
+		paths = c.WavePaths()
 		if c.Closed() {
 			return "", expired
 		}
@@ -439,13 +459,17 @@ func (c *Client) WaveformNote(id, generation, reading, playing string) (string, 
 			return encode(waveNote{Ready: true}), nil
 		}
 		n.Poll = w.moving()
-		if w.Waiting > 0 && known {
+		if w.Waiting > 0 && known || slices.Contains(w.Retrying, id) {
 			n.Text, n.Link = "Waveform waiting its turn.", true
 			if w.Resting {
 				n.Text = "Waveform waiting for your server’s analysis hours."
 			}
 		}
 	}
+	if now, _ := c.retryRound(); now != retries {
+		return "", overtaken
+	}
+	n.Paths = paths
 	return encode(n), nil
 }
 

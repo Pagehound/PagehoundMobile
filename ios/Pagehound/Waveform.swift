@@ -82,6 +82,7 @@ struct ActivityView: Decodable {
   let Entries: [Entry]
   let Empty: String
   let Every: Int
+  let Paths: Int64
   var refresh: [String] {
     var ids: [String] = []
     for job in Entries.flatMap(\.Jobs) where job.Refresh && !ids.contains(job.Ebook) { ids.append(job.Ebook) }
@@ -93,4 +94,5 @@ struct WaveNoteText: Decodable, Equatable {
   let Ready: Bool
   let Text: String
   let Link, Poll: Bool
+  let Paths: Int64
 }

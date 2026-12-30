@@ -70,10 +70,6 @@ struct Activity: View {
           return value
         }.value
         guard app.client === c, !Task.isCancelled, !app.recheckAccess(c) else { return }
-        if c.wavePaths() != paths {
-          paths = c.wavePaths()
-          app.waveChecks.send()  // Home stays mounted under this screen
-        }
         if text.isEmpty {
           try await Task.sleep(for: .seconds(1))
           continue
@@ -83,6 +79,10 @@ struct Activity: View {
         if text != shown {
           view = try JSONDecoder().decode(ActivityView.self, from: Data(text.utf8))
           shown = text
+        }
+        if let built = view?.Paths, built != paths {
+          paths = built
+          app.waveChecks.send()  // Home stays mounted under this screen
         }
         view?.refresh.forEach { app.poll($0) }
         guard let every = view?.Every, every > 0 else { return }
@@ -276,7 +276,6 @@ struct WaveNote: View {
         return
       }
       if app.recheckAccess(c) { return }
-      paths = c.wavePaths()
       if let text, let next = try? JSONDecoder().decode(WaveNoteText.self, from: Data(text.utf8)) {
         if next.Ready {
           note = nil
@@ -291,6 +290,7 @@ struct WaveNote: View {
           note = next
         }
         poll = next.Poll
+        paths = next.Paths
       }
       guard poll, (try? await Task.sleep(for: .seconds(10))) != nil else { return }
     }

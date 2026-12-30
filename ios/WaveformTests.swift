@@ -38,18 +38,19 @@ final class WaveformTests: XCTestCase {
     let jobs = [("1", "1"), ("2", "1"), ("3", "2"), ("4", "3"), ("5", "4"), ("6", "5")].map {
       #"{"ID":"\#($0.0)","Item":"a","Ebook":"e\#($0.1)","Kind":"align","State":"running","Cause":"","Progress":3,"Revision":null,"Expired":false,"Refresh":true}"#
     }.joined(separator: ",")
-    let text = #"{"Summary":{"Ready":"0 of 2 ready","Detail":"2 left to draw","Meter":0},"Entries":[{"Key":"a","Item":"a","Jobs":[\#(jobs)],"Wave":{"Heading":"Waveform","Label":"Drawing now","Text":"","Retry":false,"First":true},"Failures":null},{"Key":"failures","Item":"","Jobs":[],"Wave":null,"Failures":{"Title":"4 books","Text":"","Items":["b"],"Retry":true}}],"Empty":"","Every":10}"#
+    let text = #"{"Summary":{"Ready":"0 of 2 ready","Detail":"2 left to draw","Meter":0},"Entries":[{"Key":"a","Item":"a","Jobs":[\#(jobs)],"Wave":{"Heading":"Waveform","Label":"Drawing now","Text":"","Retry":false,"First":true},"Failures":null},{"Key":"failures","Item":"","Jobs":[],"Wave":null,"Failures":{"Title":"4 books","Text":"","Items":["b"],"Retry":true}}],"Empty":"","Every":10,"Paths":4}"#
     let view = try JSONDecoder().decode(ActivityView.self, from: Data(text.utf8))
     XCTAssertEqual(view.refresh, ["e1", "e2", "e3", "e4"])
     XCTAssertEqual(view.Summary?.Meter, 0)
     XCTAssertEqual(view.Every, 10)
+    XCTAssertEqual(view.Paths, 4)
     XCTAssertEqual(view.Entries.map(\.id), ["a", "failures"])
     XCTAssertEqual(view.Entries[1].Failures?.Items, ["b"])
     let empty = try JSONDecoder().decode(
-      ActivityView.self, from: Data(#"{"Summary":null,"Entries":[],"Empty":"No jobs yet.","Every":12}"#.utf8))
+      ActivityView.self, from: Data(#"{"Summary":null,"Entries":[],"Empty":"No jobs yet.","Every":12,"Paths":0}"#.utf8))
     XCTAssertNil(empty.Summary)
     let note = try JSONDecoder().decode(
-      WaveNoteText.self, from: Data(#"{"Ready":false,"Text":"Waveform waiting its turn.","Link":true,"Poll":true}"#.utf8))
+      WaveNoteText.self, from: Data(#"{"Ready":false,"Text":"Waveform waiting its turn.","Link":true,"Poll":true,"Paths":2}"#.utf8))
     XCTAssertTrue(note.Link && note.Poll && !note.Ready)
   }
 

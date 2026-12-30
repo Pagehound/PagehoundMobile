@@ -27,14 +27,14 @@ internal class ActivityView(text: String) {
     val entries = raw.list("Entries")
     val empty: String = raw.optString("Empty")
     val every = raw.optInt("Every")
+    val paths = raw.optLong("Paths")
     val refresh = entries.flatMap { it.list("Jobs") }
         .filter { it.optBoolean("Refresh") }.map { it.getString("Ebook") }.distinct().take(4)
 }
 
 // Wait for the next refresh. A waveform that arrives by a catalog check is
 // worth one more look even when nothing is polled.
-private suspend fun pause(c: Client, seconds: Int) {
-    val seen = c.wavePaths()
+private suspend fun pause(c: Client, seconds: Int, seen: Long) {
     val arrival: suspend CoroutineScope.() -> Unit = {
         snapshotFlow { app.waveChecks }.first { c.wavePaths() != seen }
     }
@@ -86,7 +86,7 @@ internal fun Jobs(s: Shelf, visit: Section) {
                     return@repeatOnLifecycle
                 }
                 view?.refresh?.forEach { id -> app.perform { it.poll(id) } }
-                pause(c, view?.every ?: 0)
+                pause(c, view?.every ?: 0, view?.paths ?: 0)
             }
         }
     }
@@ -249,6 +249,7 @@ internal fun WaveNote(book: Book) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 var poll = true
+                var seen = c.wavePaths()
                 try {
                     val playing = app.current
                     val next = JSONObject(withContext(Dispatchers.IO) {
@@ -262,12 +263,13 @@ internal fun WaveNote(book: Book) {
                     }
                     if (next.toString() != note?.toString()) note = next
                     poll = next.getBoolean("Poll")
+                    seen = next.getLong("Paths")
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     if (!usable(c)) return@repeatOnLifecycle
                 }
-                pause(c, if (poll) 10 else 0)
+                pause(c, if (poll) 10 else 0, seen)
             }
         }
     }
