@@ -26,16 +26,18 @@ func (c *Client) RelatedScoped(id, branch, scope string) string {
 	if b == nil {
 		return "[]"
 	}
-	if b.Kind == "audio" && s.find(b.Pair) != nil {
-		b = s.find(b.Pair)
+	pair := s.browseCompanion(b)
+	if b.Kind == "audio" && pair != nil {
+		b, pair = pair, b
 	}
-	seen := map[string]bool{b.ID: true, b.Pair: true}
+	seen := map[string]bool{}
 	rows := []shelfRow{}
 	var series, authors, genres []shelfRow
-	for _, ed := range []*edition{b, s.find(b.Pair)} {
+	for _, ed := range []*edition{b, pair} {
 		if ed == nil {
 			continue
 		}
+		seen[ed.ID] = true
 		for _, v := range ed.SeriesList {
 			series = append(series, shelfRow{Kind: "Series", Group: v.key(), Name: v.Name, Heading: "More in " + v.Name})
 		}

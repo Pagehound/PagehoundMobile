@@ -8,6 +8,76 @@ import (
 	"testing"
 )
 
+func TestTileFormatsFollowVisibleEditions(t *testing.T) {
+	c := new(Client)
+	testShelf(c)
+	s := &c.shelf
+	s.Download = false // A stream-only account can still see both editions.
+	e, a := s.find("e"), s.find("a")
+	e.Library, e.Visibility = "mine", "private"
+	a.Library, a.Visibility = "house", "shared"
+	check := func(branch, scope, id string, ebook, audio bool) {
+		t.Helper()
+		var rows []tile
+		if err := json.Unmarshal([]byte(c.BrowseScoped("Books", "", "", "", "", "", branch, scope)), &rows); err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].ID != id || rows[0].HasEbook != ebook || rows[0].HasAudio != audio {
+			t.Fatalf("formats in %q / %q: %+v", branch, scope, rows)
+		}
+	}
+	check("", "", "e", true, true)
+	check("", "private", "e", true, false)
+	check("", "shared", "a", false, true)
+	check("mine", "", "e", true, false)
+	check("house", "", "a", false, true)
+
+	// A one-way link in an older saved catalog must not group two cards.
+	e.Pair = ""
+	rows := s.browse("Books", "", "", "", "", "", "")
+	if len(rows) != 2 {
+		t.Fatal(rows)
+	}
+	for _, row := range rows {
+		if row.HasEbook != (row.ID == "e") || row.HasAudio != (row.ID == "a") {
+			t.Fatal(row)
+		}
+	}
+	var related []shelfRow
+	if err := json.Unmarshal([]byte(c.Related("a")), &related); err != nil {
+		t.Fatal(err)
+	}
+	if len(related) != 1 || len(related[0].Books) != 1 || related[0].Books[0].ID != "e" {
+		t.Fatal("one-way link recommended the open audiobook", related)
+	}
+}
+
+func TestTileFormatsAfterCollapsingCopies(t *testing.T) {
+	c := new(Client)
+	testShelf(c)
+	s := &c.shelf
+	s.PrivateLibrariesV1 = true
+	// Two ebooks paired to copies of one recording. All books keeps the
+	// private recording. Only its actual partner should show headphones.
+	s.Items = append(s.Items,
+		edition{ID: "copy", Kind: "audio", Generation: "genA", Pair: "other", Visibility: "private"},
+		edition{ID: "other", Kind: "epub", Generation: "other", Pair: "copy"})
+	s.byID["copy"], s.byID["other"] = 2, 3
+	for _, id := range []string{"e", "other"} {
+		var related []shelfRow
+		if err := json.Unmarshal([]byte(c.RelatedScoped(id, "", "")), &related); err != nil {
+			t.Fatal(err)
+		}
+		if len(related) != 1 || len(related[0].Books) != 1 {
+			t.Fatal(related)
+		}
+		row := related[0].Books[0]
+		if row.ID == id || !row.HasEbook || row.HasAudio != (row.ID == "other") {
+			t.Fatal(row)
+		}
+	}
+}
+
 func TestGroupedSnapshot(t *testing.T) {
 	serial := 0
 	c := testClient(t, func(path, body, token, span, tag string) (*Reply, error) {
@@ -57,6 +127,9 @@ func TestGroupedSnapshot(t *testing.T) {
 			t.Fatal("missing filtered directory", kind)
 		}
 		for _, group := range groups {
+			if group.HasEbook || group.HasAudio {
+				t.Fatal("directory advertised a format", group)
+			}
 			members := c.shelf.browse(kind, group.ID, "shore", "audio", "finished", "", "two")
 			if len(members) != group.Count || group.Count != 1 || members[0].ID != "e" {
 				t.Fatal("filtered stack", group)

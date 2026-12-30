@@ -377,6 +377,33 @@ final class FlowTests: XCTestCase {
     tap(app.buttons[title].firstMatch)
   }
 
+  @MainActor func testBookFormats() {
+    let app = signIn()
+    func check(_ title: String, _ formats: String) {
+      let card = app.buttons[title].firstMatch
+      XCTAssertTrue(card.waitForExistence(timeout: 6))
+      let value = card.value as? String ?? ""
+      XCTAssertEqual(value.components(separatedBy: ", ").first, formats, title)
+    }
+    tap(app.buttons["Library"])
+    check("Birch Road", "Ebook")
+    check("Bracken", "Ebook and audiobook")
+    capture("Book formats")
+    libraryOption("Show list", in: app)
+    check("Bracken", "Ebook and audiobook")
+    capture("List formats")
+    let search = app.textFields["Search books"]
+    tap(search)
+    search.typeText("Signals")
+    check("Signals", "Audiobook")
+    capture("Audiobook search")
+    tap(app.buttons["Clear search"])
+    tap(app.buttons["Birch Road"].firstMatch)
+    check("Bracken", "Ebook and audiobook")
+    app.swipeUp()
+    capture("Related formats")
+  }
+
   @MainActor func testCoverScroll() {
     let app = signIn()
     func library() {

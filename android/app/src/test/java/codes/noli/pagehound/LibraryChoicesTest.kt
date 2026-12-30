@@ -6,6 +6,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LibraryChoicesTest {
+    @Test
+    fun cardFormatsDescribeOnlyTheProjectedEditions() {
+        val tile = JSONObject().put("Pair", "hidden").put("HasEbook", true).put("HasAudio", false)
+        assertEquals("Ebook", BookFormats(tile).label)
+        tile.put("HasAudio", true)
+        assertEquals("Ebook and audiobook", BookFormats(tile).label)
+        tile.put("HasEbook", false)
+        assertEquals("Audiobook", BookFormats(tile).label)
+        assertEquals("", BookFormats(JSONObject()).label)
+    }
+
     private val mine = JSONObject("""{"ID":"my","Name":"Private","Visibility":"private"}""")
     private val family = JSONObject("""{"ID":"one","Name":"Home","Visibility":"shared"}""")
     private val second = JSONObject("""{"ID":"two","Name":"School","Visibility":"shared"}""")

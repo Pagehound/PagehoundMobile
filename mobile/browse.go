@@ -12,6 +12,7 @@ import (
 
 type tile struct {
 	ID, Name, Number, Status, RecentID string
+	HasEbook, HasAudio                 bool
 	Covers                             []string
 	Count                              int
 	Shared                             bool
@@ -55,6 +56,17 @@ func (c *Client) BrowseScoped(kind, group, search, format, state, order, branch,
 	s, _ := c.shelf.project(branch, scope)
 	return encode(s.browse(kind, group, search, format, state, order, ""))
 }
+
+// A saved copy can outlive its companion or a pairing change. Group editions
+// only when they still point to each other in the projected catalog.
+func (s *library) browseCompanion(b *edition) *edition {
+	pair := s.find(b.Pair)
+	if pair == nil || pair.Pair != b.ID || pair.Kind == b.Kind {
+		return nil
+	}
+	return pair
+}
+
 func (s *library) browse(kind, group, search, format, state, order, branch string) []tile {
 	needle := fold(search)
 	if kind == "Genres" {
@@ -95,10 +107,10 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 	out := []tile{}
 	for i := range s.Items {
 		b := &s.Items[i]
-		if b.Kind == "audio" && b.Pair != "" {
+		pair := s.browseCompanion(b)
+		if b.Kind == "audio" && pair != nil {
 			continue
 		}
-		pair := s.find(b.Pair)
 		if format == "missing_epub" || format == "missing_audio" {
 			if pair != nil || format == "missing_"+b.Kind {
 				continue
@@ -127,6 +139,8 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 			if ed == nil {
 				continue
 			}
+			row.HasEbook = row.HasEbook || ed.Kind == "epub"
+			row.HasAudio = row.HasAudio || ed.Kind == "audio"
 			p := ed.Place
 			lastOpened = max(lastOpened, p.Updated)
 			active := !p.Finished && (p.Seconds > 0 || p.Paragraph > 0 || p.Spine != nil && *p.Spine > 0)

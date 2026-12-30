@@ -636,6 +636,7 @@ private struct RelatedBooks: View {
           LazyHStack(alignment: .top, spacing: 16) {
             ArtworkTiles(rows: row.Books) { tile in
               if let other = s.book(tile.ID) {
+                let detail = tile.Number.isEmpty ? other.byline : "Book " + tile.Number
                 Button {
                   app.path.append(.detail(other.id, s.filters))
                 } label: {
@@ -644,12 +645,10 @@ private struct RelatedBooks: View {
                       .padding(.bottom, 4)
                     Text(other.Title).font(.heading(17)).lineLimit(2).multilineTextAlignment(
                       .leading)
-                    Text(tile.Number.isEmpty ? other.byline : "Book " + tile.Number)
-                      .font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                      .multilineTextAlignment(.leading)
+                    BookByline(tile: tile, text: detail, compact: true)
                   }.frame(width: min(width, 176), alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(other.Title)
-                  .accessibilityValue(tile.Number.isEmpty ? other.byline : "Book " + tile.Number)
+                  .accessibilityValue([tile.formats, detail].filter { !$0.isEmpty }.joined(separator: ", "))
               }
             }
           }

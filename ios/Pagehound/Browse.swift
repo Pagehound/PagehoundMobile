@@ -6,7 +6,52 @@ struct Tile: Decodable, Identifiable {
   let Covers: [String]?
   let Count: Int
   let Shared: Bool
+  let HasEbook, HasAudio: Bool
   var id: String { self.ID }
+
+  var formats: String {
+    if HasEbook && HasAudio { return "Ebook and audiobook" }
+    if HasEbook { return "Ebook" }
+    return HasAudio ? "Audiobook" : ""
+  }
+}
+
+struct BookByline: View {
+  let tile: Tile
+  let text: String
+  var compact = false
+  @Environment(\.palette) private var palette
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @ScaledMetric(relativeTo: .subheadline) private var side: CGFloat = 16
+  @ScaledMetric(relativeTo: .subheadline) private var lineHeight: CGFloat = 20
+  @ScaledMetric(relativeTo: .footnote) private var compactHeight: CGFloat = 17
+
+  var body: some View {
+    let stacked = typeSize >= .xxxLarge
+    let layout = stacked
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(alignment: .top, spacing: 6))
+    layout {
+      if tile.HasEbook || tile.HasAudio {
+        HStack(spacing: 4) {
+          if tile.HasEbook { mark("read_book") }
+          if tile.HasAudio { mark("headphones") }
+        }
+        .frame(height: stacked ? nil : (compact ? compactHeight : lineHeight))
+        .fixedSize()
+        .accessibilityHidden(true)
+      }
+      if !text.isEmpty {
+        Text(text).font(compact ? .footnote : .subheadline)
+          .lineLimit(2).multilineTextAlignment(.leading)
+      }
+    }.foregroundStyle(palette.ink.opacity(0.72))
+  }
+
+  private func mark(_ name: String) -> some View {
+    Image(decorative: name).renderingMode(.template).resizable()
+      .frame(width: min(side, 24), height: min(side, 24))
+  }
 }
 // Keep SwiftUI's stable tile IDs without allocating an enumerated copy of
 // a large library each time the view updates.
@@ -751,14 +796,11 @@ private struct BookRow: View {
       Text((item.Number.isEmpty ? "" : item.Number + ". ") + item.Name).font(.heading(19))
         .lineLimit(2)
       if let b {
-        Text(b.byline).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+        BookByline(tile: item, text: b.byline)
         if item.Status == "Finished" && filters.status != "continue" {
           Text("Finished").font(.footnote).foregroundStyle(.secondary)
         } else if let last = s.book(item.RecentID) {
           Text(last.location).font(.footnote).monospacedDigit().foregroundStyle(palette.spruce)
-        } else if s.book(b.Pair) != nil {
-          Text("Both formats")
-            .font(.footnote).foregroundStyle(.secondary)
         }
       } else {
         Text(
@@ -768,6 +810,12 @@ private struct BookRow: View {
     }
     .multilineTextAlignment(centered ? .center : .leading)
     .frame(maxWidth: .infinity, alignment: centered ? .center : .leading)
+  }
+  private var spokenDetail: String {
+    guard let b else { return "\(item.Count) books" }
+    let progress = item.Status == "Finished" && filters.status != "continue"
+      ? item.Status : s.book(item.RecentID)?.location ?? item.Status
+    return [item.formats, b.byline, progress].filter { !$0.isEmpty }.joined(separator: ", ")
   }
   var body: some View {
     Button {
@@ -794,9 +842,6 @@ private struct BookRow: View {
           info
         }.contentShape(Rectangle())
       }
-    }.buttonStyle(.plain).accessibilityLabel(item.Name).accessibilityValue(
-      directory ? "\(item.Count) books" :
-        item.Status == "Finished" && filters.status != "continue" ? item.Status :
-          s.book(item.RecentID)?.location ?? item.Status)
+    }.buttonStyle(.plain).accessibilityLabel(item.Name).accessibilityValue(spokenDetail)
   }
 }

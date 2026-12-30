@@ -21,6 +21,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -475,8 +476,63 @@ private fun GroupArt(s: Shelf, row: JSONObject, author: Boolean, modifier: Modif
     }
 }
 
+internal class BookFormats(tile: JSONObject) {
+    val ebook = tile.optBoolean("HasEbook")
+    val audio = tile.optBoolean("HasAudio")
+    val label = when {
+        ebook && audio -> "Ebook and audiobook"
+        ebook -> "Ebook"
+        audio -> "Audiobook"
+        else -> ""
+    }
+}
+
+private fun Modifier.bookFormats(formats: BookFormats?): Modifier =
+    if (formats == null || formats.label.isEmpty()) this
+    else semantics { stateDescription = formats.label }
+
+// A card already has a title, even while its cover uses fallback lettering.
 @Composable
-private fun TextPair(name: String, info: String, centered: Boolean = false) {
+private fun CardCover(book: Book, modifier: Modifier) {
+    Cover(book, modifier.clearAndSetSemantics {})
+}
+
+@Composable
+internal fun BookByline(formats: BookFormats, text: String) {
+    val tint = colors.onSurface.copy(alpha = .72f)
+    val density = LocalDensity.current
+    val stacked = density.fontScale > 1.35f
+    val size = with(density) { 16.sp.toDp().coerceAtMost(24.dp) }
+    val marks: @Composable () -> Unit = {
+        Row(
+            Modifier.height(if (stacked) size else with(density) { 18.sp.toDp() }),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (formats.ebook) Icon(painterResource(R.drawable.read_book), null, Modifier.size(size), tint)
+            if (formats.audio) Icon(painterResource(R.drawable.headphones), null, Modifier.size(size), tint)
+        }
+    }
+    val byline: @Composable () -> Unit = {
+        if (text.isNotBlank())
+            Text(text, fontSize = 14.sp, lineHeight = 18.sp, color = tint,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+    if (formats.label.isEmpty()) byline()
+    else if (stacked)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            marks()
+            byline()
+        }
+    else
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            marks()
+            byline()
+        }
+}
+
+@Composable
+private fun TextPair(name: String, info: String, centered: Boolean = false, formats: BookFormats? = null) {
     val textWidth = if (centered) Modifier.fillMaxWidth() else Modifier
     val align = if (centered) TextAlign.Center else TextAlign.Start
     Text(
@@ -489,7 +545,8 @@ private fun TextPair(name: String, info: String, centered: Boolean = false) {
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
     )
-    if (info.isNotEmpty())
+    if (formats != null) BookByline(formats, info)
+    else if (info.isNotEmpty())
         Text(
             info,
             modifier = textWidth,
@@ -507,6 +564,7 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
     val directory = p.group.isEmpty() && p.kind != "Books"
     val id = row.getString("ID")
     val book = if (directory) null else s.books[id] ?: return
+    val formats = if (directory) null else BookFormats(row)
     val total = row.optInt("Count")
     val number = row.optString("Number")
     val title = (if (number.isBlank()) "" else "$number. ") + row.getString("Name")
@@ -516,7 +574,7 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
                 "$total " +
                 if (total == 1) "book" else "books")
     val content: @Composable () -> Unit = {
-        TextPair(title, info, centered = directory && !list)
+        TextPair(title, info, centered = directory && !list, formats = formats)
         if (book != null) {
             val status = row.optString("Status")
             val caption =
@@ -524,15 +582,13 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
                     p.continuing -> (s.books[row.optString("RecentID")] ?: book).location
                     status == "Finished" -> status
                     status == "In progress" -> (s.books[row.optString("RecentID")] ?: book).location
-                    book.pair in s.books -> "Both formats"
-                    list -> if (book.audio) "Audiobook" else "Ebook"
                     else -> ""
                 }
             if (caption.isNotEmpty()) Text(caption, fontSize = 13.sp, color = colors.primary)
         }
     }
     val base =
-        Modifier.fillMaxWidth().clickable {
+        Modifier.fillMaxWidth().bookFormats(formats).clickable {
             if (book != null) app.open(book)
             else
                 app.browser.push(
@@ -549,7 +605,7 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (book != null) Cover(book, Modifier.width(60.dp))
+            if (book != null) CardCover(book, Modifier.width(60.dp))
             else GroupArt(s, row, p.kind == "Authors", Modifier.width(78.dp))
             Column(Modifier.weight(1f)) { content() }
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
@@ -561,7 +617,7 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
                     Modifier.fillMaxWidth().aspectRatio(2f / 3f),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
-                    Cover(book, Modifier.fillMaxWidth())
+                    CardCover(book, Modifier.fillMaxWidth())
                 }
             else GroupArt(s, row, p.kind == "Authors", Modifier.fillMaxWidth())
             content()
@@ -879,16 +935,18 @@ internal fun Browser(catalog: Shelf) {
                         items(minOf(8, active.size - 1)) { i ->
                             val r = active[i + 1]
                             val b = s.books[r.getString("ID")] ?: return@items
+                            val formats = BookFormats(r)
                             Row(
-                                Modifier.width(232.dp).clickable { app.open(b) },
+                                Modifier.width(232.dp).bookFormats(formats)
+                                    .clickable { app.open(b) },
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(Modifier.size(64.dp, 96.dp), contentAlignment = Alignment.BottomCenter) {
-                                    Cover(b, Modifier.fillMaxWidth())
+                                    CardCover(b, Modifier.fillMaxWidth())
                                 }
                                 Column {
-                                    TextPair(b.title, b.author)
+                                    TextPair(b.title, b.author, formats = formats)
                                     val edition = s.books[r.optString("RecentID")] ?: b
                                     Hint(
                                         if (edition.audio)

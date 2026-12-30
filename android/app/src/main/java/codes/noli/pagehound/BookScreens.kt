@@ -254,12 +254,13 @@ private fun RelatedRow(row: JSONObject, s: Shelf) {
                 s.books[tile.getString("ID")]?.let { book ->
                     val number = tile.getString("Number")
                     val detail = if (number.isEmpty()) book.author else "Book " + number
+                    val formats = BookFormats(tile)
                     Column(
                         Modifier.width(116.dp)
                             .clickable { app.open(book, related = true) }
                             .clearAndSetSemantics {
                                 contentDescription =
-                                    listOf(book.title, detail)
+                                    listOf(book.title, formats.label, detail)
                                         .filter { it.isNotBlank() }
                                         .joinToString()
                                 role = Role.Button
@@ -282,13 +283,7 @@ private fun RelatedRow(row: JSONObject, s: Shelf) {
                             overflow = TextOverflow.Ellipsis,
                             lineHeight = 22.sp,
                         )
-                        Text(
-                            detail,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        BookByline(formats, detail)
                     }
                 }
             }

@@ -78,6 +78,17 @@ func TestIsolatedDownloads(t *testing.T) {
 	if s.Books[e.ID].Book.ID == "" || s.Books[a.ID].Book.ID != "" || len(s.Maps) != 0 {
 		t.Fatal(c.Downloads(e.ID))
 	}
+	// Only the EPUB has been saved so far, despite the online pairing.
+	c.Close()
+	saved, err := OpenDownloads(dir)
+	check(err)
+	rows := saved.shelf.browse("Books", "", "Bracken", "", "", "", "")
+	saved.Close()
+	if len(rows) != 1 || !rows[0].HasEbook || rows[0].HasAudio {
+		t.Fatal("offline formats", rows)
+	}
+	c = open("reader")
+	s = c.cache.Load()
 	check(c.Download(a.ID, true))
 	pump(t, c, false, false, false)
 	if s.Books[a.ID].Book.ID == "" || len(s.Maps) != 0 {
