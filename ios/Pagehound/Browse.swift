@@ -27,6 +27,7 @@ private struct TileOffsets: RandomAccessCollection {
 
 struct ArtworkTiles<Content: View>: View {
   @EnvironmentObject private var app: Library
+  @Environment(\.browseFilters) private var filters
   @State private var window = ArtworkWindow()
   let rows: [Tile]
   var kind = "Books"
@@ -71,7 +72,7 @@ struct ArtworkTiles<Content: View>: View {
       } else {
         let ids = kind == "Books" ? [tile.ID] : (tile.Covers ?? [])
         for id in ids.prefix(3) {
-          if let b = shelf.book(id) { assets.append(Artwork(b, in: shelf)) }
+          if let b = shelf.book(id) { assets.append(Artwork(b, in: shelf, filters: filters)) }
         }
       }
     }
@@ -100,31 +101,44 @@ struct Browser: View {
   @EnvironmentObject var app: Library
   @Environment(\.palette) var palette
   let s: Shelf
-  @State private var tab = "Home"
+  @Binding var tab: String
+  @State private var homeVisit = 0
   var body: some View {
     VStack(spacing: 0) {
-      Directory(s: s, kind: tab == "Collections" ? "Collections" : "Books", home: tab == "Home")
-        .id(tab)
+      Directory(s: s, kind: tab == "Collections" ? "Collections" : "Books",
+                initial: tab == "Home" ? Filters() : app.libraryFilters, home: tab == "Home")
+        .id(tab).id(homeVisit)
+      // A safe-area inset outside the navigation stack would cover the tab
+      // bar. Reserve the player's height in the same layout as the tabs.
+      MiniPlayer(s: s, audio: app.audio)
       let tabs = app.offline ? ["Home", "Library"] : ["Home", "Library", "Collections"]
-      HStack(spacing: 0) {
+      ViewThatFits(in: .horizontal) {
+        navigation(tabs, labels: true)
+        navigation(tabs, labels: false)
+      }.background(palette.paper).overlay(alignment: .top) { Divider() }
+    }.background(palette.paper)
+  }
+
+  private func navigation(_ tabs: [String], labels: Bool) -> some View {
+    HStack(spacing: 0) {
         ForEach(tabs, id: \.self) { title in
           let icon = [
             "Home": "house", "Library": "books", "Collections": "shelves",
           ][title]!
           Button {
+            if title == "Home" && tab == title { homeVisit += 1 }
             tab = title
           } label: {
             ActionIcon(
-              title: title, icon: icon, side: 24, indicator: tab == title ? palette.wash : .clear
+              title: title, icon: icon, side: 24, labels: labels,
+              indicator: tab == title ? palette.wash : .clear
             )
             .foregroundStyle(tab == title ? palette.spruce : palette.ink.opacity(0.72))
           }.buttonStyle(.plain).accessibilityLabel(title)
             .accessibilityAddTraits(tab == title ? .isSelected : [])
-            .contextMenu { Button(title) { tab = title } }
+            .contextMenu { Button(title, icon: icon) { tab = title } }
         }
-      }.environment(\.actionColumns, tabs.count)
-        .background(palette.paper).overlay(alignment: .top) { Divider() }
-    }.background(palette.paper)
+    }
   }
 }
 private struct ActivityButton: View {
@@ -146,7 +160,7 @@ private struct ActivityButton: View {
             Text("Activity").font(.subheadline).fixedSize()
           }
         }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-      }.accessibilityLabel("Activity").contextMenu { Button("Activity", action: open) }
+      }.accessibilityLabel("Activity").contextMenu { Button("Activity", icon: "activity", action: open) }
     }
   }
 }
@@ -160,62 +174,29 @@ struct Masthead: View {
       ViewThatFits(in: .horizontal) {
         Text("Pagehound").font(.heading(27)).fixedSize()
         Text("Pagehound").font(.heading(21)).fixedSize()
-        EmptyView()
+        Color.clear.frame(width: 0, height: 0)
       }.layoutPriority(-1)
       Spacer(minLength: 0)
       ActivityButton()
-      if !app.offline {
-        Button {
-          app.reload()
-        } label: {
-          Image(systemName: "arrow.clockwise").frame(width: 44, height: 44)
-        }.accessibilityLabel("Refresh library").disabled(app.busy)
-      }
-      if let title = app.client?.serverToolsTitle(), !title.isEmpty {
-        Button {
-          app.path.append(.administration)
-        } label: {
-          Image("server_tools").renderingMode(.template).resizable().frame(width: 23, height: 23)
-            .frame(width: 44, height: 44)
-        }.accessibilityLabel(title).contextMenu {
-          Button(title) { app.path.append(.administration) }
-        }
-      }
-      AccountMenu()
+      AccountAvatar()
     }
   }
 }
 
-private struct AccountMenu: View {
+private struct AccountAvatar: View {
   @EnvironmentObject var app: Library
   @EnvironmentObject private var appearance: Appearance
   var body: some View {
-    Menu {
-      Button { app.path.append(.account) } label: {
-        Label("Account settings", image: "account_settings")
-      }
-      if app.shelf?.Download == true {
-        Button { app.path.append(.downloads) } label: { Label("Downloads", image: "downloads") }
-      }
-      if app.offline {
-        Button { app.leaveDownloads() } label: { Label(app.reconnectLabel, image: "reconnect") }
-      } else {
-        Button { app.path.append(.appearance) } label: { Label("Appearance", image: "appearance") }
-      }
-      Button { app.requestExit() } label: { Label("Sign out", image: "sign_out") }
+    Button {
+      app.path.append(.account)
     } label: {
-      Image(systemName: "person.crop.circle").font(.title2).frame(width: 44, height: 44)
+      Image(systemName: "person.crop.circle").font(.system(size: 22)).frame(width: 44, height: 44)
     }
     .accessibilityLabel("Account").accessibilityValue(appearance.themeName)
   }
 }
-struct Filters: Hashable {
-  var query = "", format = "", status = "", order = "", branch = ""
-  var applied: Bool { !(format + status + order + branch).isEmpty }
-}
 private struct LibraryKinds: View {
   @Environment(\.palette) private var palette
-  @ScaledMetric(relativeTo: .subheadline) private var titleWidth: CGFloat = 70
   @Binding var selection: String
   private let kinds = [
     ("Books", "volume"), ("Authors", "author"), ("Series", "series"), ("Genres", "genre"),
@@ -224,11 +205,11 @@ private struct LibraryKinds: View {
   var body: some View {
     HStack(spacing: 0) {
       ViewThatFits(in: .horizontal) {
-        row.frame(minWidth: max(512, (titleWidth + 56) * CGFloat(kinds.count)))
+        row
         categoryMenu
       }.frame(maxWidth: .infinity, alignment: .leading)
       ActivityButton()
-      AccountMenu()
+      AccountAvatar()
     }
   }
 
@@ -260,12 +241,12 @@ private struct LibraryKinds: View {
             Text(title).font(.subheadline.weight(.semibold)).fixedSize()
           }
           .foregroundStyle(selected ? palette.spruce : palette.ink.opacity(0.78))
-          .frame(minWidth: 0, maxWidth: .infinity, minHeight: 48)
+          .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 48)
           .background(selected ? palette.paper : .clear, in: Capsule())
           .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel(title)
           .accessibilityAddTraits(selected ? .isSelected : [])
-          .contextMenu { Button(title) { selection = title } }
+          .contextMenu { Button(title, icon: icon) { selection = title } }
       }
     }.padding(3).background(palette.ink.opacity(0.06), in: Capsule()).padding(.trailing, 10)
   }
@@ -273,6 +254,7 @@ private struct LibraryKinds: View {
 
 struct Directory: View {
   @Environment(\.openServerTools) private var openServerTools
+  @Environment(\.startBookUpload) private var startBookUpload
   @EnvironmentObject var app: Library
   @Environment(\.palette) var palette
   @Environment(\.horizontalSizeClass) var size
@@ -286,9 +268,17 @@ struct Directory: View {
   @State private var columnCount = 2
   @State private var profile = ""
   @State private var rows: [Tile]?
+  @State private var displayed: Filters?
   @State private var current: [Tile] = []
   @State private var newest: [Tile] = []
   @State private var showFilters = false
+  @State private var choosing = false
+  @State private var naming = false
+  @State private var deleting = false
+  @State private var name = ""
+  @Environment(\.dismiss) private var dismiss
+  @FocusState private var searching: Bool
+  private let continuing: Bool
   init(
     s: Shelf, kind: String, group: String = "", heading: String = "", initial: Filters = Filters(),
     home: Bool = false
@@ -298,9 +288,12 @@ struct Directory: View {
     self.heading = heading
     self.home = home
     _kind = State(initialValue: kind)
-    _filters = State(initialValue: initial)
+    continuing = initial.status == "continue"
+    var refinements = initial
+    if continuing { refinements.status = "" }
+    _filters = State(initialValue: refinements)
   }
-  var showHome: Bool { home && filters.query.isEmpty }
+  var showHome: Bool { home && filters.showsHomeShelves }
   var library: Bool { !home && heading.isEmpty && kind != "Collections" }
   var directory: Bool { group.isEmpty && kind != "Books" }
   var listMode: Bool { list && !showHome }
@@ -311,13 +304,49 @@ struct Directory: View {
         alignment: .topLeading)
     ]
   }
-  var collection: CollectionEntry? { s.Collections?.first { $0.ID == group } }
+  var collection: CollectionEntry? {
+    guard kind == "Collections", !group.isEmpty else { return nil }
+    return s.Collections?.first { $0.ID == group }
+  }
+  @ScaledMetric(relativeTo: .body) private var plusSize: CGFloat = 20
+  private func addAction(_ title: String, action: @escaping () -> Void) -> some View {
+    let size = min(plusSize, 40)
+    let halfCap = plusSize * 0.3
+    return Button(action: action) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Image(decorative: "add").resizable().frame(width: size, height: size)
+          .alignmentGuide(.firstTextBaseline) { $0.height / 2 + halfCap }
+        Text(title).fontWeight(.medium).multilineTextAlignment(.leading)
+      }.frame(minHeight: 44).contentShape(Rectangle())
+    }.foregroundStyle(palette.spruce)
+  }
+  @ViewBuilder private var collectionControls: some View {
+    if group.isEmpty {
+      let layout = typeSize > .large
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+        : AnyLayout(HStackLayout(spacing: 12))
+      layout {
+        Text("Collections").font(.heading(26))
+        if typeSize <= .large { Spacer(minLength: 0) }
+        addAction("New collection") {
+          name = ""
+          naming = true
+        }
+      }
+    } else if let collection {
+      if collection.Shared {
+        Text("Shared collection").foregroundStyle(.secondary)
+      } else {
+        addAction("Add books") { choosing = true }
+      }
+    }
+  }
   var body: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 16) {
         if library {
           LibraryKinds(selection: $kind).onChange(of: kind) { _, _ in
-            filters = Filters()
+            filters = filters.audience
             rows = nil
           }
         } else if heading.isEmpty {
@@ -326,20 +355,28 @@ struct Directory: View {
           Text(collection?.Name ?? heading).font(.heading(29))
         }
         if kind == "Authors" && !group.isEmpty { author }
-        if kind == "Collections" { CollectionControls(s: s, entry: collection) }
+        if kind == "Collections" { collectionControls }
+        if kind == "Series", !group.isEmpty, !group.hasPrefix("name:"),
+          !app.offline, s.PrivateLibrariesV1 == true, s.UploadOptions?.shared.isEmpty == false,
+          s.Items.contains(where: { book in
+            book.personal && filters.includes(book.Visibility, library: book.Library)
+              && (book.SharingActions?.contains("share") ?? true)
+              && book.SeriesList?.contains(where: { $0.ID == group }) == true
+          }) {
+          Button("Share series", icon: "share") {
+            app.path.append(.sharing(SharingRequest(action: .share, series: group, seriesName: heading)))
+          }.buttonStyle(.bordered).controlSize(.large).foregroundStyle(palette.spruce)
+            .disabled(app.busy || app.blocked || !app.pendingDecision.isEmpty)
+        }
         search
-        if rows == nil || app.busy { ProgressView().frame(maxWidth: .infinity) }
-        if showHome {
+        if rows == nil || app.busy || displayed != filters { ProgressView().frame(maxWidth: .infinity) }
+        if showHome && displayed == filters {
           homeShelves
-        } else if let rows {
-          if !rows.isEmpty && (filters.applied || !filters.query.isEmpty) {
-            Text(
-              "\(rows.count) "
-                + (directory
-                  ? (rows.count == 1 && kind != "Series"
-                    ? String(kind.lowercased().dropLast()) : kind.lowercased())
-                  : (rows.count == 1 ? "book" : "books"))
-            ).font(.subheadline).foregroundStyle(.secondary)
+        } else if let rows, displayed == filters {
+          if filters.scoped || !rows.isEmpty && (filters.refined || !filters.query.isEmpty) {
+            Text(filters.resultCount(rows.count, kind: directory ? kind : "Books",
+                                     libraryName: s.branches.first { $0.ID == filters.branch }?.Name ?? "Unavailable library"))
+              .font(.subheadline).foregroundStyle(palette.ink.opacity(0.78))
           }
           if rows.isEmpty {
             if collection != nil && !filters.applied && filters.query.isEmpty {
@@ -347,9 +384,9 @@ struct Directory: View {
             } else if s.Items.isEmpty {
               Text("No books yet. Add a book on Pagehound and refresh.")
             } else {
-              Text("No matches.")
-              if filters.applied {
-                Button("Clear filters") { filters = Filters(query: filters.query) }
+              if !filters.scoped { Text("No matches.") }
+              if filters.refined {
+                Button("Clear filters") { filters.clearRefinements() }
               }
             }
           }
@@ -358,7 +395,37 @@ struct Directory: View {
       }.frame(maxWidth: 1080, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 10)
         .frame(maxWidth: .infinity)
     }.scrollDismissesKeyboard(.interactively).background(palette.paper)
+      .environment(\.browseFilters, filters.audience)
+      .onChange(of: filters.audience) { _, audience in
+        if library { app.libraryFilters = audience }
+      }
       .sheet(isPresented: $showFilters) { filterSheet }
+      .sheet(isPresented: $choosing) {
+        if let collection, !collection.Shared {
+          SelectBooks(collectionID: collection.ID, filters: filters.audience)
+        }
+      }
+      .alert(group.isEmpty ? "New collection" : "Rename collection", isPresented: $naming) {
+        TextField("Collection name", text: $name)
+        Button("Save") {
+          if group.isEmpty {
+            app.manage("create", "", name, "", 0)
+          } else if let collection, !collection.Shared {
+            app.manage("rename", collection.ID, name, "", collection.Revision)
+          }
+        }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Button("Cancel", role: .cancel) {}
+      }
+      .alert("Delete “\(collection?.Name ?? heading)”?", isPresented: $deleting) {
+        Button("Cancel", role: .cancel) {}
+        if let collection, !collection.Shared {
+          Button("Delete collection", role: .destructive) {
+            app.manage("delete", collection.ID, "", "", collection.Revision) { dismiss() }
+          }
+        }
+      } message: {
+        Text("The books stay in your library.")
+      }
       .task(id: Request(filters: filters, kind: kind, revision: app.revision)) { await refresh() }
   }
   struct Request: Hashable {
@@ -372,15 +439,16 @@ struct Directory: View {
     let k = kind
     let g = group
     let h = showHome
+    let onlyUnfinished = continuing
     let result = await Task.detached(priority: .userInitiated) { () -> ([Tile], [Tile], [Tile]) in
       func load(_ name: String, _ group: String, _ args: Filters) -> [Tile] {
-        let value = c.browse(
+        let value = c.browseScoped(
           name, group: group, search: args.query, format: args.format, state: args.status,
-          order: args.order, branch: args.branch)
+          order: args.order, branch: args.branch, scope: args.scope)
         return (try? JSONDecoder().decode([Tile].self, from: Data(value.utf8))) ?? []
       }
       if h {
-        let active = load("Books", "", Filters(status: "current", order: "recent"))
+        let active = load("Books", "", Filters(status: "continue", order: "recent"))
         return (
           [], active,
           Array(
@@ -388,9 +456,12 @@ struct Directory: View {
               8))
         )
       }
-      return (load(k, g, f), [], [])
+      var query = f
+      if onlyUnfinished { query.status = "continue" }
+      return (load(k, g, query), [], [])
     }.value
     guard !Task.isCancelled, app.client === c else { return }
+    displayed = f
     (rows, current, newest) = result
   }
   var search: some View {
@@ -398,89 +469,121 @@ struct Directory: View {
       HStack {
         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
         TextField(
-          home ? "Search your library" : "Search " + (directory ? kind.lowercased() : "books"),
+          "Search",
           text: $filters.query
-        ).autocorrectionDisabled()
+        ).focused($searching).autocorrectionDisabled().accessibilityLabel(
+          home ? "Search your library" : "Search " + (directory ? kind.lowercased() : "books"))
         if !filters.query.isEmpty {
           Button {
             filters.query = ""
           } label: {
-            Image(systemName: "xmark.circle.fill")
+            Image(systemName: "xmark.circle.fill").frame(width: 36, height: 44)
           }.accessibilityLabel("Clear search")
         }
       }.padding(.horizontal, 12).frame(minHeight: 46).background(
         palette.ink.opacity(0.06), in: .rect(cornerRadius: 12))
-      if library {
+      let filtered = filters.refined || filters.scoped
+      Button {
+        searching = false
+        showFilters = true
+      } label: {
+        Image("filters").frame(width: 44, height: 44)
+          .foregroundStyle(filtered ? palette.paper : palette.spruce)
+          .background(filtered ? palette.spruce : Color.clear, in: Circle())
+      }.accessibilityLabel("Filter library")
+        .accessibilityValue(filtered ? "Filters active" : "")
+      if !app.offline && s.canUpload(from: filters) {
+        Button { startBookUpload(filters.audience) } label: {
+          Image("upload").frame(width: 44, height: 44)
+        }.accessibilityLabel("Upload book")
+          .disabled(app.busy || app.blocked || !app.pendingDecision.isEmpty)
+      }
+      if !showHome || !app.offline {
         Menu {
-          Button("Filter library") { showFilters = true }
-          if filters.applied {
-            Button("Clear filters") { filters = Filters(query: filters.query) }
-          }
-          Button(list ? "Show covers" : "Show list") { list.toggle() }
-          if !app.offline {
-            Divider()
-            Button("Refresh library") { app.reload() }.disabled(app.busy)
-            if let title = app.client?.serverToolsTitle(), !title.isEmpty {
-              Button { app.path.append(.administration) } label: { Label(title, image: "server_tools") }
+          if let collection, !collection.Shared {
+            Button("Rename", icon: "edit") {
+              name = collection.Name
+              naming = true
             }
           }
+          if !showHome {
+            Button(list ? "Show covers" : "Show list", icon: list ? "covers" : "contents") {
+              list.toggle()
+            }
+          }
+          if !app.offline {
+            Button("Refresh library", icon: "refresh") { app.reload() }.disabled(app.busy)
+            if let title = app.client?.serverToolsTitle(), !title.isEmpty {
+              Button(title, icon: "server_tools") { app.path.append(.administration) }
+            }
+          }
+          if collection?.Shared == false {
+            Divider()
+            Button("Delete", icon: "trash", role: .destructive) { deleting = true }
+          }
         } label: {
-          Image(systemName: filters.applied ? "ellipsis.circle.fill" : "ellipsis.circle")
-            .font(.title2).frame(width: 44, height: 44)
-        }.accessibilityLabel("View options").accessibilityValue(filters.applied ? "Filtered" : "")
-      } else if !showHome {
-        Button {
-          showFilters = true
-        } label: {
-          Image(
-            systemName: filters.applied
-              ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
-          ).font(.title2).frame(width: 44, height: 44)
-        }.accessibilityLabel("Filter library")
-        Button {
-          list.toggle()
-        } label: {
-          Image(systemName: list ? "square.grid.2x2" : "list.bullet").font(.title3).frame(
-            width: 44, height: 44)
-        }.accessibilityLabel(list ? "Show covers" : "Show list")
+          Image(systemName: "ellipsis.circle")
+            .font(.system(size: 22)).frame(width: 44, height: 44)
+        }.accessibilityLabel(collection?.Shared == false ? "Collection options" : "View options")
       }
     }
   }
   var filterSheet: some View {
     NavigationStack {
       Form {
+        if s.hasScopes || !filters.scope.isEmpty {
+          Picker("Scope", selection: Binding(get: { filters.scope }, set: { filters.selectScope($0) })) {
+            Text("All books").tag("")
+            Text("Shared").tag("shared")
+            Text("Private").tag("private")
+          }
+        }
+        if filters.scope != "private" && (!filters.branch.isEmpty ||
+            (s.branches.count > 1 && (!s.hasScopes || filters.scope == "shared"))) {
+          Picker("Library", selection: $filters.branch) {
+            Text("All libraries").tag("")
+            ForEach(s.branches) { Text($0.Name).tag($0.ID) }
+            if !filters.branch.isEmpty && !s.branches.contains(where: { $0.ID == filters.branch }) {
+              Text("Unavailable library").tag(filters.branch)
+            }
+          }
+        }
         Picker("Format", selection: $filters.format) {
           Text("All formats").tag("")
           Text("Ebooks").tag("epub")
           Text("Audiobooks").tag("audio")
-          Text("Read and listen").tag("both")
-        }
-        Picker("Progress", selection: $filters.status) {
-          Text("Any progress").tag("")
-          Text("In progress").tag("current")
-          Text("Not started").tag("new")
-          Text("Finished").tag("finished")
+          Text("Both formats").tag("both")
+          Text("Missing ebook").tag("missing_epub")
+          Text("Missing audiobook").tag("missing_audio")
+        }.accessibilityIdentifier("filter-format")
+        if !continuing {
+          Picker("Progress", selection: $filters.status) {
+            Text("Any progress").tag("")
+            Text("Not started").tag("new")
+            Text("In progress").tag("current")
+            Text("Finished").tag("finished")
+          }
         }
         if !directory {
           Picker("Sort by", selection: $filters.order) {
-            Text("Default").tag("")
-            Text("Title").tag("title")
+            if kind == "Series" || kind == "Collections" {
+              Text(kind == "Series" ? "Series order" : "Collection order").tag("")
+              Text("Title").tag("title")
+            } else {
+              Text("Title").tag("")
+            }
             Text("Author").tag("author")
             Text("Last opened").tag("recent")
             Text("Date added").tag("added")
-          }
+          }.accessibilityIdentifier("filter-sort")
         }
-        if let libs = s.Libraries, libs.count > 1 {
-          Picker("Library", selection: $filters.branch) {
-            Text("All libraries").tag("")
-            ForEach(libs) { Text($0.Name).tag($0.ID) }
-          }
+        if filters.refined {
+          Button("Clear filters") { filters.clearRefinements() }
         }
-        Button("Clear filters") { filters = Filters(query: filters.query) }
-      }.navigationTitle("Filter library").navigationBarTitleDisplayMode(.inline).toolbar {
-        Button("Done") { showFilters = false }
+      }.navigationTitle("Filters").navigationBarTitleDisplayMode(.inline).toolbar {
+        ToolbarItem(placement: .confirmationAction) { Button("Done") { showFilters = false } }
       }
-    }.presentationDetents([.medium, .large])
+    }.presentationDetents([.large])
   }
   var author: some View {
     HStack(alignment: .top, spacing: 16) {
@@ -488,7 +591,7 @@ struct Directory: View {
       VStack(alignment: .leading) {
         if !profile.isEmpty { Text(profile).font(.custom("Literata-Regular", size: 16)) }
         if s.NativeManage && s.Metadata && !group.hasPrefix("name:") {
-          Button("Change portrait") { openServerTools("/portraits/" + group) }
+          Button("Change portrait", icon: "artwork") { openServerTools("/portraits/" + group) }
         }
       }
     }.task(id: group) {
@@ -501,21 +604,22 @@ struct Directory: View {
     }
   }
   @ViewBuilder var homeShelves: some View {
-    if let r = current.first, let b = s.book(r.id) {
-      let recent = s.book(r.RecentID) ?? b
+    let projected = s.scoped(filters)
+    if let r = current.first, let b = projected.book(r.id) {
+      let recent = projected.book(r.RecentID) ?? b
       let stacked = typeSize.isAccessibilitySize
       let layout =
         stacked
         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
         : AnyLayout(HStackLayout(spacing: 20))
       let cover = Button {
-        app.path.append(.detail(b.id))
+        app.path.append(.detail(b.id, filters.audience))
       } label: {
         Cover(b: b).frame(width: size == .regular ? 176 : 116)
       }.accessibilityLabel(b.Title)
       let summary = VStack(alignment: .leading, spacing: 12) {
         Button {
-          app.path.append(.detail(b.id))
+          app.path.append(.detail(b.id, filters.audience))
         } label: {
           VStack(alignment: .leading, spacing: 4) {
             Text(b.Title).font(.heading(size == .regular ? 36 : 27))
@@ -525,10 +629,10 @@ struct Directory: View {
         }.buttonStyle(.plain).accessibilityLabel(b.Title)
         VStack(alignment: .leading, spacing: 4) {
           if recent.audio {
-            if let ch = recent.chapter(recent.Place.Seconds), ch != recent.Title {
+            if let ch = recent.chapter(recent.resumeTime), ch != recent.Title {
               Text(ch).font(.subheadline)
             }
-            Wave(progress: recent.Place.Seconds / recent.duration).frame(height: 32)
+            Wave(progress: recent.resumeTime / recent.duration).frame(height: 32)
           }
           Text(recent.location).font(.subheadline).monospacedDigit().foregroundStyle(
             palette.spruce)
@@ -547,17 +651,18 @@ struct Directory: View {
               summary
             }
           }
-          BookButtons(s: s, b: b, recent: recent)
+          BookButtons(s: projected, b: b, recent: recent)
         }.frame(maxWidth: .infinity, alignment: .leading)
       }.padding(.top, 8).padding(.bottom, size == .regular ? 8 : 0)
     }
     if current.count > 1 {
-      shelfHeading("In progress", "current", "recent")
+      shelfHeading("Continue", "continue", "recent")
       ScrollView(.horizontal, showsIndicators: false) {
         LazyHStack(spacing: 16) {
           ArtworkTiles(rows: Array(current.dropFirst().prefix(8))) { item in
             if let b = s.book(item.id) {
-              BookRow(s: s, item: item, kind: "Books", directory: false, list: true).frame(
+              BookRow(s: projected, item: item, kind: "Books", directory: false, list: true,
+                      filters: Filters(status: "continue")).frame(
                 width: 232
               ).accessibilityLabel(b.Title)
             }
@@ -569,23 +674,27 @@ struct Directory: View {
       shelfHeading("Recently added", "", "added")
       grid(newest)
     }
-    if rows != nil && s.Items.isEmpty { Text("No books yet. Add a book on Pagehound and refresh.") }
+    if rows != nil && s.Items.isEmpty {
+      Text("No books yet. Add a book on Pagehound and refresh.")
+    }
   }
   func shelfHeading(_ name: String, _ status: String, _ order: String) -> some View {
     HStack {
       Text(name).font(.heading(24))
       Spacer()
       Button("See all") {
-        app.path.append(.group("Books", "", name, Filters(status: status, order: order)))
+        app.path.append(.group("Books", "", name, Filters(status: status, order: order, branch: filters.branch, scope: filters.scope)))
       }.frame(
         minHeight: 44)
     }
   }
   func grid(_ rows: [Tile]) -> some View {
-    LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+    let context = continuing ? Filters(query: filters.query, format: filters.format, status: "continue",
+      order: filters.order, branch: filters.branch, scope: filters.scope) : filters
+    return LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
       ArtworkTiles(rows: rows, kind: directory ? kind : "Books",
                    ahead: listMode ? 5 : 2 * columnCount) { row in
-        BookRow(s: s, item: row, kind: kind, directory: directory, list: listMode, filters: filters)
+        BookRow(s: s.scoped(filters), item: row, kind: kind, directory: directory, list: listMode, filters: context)
       }
     }.onGeometryChange(for: Int.self) { proxy in
       max(1, min(6, Int((proxy.size.width + 20) / (size == .regular ? 174 : 153))))
@@ -601,7 +710,9 @@ private struct BookRow: View {
   private var centered: Bool { directory && !list }
   @ViewBuilder var art: some View {
     if let b {
-      Cover(b: b).aspectRatio(2 / 3, contentMode: .fit)
+      Color.clear.aspectRatio(2 / 3, contentMode: .fit).overlay(alignment: .bottom) {
+        Cover(b: b)
+      }
     } else {
       // A stack's measured size must not depend on its front jacket or title.
       Color.clear.aspectRatio(1.2, contentMode: .fit).overlay {
@@ -641,10 +752,12 @@ private struct BookRow: View {
         .lineLimit(2)
       if let b {
         Text(b.byline).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
-        if let last = s.book(item.RecentID) {
+        if item.Status == "Finished" && filters.status != "continue" {
+          Text("Finished").font(.footnote).foregroundStyle(.secondary)
+        } else if let last = s.book(item.RecentID) {
           Text(last.location).font(.footnote).monospacedDigit().foregroundStyle(palette.spruce)
-        } else if item.Status == "Finished" || !b.Pair.isEmpty {
-          Text(item.Status == "Finished" ? "Finished" : "Read and listen")
+        } else if s.book(b.Pair) != nil {
+          Text("Both formats")
             .font(.footnote).foregroundStyle(.secondary)
         }
       } else {
@@ -664,9 +777,9 @@ private struct BookRow: View {
             kind, item.ID, item.Name,
             Filters(
               query: filters.query, format: filters.format, status: filters.status,
-              branch: filters.branch)))
+              branch: filters.branch, scope: filters.scope)))
       } else {
-        app.path.append(.detail(item.ID))
+        app.path.append(.detail(item.ID, filters.audience))
       }
     } label: {
       if list {
@@ -682,6 +795,8 @@ private struct BookRow: View {
         }.contentShape(Rectangle())
       }
     }.buttonStyle(.plain).accessibilityLabel(item.Name).accessibilityValue(
-      directory ? "\(item.Count) books" : s.book(item.RecentID)?.location ?? item.Status)
+      directory ? "\(item.Count) books" :
+        item.Status == "Finished" && filters.status != "continue" ? item.Status :
+          s.book(item.RecentID)?.location ?? item.Status)
   }
 }

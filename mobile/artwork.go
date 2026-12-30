@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -46,7 +47,7 @@ func (s *store) artDir() string { return filepath.Join(s.root, "artwork") }
 // from the UI catalog, but the manifest still identifies the source pair.
 func (p *CachedPicture) identity() string {
 	c, s := p.client, p.owner
-	if s == nil || c.Closed() || c.unverified.Load() || c.StoragePaused() ||
+	if s == nil || c.AccessChanged() || c.Closed() || c.unverified.Load() || c.StoragePaused() ||
 		!c.shelf.Download || c.cache.Load() != s || !s.valid(time.Now().Unix()) || p.revision != s.artRevision {
 		return ""
 	}
@@ -54,7 +55,7 @@ func (p *CachedPicture) identity() string {
 		for _, b := range c.shelf.Items {
 			for _, author := range b.Contributors {
 				if author.ID == p.id {
-					return hashName(encode([]string{s.Scope, "portrait", p.id}))
+					return s.portraitKey(p.id)
 				}
 			}
 		}
@@ -64,17 +65,69 @@ func (p *CachedPicture) identity() string {
 	if b == nil {
 		return ""
 	}
-	pair, gen := b.Pair, ""
+	pair, gen, rev := b.Pair, "", int64(0)
 	if s.local {
 		saved, ok := s.Books[p.id]
 		if !ok {
 			return ""
 		}
-		pair, gen = saved.Book.Pair, saved.OtherGeneration
+		pair, gen, rev = saved.Book.Pair, saved.OtherGeneration, saved.OtherAudienceRevision
 	} else if mate := c.shelf.find(pair); mate != nil {
-		gen = mate.Generation
+		gen, rev = mate.Generation, mate.AudienceRevision
 	}
-	return hashName(encode([]string{s.Scope, "cover", p.id, b.Generation, pair, gen}))
+	return s.coverKey(b, pair, gen, rev)
+}
+
+func (s *store) portraitKey(id string) string {
+	return hashName(encode([]string{s.Scope, "portrait", id}))
+}
+func (s *store) coverKey(b *edition, pair, gen string, rev int64) string {
+	return hashName(encode([]string{s.Scope, "cover", b.ID, b.Generation, b.Library, strconv.FormatInt(b.AudienceRevision, 10), pair, gen, strconv.FormatInt(rev, 10)}))
+}
+
+// The disposable cache can also contain books never downloaded. After a
+// complete authorized walk, remove stale artwork without needing to store a
+// second catalog of titles or author IDs. Called with disk held.
+func (s *store) reconcilePictures(lib *library) error {
+	files, err := os.ReadDir(s.artDir())
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return storageError
+	}
+	stale := map[string]bool{}
+	for _, file := range files {
+		if hexDigest.MatchString(file.Name()) {
+			stale[file.Name()] = true
+		}
+	}
+	for i := range lib.Items {
+		if len(stale) == 0 {
+			return nil
+		}
+		b := &lib.Items[i]
+		var gen string
+		var rev int64
+		if mate := lib.find(b.Pair); mate != nil {
+			gen, rev = mate.Generation, mate.AudienceRevision
+		}
+		delete(stale, s.coverKey(b, b.Pair, gen, rev))
+		for _, author := range b.Contributors {
+			if author.ID != "" {
+				delete(stale, s.portraitKey(author.ID))
+			}
+		}
+	}
+	for name := range stale {
+		if err := os.Remove(filepath.Join(s.artDir(), name)); err != nil && !os.IsNotExist(err) {
+			return storageError
+		}
+		if s.art != nil {
+			s.art.forget(name)
+		}
+	}
+	return nil
 }
 
 // Picture is optional. Callers without offline permission still fetch
@@ -267,7 +320,7 @@ func (c *Client) FetchPicture(id string, portrait bool, cached *CachedPicture) *
 	if portrait {
 		data, err = c.Portrait(id)
 	} else {
-		data, err = c.cover(id, false)
+		data, err = c.cover(id, false, "", "")
 	}
 	if err == offline && cached != nil && !portrait {
 		data, _ = c.savedCover(id)

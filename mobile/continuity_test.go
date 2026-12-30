@@ -363,6 +363,10 @@ func TestUnconfirmedManualPlace(t *testing.T) {
 				return nil, offline
 			})
 			testShelf(c)
+			if action == "reset" {
+				c.shelf.find("a").Pair = ""
+				c.shelf.find("e").Pair = ""
+			}
 			c.shelf.find("a").Previous = &prior{Place: place{Revision: 4}}
 			if err := c.Manage(action, "a", "", "", 4); err == nil || deliveries != 2 || !c.NeedsReload() || c.CanLeaveLibrary() {
 				t.Fatal(err, deliveries)

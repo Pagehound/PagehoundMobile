@@ -3,12 +3,13 @@ import UIKit
 
 enum Artwork: Hashable, Sendable {
   case cover(id: String, generation: String, pair: String, mateGeneration: String)
+  case scopedCover(id: String, generation: String, branch: String, scope: String)
   case portrait(String)
 
   func thumbnail(_ data: Data) -> UIImage? {
     let pixels: Int
     switch self {
-    case .cover: pixels = 1024
+    case .cover, .scopedCover: pixels = 1024
     case .portrait: pixels = 480
     }
     let options: [CFString: Any] = [

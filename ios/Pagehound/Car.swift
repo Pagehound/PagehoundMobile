@@ -67,15 +67,25 @@ final class PhoneScene: UIResponder, UIWindowSceneDelegate {
 final class CarScene: UIResponder, CPTemplateApplicationSceneDelegate {
   private var controller: CPInterfaceController?
   private var observer: AnyCancellable?
+  private var accessCheck: Task<Void, Never>?
   private let list = CPListTemplate(title: "Pagehound", sections: [])
   func templateApplicationScene(
     _ scene: CPTemplateApplicationScene, didConnect interfaceController: CPInterfaceController
   ) {
     controller = interfaceController
     interfaceController.setRootTemplate(list, animated: false, completion: nil)
-    observer = Library.shared.$shelf.receive(on: DispatchQueue.main).sink { [weak self] shelf in
-      self?.update(shelf)
+    let app = Library.shared
+    accessCheck?.cancel()
+    accessCheck = Task { @MainActor in
+      while !Task.isCancelled {
+        if let c = app.client, !app.recheckAccess(c) { app.pollAccess(c) }
+        try? await Task.sleep(for: .seconds(30))
+      }
     }
+    observer = app.$shelf.combineLatest(app.$libraryFilters)
+      .receive(on: DispatchQueue.main).sink { [weak self] _ in
+        self?.update(app.shelf?.scoped(app.libraryFilters))
+      }
   }
   private func update(_ shelf: Shelf?) {
     guard let shelf else {
@@ -85,14 +95,18 @@ final class CarScene: UIResponder, CPTemplateApplicationSceneDelegate {
       return
     }
     list.emptyViewTitleVariants = ["No audiobooks"]
+    let owner = Library.shared.client
     let books = shelf.recordings
     let rows = books.prefix(CPListTemplate.maximumItemCount).map { b in
       let row = CPListItem(text: b.Title, detailText: b.Author)
       row.playbackProgress = CGFloat(min(1, b.Place.Seconds / b.duration))
       let id = b.id
+      let generation = b.Generation
       row.handler = { [weak self] _, done in
         let app = Library.shared
-        guard let next = app.shelf?.book(id), next.audio, !app.blocked, !app.busy, app.grant == nil
+        guard app.client === owner, let current = app.shelf?.scoped(app.libraryFilters),
+          let next = current.book(id), current.isRecording(next), next.Generation == generation,
+          !app.blocked, !app.busy, app.grant == nil
         else {
           done()
           return
@@ -112,6 +126,8 @@ final class CarScene: UIResponder, CPTemplateApplicationSceneDelegate {
     _ scene: CPTemplateApplicationScene,
     didDisconnectInterfaceController interfaceController: CPInterfaceController
   ) {
+    accessCheck?.cancel()
+    accessCheck = nil
     observer = nil
     controller = nil
   }

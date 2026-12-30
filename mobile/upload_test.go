@@ -31,7 +31,7 @@ type fakeUpload struct {
 }
 
 func (f *fakeUpload) Cancel() {}
-func (f *fakeUpload) Exchange(address, bearer, kind string, data []byte, limit int64) (*FileResponse, error) {
+func (f *fakeUpload) Exchange(address, bearer, kind, revision string, data []byte, limit int64) (*FileResponse, error) {
 	route := strings.TrimPrefix(address, "https://test.invalid")
 	f.calls = append(f.calls, route)
 	if bearer != "first" {
@@ -61,7 +61,7 @@ func TestUploadStreams(t *testing.T) {
 		testShelf(c)
 		c.shelf.NativeManage = true
 		c.shelf.Upload = true
-		c.shelf.Libraries = []person{{"one", "Shelf"}}
+		c.shelf.Libraries = []destination{{ID: "one", Name: "Shelf"}}
 		f := &fakeUpload{t: t, fail: failure}
 		u := c.Uploader("/upload", f)
 		if u == nil {
@@ -95,7 +95,8 @@ func TestUploadStreams(t *testing.T) {
 			}
 		}
 		u.Close()
-		if failure != "none" && f.calls[len(f.calls)-1] != "/v1/uploads/draft/cancel" {
+		cancelled := f.calls[len(f.calls)-1] == "/v1/uploads/draft/cancel"
+		if cancelled != (failure == "chunk/0" || failure == "cancel") || failure == "publish" && !c.NeedsReload() {
 			t.Fatal(f.calls)
 		}
 	}

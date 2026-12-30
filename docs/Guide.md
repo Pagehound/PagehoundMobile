@@ -16,19 +16,21 @@ Use your Pagehound username and password. An account with streaming access can l
 
 **Home** shows where you left off and what’s new. Open **Collections** for your own lists and shelves shared with you.
 
-In **Library**, tap the heading to choose **Books**, **Authors**, **Series** or **Genres**. On wider screens these choices appear side by side. Search within the selected category. Open **View options** beside search to filter results, switch between covers and a list, or refresh the library.
+In **Library**, tap the heading to choose **Books**, **Authors**, **Series** or **Genres**. On wider screens these choices appear side by side. Use the filters beside Search to choose a library, format, reading status or sort order. **Clear filters** removes the format and progress filters. Your search, library and sort order stay in place. The three-dot menu switches between covers and a list and lets you refresh the library.
 
 A paired EPUB and audiobook share one entry. Tap the open book to read or the headphones to listen. Long press a reading or navigation icon for its name. Wider layouts show names beside the icons. Tap the stars under the cover to rate the book or clear your rating. The rating applies to both editions.
 
-Tap the text to show or hide the reader controls. Scrolling hides them. During Read Along they disappear after five seconds. With a screen reader active, the controls stay available. In the player, drag across the waveform to seek or choose a chapter. Playback can continue when you leave the player.
+Tap the text to show or hide the reader controls. Scrolling hides them. During Read Along they disappear after five seconds. With a screen reader active, the controls stay available. Tap the books beside Back to go straight to **Library**. Leaving the reader or player keeps audio playing or paused as you left it. **Stop listening** closes the player.
+
+Open **Contents** to find text or jump to a section. In the player, drag across the waveform to seek or choose a chapter. Tap the bookmark ribbon in either view to revisit a saved place or choose **Add bookmark here**.
 
 ## Read Along
 
-Tap the headphones over an open book to start **Read Along**. If you’re already listening, tap **Read Along** in the player to open the matching paragraph. When the editions can’t follow each other, **Switch to reading** pauses playback and opens your saved page.
+Tap the headphones over an open book to start **Read Along**. You can switch between **Read**, **Listen** and **Read Along** from the book, player or reader. **Read** pauses narration. **Both formats** in Library means the book has an ebook and an audiobook. They need a match before you can read along.
 
 If you’ve read ahead of the narrator, choose **Start at reading position** to move the audio forward. Choose **Start at listening position** to return to the passage you last heard. Pagehound checks for a match before moving the other edition. If the recording skips that passage, try a nearby paragraph.
 
-A line beside the text marks the current paragraph. Tap the text and choose **Hide marker** to turn it off. To keep independent places, open **Book options → Read Along settings → When switching formats** and choose **Separate**. This affects your progress only.
+A line beside the text marks the current paragraph. Tap the text and choose **Hide marker** to turn it off. In **Book options → Read Along settings**, choose **Ask me**, **Keep together** or **Keep separate** for this book. You can change the default in **Account**.
 
 ### When Read Along isn’t ready
 
@@ -36,7 +38,7 @@ A line beside the text marks the current paragraph. Tap the text and choose **Hi
 2. Open **Book options → Read Along settings**. Choose **Analyze editions** or **Request analysis**, depending on your permissions.
 3. Tap the segmented clock at the top of Home, Library or Collections to open **Activity**. You can read or listen while the server matches the recording to the text.
 
-Managers can pause, resume or cancel analysis. Canceling a job or choosing **Separate editions** affects everyone who uses that pair.
+On supporting servers, you can cancel your own request from the book or **Activity**. Choose **Cancel request** while awaiting approval or **Cancel analysis** once approved. Managers can also pause and resume analysis. Canceling a job or choosing **Separate editions** affects everyone who uses that pair.
 
 ## Downloads
 
@@ -70,6 +72,8 @@ On iPhone and iPad, Pagehound loads nearby covers and portraits as you scroll. W
 
 ## Sync your place
 
+Open **Manage editions** to mark an edition finished or unfinished while keeping your place. Older servers may move playback to the end. The app warns you before that happens. **Reset progress** clears one edition’s place. **Reset both editions** clears both places. Either way, your bookmarks stay.
+
 Pagehound saves your progress on the device while you’re offline. After reconnecting, open **Account → Downloads → Places on this device**. Review each edition separately.
 
 - **Use device place** sends the position you reached offline to the server.
@@ -80,7 +84,7 @@ If the connection drops during streaming, an unsaved audiobook won’t appear in
 
 ## Account and privacy
 
-Read the [privacy policy](../PRIVACY.md) to see what stays on your device and what goes to your server. Open it from the sign-in screen, **Account** on Android or **Account → Account settings** on iPhone and iPad.
+Read the [privacy policy](../PRIVACY.md) to see what stays on your device and what goes to your server. Open it from the sign-in screen or **Account**.
 
 **Account** holds reading defaults, appearance, sessions, downloads and libraries. In **Appearance**, choose from the themes installed on your server. If another device changes the same preference, review that change before saving.
 
@@ -100,6 +104,8 @@ Android Auto and CarPlay use the account open on your phone. Sign in or open dow
 
 ### Library management
 
-Open **Manage editions** for metadata, artwork and pairing. The server button beside **Account** opens **Library tools** or **Administration** when your account has access. These tools require a server that advertises `nativeManage`.
+Open **Manage editions** for metadata, artwork and pairing. The three-dot menu includes **Library tools** or **Administration** when your account has access.
 
-Select files in the system picker to upload them to Pagehound. An interruption may leave a draft on the server. Check the library before repeating a publication. You can also install themes, inspect EPUBs and convert recordings. **Match source** uses the recording’s original rate. Copies you explicitly export through Files remain on the device after sign-out.
+Use **+** in Library to upload a book. Check the destination before adding the files. If a shared edition matches your private upload, **Back to review** keeps your files and edits. **Cancel upload** discards the draft. If the connection drops while publishing, check the outcome before trying again.
+
+You can also install themes, inspect EPUBs and convert recordings. **Match source** uses the recording’s original rate. Copies you explicitly export through Files remain on the device after sign-out.

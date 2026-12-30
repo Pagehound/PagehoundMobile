@@ -98,7 +98,7 @@ func TestNarrationActions(t *testing.T) {
 	e.MapID, a.MapID = "map", "map"
 	check("")
 	e.Follow = "apart"
-	check("Together")
+	check("Keep together")
 	check("Read Along")
 	e.Place.Finished = true
 	check("unfinished")

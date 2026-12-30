@@ -30,14 +30,9 @@ private struct Downloads: Decodable {
     let Size, Received: Int64
     var id: String { Key }
   }
-  struct Comparison: Decodable, Identifiable {
-    let ID, Title, Device, Server, Review: String
-    let Changed, Uncertain, Later: Bool
-    var id: String { self.ID }
-  }
   let Settings: Preferences
   let Assets: [Asset]?
-  let Pending: [Comparison]?
+  let Pending: [DownloadComparison]?
   let Notice: String
   let Count, TimingCount: Int
   let Until, Bytes: Int64
@@ -46,6 +41,7 @@ private struct Downloads: Decodable {
 
 struct DownloadPanel: View {
   @EnvironmentObject var app: Library
+  @Environment(\.browseFilters) private var filters
   @Environment(\.palette) var palette
   let id: String
   @State private var status: Downloads?
@@ -70,7 +66,7 @@ struct DownloadPanel: View {
         if id.isEmpty { preferences(d) } else { Text("On this device").font(.heading(22)) }
         if !d.Notice.isEmpty { Text(d.Notice).foregroundStyle(.secondary) }
         if !failure.isEmpty { Text(failure).foregroundStyle(.red) }
-        ForEach(d.Assets ?? []) { asset in
+        ForEach(visibleAssets(d)) { asset in
           assetRow(asset, offline: d.Offline)
         }
       }
@@ -97,6 +93,14 @@ struct DownloadPanel: View {
         Button("Cancel", role: .cancel) {}
       }
   }
+  private func visibleAssets(_ summary: Downloads) -> [Downloads.Asset] {
+    let assets = summary.Assets ?? []
+    guard !id.isEmpty && filters.scoped else { return assets }
+    guard let s = app.shelf?.scoped(filters), let book = s.book(id) else { return [] }
+    // Read Along timing and the second format require a visible companion.
+    return s.book(book.Pair) == nil ? assets.filter { $0.Key == id } : assets
+  }
+
   func bytes(_ n: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: n, countStyle: .file)
   }
@@ -156,21 +160,35 @@ struct DownloadPanel: View {
       Text("Places on this device").font(.heading(22))
       ForEach(pending) { p in
         Text(p.Title).font(.headline)
-        Text("This device · \(p.Device)")
-        if !d.Offline {
-          Text((p.Uncertain ? "Last confirmed · " : "Pagehound · ") + p.Server)
-          if p.Uncertain {
+        if let label = p.progressLabel, d.Offline || p.localAction != "device" { Text(label) }
+        LabeledContent("This device", value: p.Device)
+        if !d.Offline && p.Unavailable == true {
+          Button("Discard device place", role: .destructive) {
+            app.resolve(p.ID, choice: "server", review: p.Review)
+          }
+        } else if !d.Offline {
+          LabeledContent(p.Uncertain ? "Last confirmed" : "Pagehound", value: p.Server)
+          if p.Held == true {
+            Text("Pagehound can’t apply this change to the current editions. Your saved change stays on this device until you discard it.")
+          } else if p.PairChanged {
+            Text("The matching edition changed. Your device place will stay here unless you discard it.")
+          } else if p.AudienceChanged {
+            Text("The book changed libraries. Review both places before saving.")
+          } else if p.Uncertain {
             Text(
               p.Later
                 ? "Retry the first save, then review your newer place."
                 : "The last save is unconfirmed. Retry sends the same save.")
           } else if p.Changed {
-            Text("The server place or pairing changed. Choose which place to keep.")
+            Text("The server place changed. Choose which place to keep.")
           }
-          Button(p.Uncertain ? "Retry same save" : "Use device place") {
-            app.resolve(p.ID, choice: p.Uncertain ? "retry" : "device", review: p.Review)
+          if let action = p.localAction {
+            Button(p.Uncertain ? "Retry same save" : p.progressLabel ?? "Use device place") {
+              app.resolve(p.ID, choice: action, review: p.Review)
+            }
           }
-          Button(p.Uncertain ? "Discard device place" : "Keep server place") {
+          Button(p.Held == true ? "Discard device change" :
+                   (p.PairChanged || p.Uncertain ? "Discard device place" : "Keep server place")) {
             app.resolve(p.ID, choice: "server", review: p.Review)
           }
         }
@@ -221,10 +239,16 @@ final class DownloadWorker {
   init() { monitor.start(queue: DispatchQueue(label: "codes.noli.pagehound.network")) }
   @MainActor func update(_ app: Library, active: Bool) {
     loop?.cancel()
-    guard active, let client = app.client, app.shelf?.Download == true else { return }
+    guard active, let client = app.client else { return }
     UIDevice.current.isBatteryMonitoringEnabled = true
     loop = Task {
       while !Task.isCancelled && app.client === client {
+        if app.recheckAccess(client) { return }
+        app.pollAccess(client)
+        if app.shelf?.Download != true {
+          try? await Task.sleep(for: .seconds(2))
+          continue
+        }
         let path = monitor.currentPath
         let wifi =
           path.status == .satisfied && path.usesInterfaceType(.wifi) && !path.isExpensive
@@ -241,6 +265,7 @@ final class DownloadWorker {
             try client.checkAccess()
             return client.runDownloads(wifi, charging: charging, idle: idle)
           }.value
+          if app.recheckAccess(client) { return }
           if client.closed() {
             if app.client === client { app.logout("Your session ended. Sign in again.") }
             return
@@ -248,6 +273,7 @@ final class DownloadWorker {
           try await Task.sleep(for: more ? .milliseconds(40) : .milliseconds(1500))
         } catch is CancellationError { return } catch {
           guard app.client === client else { return }
+          if app.recheckAccess(client) { return }
           if client.accessEnded() {
             if !app.busy {
               app.leaveDownloads(expired: true)

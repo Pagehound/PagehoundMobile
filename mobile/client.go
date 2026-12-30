@@ -39,45 +39,56 @@ func (id identity) complete() bool {
 	return id.Product != "" && id.Version > 0 && id.Generation > 0 && id.Instance != "" && id.UserID != ""
 }
 
+type advertised struct {
+	identity
+	PrivateLibrariesV1 bool
+}
+
 type session struct {
+	PrivateLibrariesV1 bool
 	identity
 	AccessToken, RefreshToken string
 }
 type Client struct {
-	use          activityMarks
-	origin       string
-	ctx          context.Context
-	stop         context.CancelFunc
-	transport    Transport
-	http         *http.Client
-	auth         sync.Mutex
-	login        session
-	sessions     *Sessions
-	unverified   atomic.Bool
-	closed       atomic.Bool
-	writes       sync.Mutex
-	timeline     int64 // assigned while holding writes, scoped to this login
-	mu           sync.RWMutex
-	shelf        library
-	active       *cueMap
-	stale        atomic.Bool
-	rejected     map[string]bool // guarded by writes
-	tools        management
-	cache        atomic.Pointer[store]
-	recovery     atomic.Pointer[store]
-	failedPlaces map[string]bool // guarded by mu, separate from durable pending places
+	use                 activityMarks
+	origin              string
+	ctx                 context.Context
+	stop                context.CancelFunc
+	transport           Transport
+	http                *http.Client
+	auth                sync.Mutex
+	login               session
+	decision            *pendingDecision // guarded by auth and persisted with the login
+	preview             *sharingReview   // guarded by writes
+	revoked             atomic.Bool
+	sessions            *Sessions
+	unverified          atomic.Bool
+	closed              atomic.Bool
+	writes              sync.Mutex
+	timeline            int64 // assigned while holding writes, scoped to this login
+	mu                  sync.RWMutex
+	shelf               library
+	active              *cueMap
+	stale               atomic.Bool
+	rejected            map[string]bool // guarded by writes
+	tools               management
+	artTarget, artToken string // last displayed artwork panel, guarded by writes
+	cache               atomic.Pointer[store]
+	recovery            atomic.Pointer[store]
+	failedPlaces        map[string]bool // guarded by mu, separate from durable pending places
 }
 
 var (
-	cancelled  = errors.New("Connection closed.")
-	invalid    = errors.New("Pagehound returned unexpected data. Refresh the library.")
-	offline    = errors.New("Couldn’t reach Pagehound. Check the server address and connection.")
-	expired    = errors.New("Your session ended. Sign in again.")
-	conflict   = errors.New("Your library changed. Refresh before trying again.")
-	denied     = errors.New("You no longer have access. Refresh your library.")
-	missing    = errors.New("This edition is unavailable. Refresh your library.")
-	gone       = errors.New("The library is still updating. Try again shortly.")
-	keyPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{1,128}$")
+	cancelled     = errors.New("Connection closed.")
+	invalid       = errors.New("Pagehound returned unexpected data. Refresh the library.")
+	offline       = errors.New("Couldn’t reach Pagehound. Check the server address and connection.")
+	expired       = errors.New("Your session ended. Sign in again.")
+	conflict      = errors.New("Your library changed. Refresh before trying again.")
+	denied        = errors.New("You no longer have access. Refresh your library.")
+	accessPending = errors.New("Refresh your library to check access before trying again.")
+	missing       = errors.New("This edition is unavailable. Refresh your library.")
+	gone          = errors.New("The library is still updating. Try again shortly.")
+	keyPattern    = regexp.MustCompile("^[a-zA-Z0-9_-]{1,128}$")
 )
 
 func origin(raw string) (string, error) {
@@ -110,7 +121,7 @@ func newClient(base string, transport Transport) *Client {
 	return c
 }
 func (c *Client) signIn(name, password string) error {
-	var id identity
+	var id advertised
 	if err := c.public("info", nil, &id); err != nil {
 		return err
 	}
@@ -118,7 +129,11 @@ func (c *Client) signIn(name, password string) error {
 		return errors.New("This address needs a Pagehound v1 server.")
 	}
 	var s session
-	err := c.public("session", map[string]string{"username": strings.TrimSpace(name), "password": password}, &s)
+	body := fields{"username": strings.TrimSpace(name), "password": password}
+	if id.PrivateLibrariesV1 {
+		body["capabilities"] = []string{"privateLibrariesV1"}
+	}
+	err := c.public("session", body, &s)
 	if err == expired {
 		return errors.New("Check your username and password.")
 	}
@@ -126,7 +141,7 @@ func (c *Client) signIn(name, password string) error {
 		return err
 	}
 	id.UserID = s.UserID
-	if id != s.identity || s.UserID == "" || s.AccessToken == "" || s.RefreshToken == "" {
+	if id.identity != s.identity || id.PrivateLibrariesV1 != s.PrivateLibrariesV1 || s.UserID == "" || s.AccessToken == "" || s.RefreshToken == "" {
 		return invalid
 	}
 	c.login = s
@@ -174,6 +189,7 @@ func (c *Client) close(revoke bool) {
 	}
 	login := c.login
 	c.login = session{}
+	c.decision = nil
 	c.auth.Unlock()
 	if c.transport != nil {
 		c.transport.Cancel()
@@ -267,7 +283,15 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 		return nil, expired
 	case 403:
 		return nil, denied
+	case 426:
+		return nil, upgrade
 	case 400, 413, 422:
+		if r.Code == 413 && (strings.HasPrefix(route, "/v1/sharing/") || strings.HasPrefix(route, "/v1/uploads/")) {
+			return nil, quotaError
+		}
+		if strings.HasPrefix(route, "/v1/sharing/") || strings.HasPrefix(route, "/v1/uploads/") {
+			return nil, fileError
+		}
 		if route == "/v1/manage" {
 			return nil, errors.New("Check the values and file size, then reload to try again.")
 		}
@@ -308,7 +332,7 @@ func (c *Client) rotate(ctx context.Context, previous session) (session, error) 
 	if !next.identity.complete() || next.AccessToken == "" || next.RefreshToken == "" {
 		return session{}, invalid
 	}
-	if next.identity != previous.identity {
+	if next.identity != previous.identity || previous.PrivateLibrariesV1 && !next.PrivateLibrariesV1 {
 		return session{}, expired
 	}
 	return next, nil
@@ -352,6 +376,10 @@ func (c *Client) renew(token string) (err error) {
 	return nil
 }
 func (c *Client) request(route, body, span, tag string, limit int64) (*Reply, error) {
+	checkAccess := !strings.HasPrefix(route, "/v1/catalog") && route != "/v1/session/capabilities"
+	if checkAccess && c.AccessChanged() {
+		return nil, accessPending
+	}
 	if c.Offline() {
 		return nil, onlineOnly
 	}
@@ -359,10 +387,20 @@ func (c *Client) request(route, body, span, tag string, limit int64) (*Reply, er
 	r, err := c.fetch(c.ctx, route, body, token, span, tag, limit)
 	if err == expired && !c.Closed() {
 		if err = c.renew(token); err == nil {
+			if checkAccess && c.AccessChanged() {
+				return nil, accessPending
+			}
 			r, err = c.fetch(c.ctx, route, body, c.sessionInfo().AccessToken, span, tag, limit)
 			if err == expired {
 				c.endSession()
 			}
+		}
+	}
+	if err == denied || err == missing || err == gone {
+		if strings.HasPrefix(route, "/v1/items/") || strings.HasPrefix(route, "/v1/files/") || strings.HasPrefix(route, "/v1/playback/") ||
+			(err == denied || err == missing) && (route == "/v1/change" || strings.HasPrefix(route, "/v1/maps/")) ||
+			err == denied && (strings.HasPrefix(route, "/v1/covers/") || strings.HasPrefix(route, "/v1/portraits/")) {
+			c.revokeAccess()
 		}
 	}
 	return r, err
@@ -379,12 +417,15 @@ func (c *Client) get(route string, limit int64, out any) error {
 }
 
 func (c *Client) Cover(id string) ([]byte, error) {
-	return c.cover(id, true)
+	return c.CoverScoped(id, "", "")
 }
 
-func (c *Client) cover(id string, allowSaved bool) ([]byte, error) {
+func (c *Client) CoverScoped(id, branch, scope string) ([]byte, error) {
+	return c.cover(id, true, branch, scope)
+}
+func (c *Client) cover(id string, allowSaved bool, branch, scope string) ([]byte, error) {
 	b, ok := c.item(id)
-	if !ok {
+	if !ok || !b.inScope(branch, scope) {
 		return nil, missing
 	}
 	if c.Offline() {
@@ -396,7 +437,7 @@ func (c *Client) cover(id string, allowSaved bool) ([]byte, error) {
 			return data, nil
 		}
 	}
-	if err == missing && b.Kind == "audio" && b.Pair != "" {
+	if mate, ok := c.item(b.Pair); err == missing && b.Kind == "audio" && ok && mate.inScope(branch, scope) {
 		r, err = c.request("/v1/covers/"+b.Pair, "", "", "", 8<<20)
 	}
 	if err != nil {

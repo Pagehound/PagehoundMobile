@@ -54,6 +54,9 @@ func (c *Client) allowedTarget(target string) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	s := &c.shelf
+	if target == "/upload" && s.PrivateLibrariesV1 {
+		return s.Upload && !c.Offline()
+	}
 	if !s.NativeManage {
 		return false
 	}
@@ -104,7 +107,7 @@ func (c *Client) ServerToolsTitle() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	s := &c.shelf
-	if !s.NativeManage || c.Offline() || c.Closed() {
+	if !s.NativeManage && !(s.PrivateLibrariesV1 && s.Upload) || c.Offline() || c.Closed() {
 		return ""
 	}
 	if s.Admin {

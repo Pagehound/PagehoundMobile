@@ -273,7 +273,7 @@ private fun ToolEditor(action: JSONObject, submit: (String) -> Unit) {
             }
             val click = { if (destructive || prompt.isNotEmpty()) confirm = true else commit() }
             if (destructive) TextButton(click) { Text(label, color = colors.error) }
-            else Action(label, fields.isNotEmpty(), click)
+            else Action(label, fields.isNotEmpty(), onClick = click)
         }
     }
 }

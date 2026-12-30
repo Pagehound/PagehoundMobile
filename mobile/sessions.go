@@ -3,6 +3,7 @@ package mobile
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -18,8 +19,9 @@ type LoginVault interface {
 }
 
 type savedLogin struct {
-	Origin  string
-	Session session
+	Origin   string
+	Session  session
+	Decision *pendingDecision `json:",omitempty"`
 }
 
 // Sessions is shared by every scene and media controller in one app process.
@@ -30,6 +32,7 @@ type Sessions struct {
 	dir     string
 	mu      sync.Mutex
 	owner   *Client
+	account string // local storage scope retained through Forget until RemoveDownloads
 	problem atomic.Bool
 }
 
@@ -66,14 +69,16 @@ func Restore(s *Sessions, transport Transport) (*Client, error) {
 	}
 	c := newClient(base, transport)
 	c.login = a
+	c.decision = saved.Decision
 	c.sessions = s
 	c.unverified.Store(true)
 	s.owner = c
+	s.account = a.identity.scope(base)
 	return c, nil
 }
 
 func (c *Client) verifyServer() error {
-	var id identity
+	var id advertised
 	if err := c.public("info", nil, &id); err != nil {
 		return err
 	}
@@ -82,11 +87,38 @@ func (c *Client) verifyServer() error {
 	}
 	expected := c.sessionInfo().identity
 	id.UserID = expected.UserID
-	if id != expected {
+	if id.identity != expected {
 		c.endSession()
 		return expired
 	}
 	c.unverified.Store(false)
+	if id.PrivateLibrariesV1 && !c.sessionInfo().PrivateLibrariesV1 {
+		// A failed opt-in may have committed. Verify again on the next open,
+		// never fall through to a shared catalog with an unknown scope.
+		r, err := c.request("/v1/session/capabilities", `{"capabilities":["privateLibrariesV1"]}`, "", "", 1<<20)
+		if err != nil {
+			c.unverified.Store(true)
+			return err
+		}
+		var account advertised
+		if json.Unmarshal(r.Data, &account) != nil || account.identity != expected || !account.PrivateLibrariesV1 {
+			c.endSession()
+			return expired
+		}
+		c.auth.Lock()
+		defer c.auth.Unlock()
+		if c.Closed() {
+			return cancelled
+		}
+		c.login.PrivateLibrariesV1 = true
+		s := c.sessions
+		s.mu.Lock()
+		s.saveLocked(c)
+		s.mu.Unlock()
+	} else if !id.PrivateLibrariesV1 && c.sessionInfo().PrivateLibrariesV1 {
+		c.endSession()
+		return expired
+	}
 	return nil
 }
 
@@ -102,6 +134,7 @@ func (s *Sessions) Remember(c *Client) {
 	defer s.mu.Unlock()
 	c.sessions = s
 	s.owner = c
+	s.account = c.login.identity.scope(c.origin)
 	s.saveLocked(c)
 }
 
@@ -109,7 +142,7 @@ func (s *Sessions) saveLocked(c *Client) {
 	if s.owner != c {
 		return
 	}
-	data := encode(savedLogin{c.origin, c.login})
+	data := encode(savedLogin{c.origin, c.login, c.decision})
 	if s.vault.StoreLogin(data) || s.vault.StoreLogin(data) {
 		s.problem.Store(false)
 		return
@@ -133,15 +166,39 @@ func (s *Sessions) Forget() error {
 	return nil
 }
 
+// HasHeldPlaces lets the current reader confirm removal even after
+// download permission was withdrawn and the offline catalog was purged.
+func (s *Sessions) HasHeldPlaces() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.account == "" || !filepath.IsAbs(s.dir) {
+		return false
+	}
+	disk.Lock()
+	defer disk.Unlock()
+	_, err := os.Stat(heldPath(storeRoot(s.dir), s.account))
+	return !os.IsNotExist(err)
+}
+
 // RemoveDownloads is for a confirmed sign-out, even from the restore screen
 // before a client owns the local library.
 func (s *Sessions) RemoveDownloads() error {
 	if !filepath.IsAbs(s.dir) {
 		return storageError
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	disk.Lock()
 	defer disk.Unlock()
-	return (&store{root: storeRoot(s.dir)}).purge()
+	root := storeRoot(s.dir)
+	if err := (&store{root: root}).purge(); err != nil {
+		return err
+	}
+	if err := removeHeld(root, s.account); err != nil {
+		return err
+	}
+	s.account = ""
+	return nil
 }
 
 func (c *Client) invalidateLocked() {
@@ -156,7 +213,7 @@ func (c *Client) invalidateLocked() {
 	}
 	// A cold restore may be rejected before EnableDownloads claims a cache.
 	disk.Lock()
-	if local, err := readStore(s.dir); err == nil && local.Scope == c.login.identity.scope(c.origin) {
+	if local, err := readStore(s.dir); err == nil && local.account() == c.login.identity.scope(c.origin) {
 		local.claim()
 		local.lock()
 	}

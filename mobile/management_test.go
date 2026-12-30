@@ -3,6 +3,10 @@ package mobile
 import "testing"
 
 func TestNativeActionsAreScoped(t *testing.T) {
+	policy := operation{ID: "private-libraries", Label: "Save private library settings", Values: map[string]string{"policyRevision": "one"}}
+	if !policy.valid("admin") || policy.valid("settings") {
+		t.Fatal("private library policy must stay in administration")
+	}
 	for _, a := range []operation{
 		{ID: "scan", Label: "Scan"},
 		{ID: "preferences", Label: "Save", Fields: []input{{Key: "q", Kind: "link"}}},

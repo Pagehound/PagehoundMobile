@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
     // can play from a voice query directly through AudioService.
     private fun handleSearch(intent: Intent) {
         if (intent.action != MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return
-        if (app.grant != null) return
+        if (app.grant != null || app.busy || app.route == "sharing") return
         app.browser.select("Library")
         app.browser.page.query = intent.getStringExtra(SearchManager.QUERY).orEmpty().take(256)
         app.route = "home"
@@ -164,27 +164,109 @@ internal fun Heading(text: String, size: Int = 26) =
     )
 
 @Composable
+internal fun LibraryShortcut() {
+    IconButton({ app.openLibrary() }, enabled = app.lockedBooks.isEmpty()) {
+        Icon(painterResource(R.drawable.books), "Library")
+    }
+}
+
+@Composable
+private fun PlayerExit() {
+    fun stop() {
+        app.service?.pause()
+        app.service?.clear()
+        app.current = ""
+        app.back()
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        if (maxWidth >= 156.dp * androidx.compose.ui.platform.LocalDensity.current.fontScale) {
+            Action("Stop listening", onClick = ::stop)
+        } else {
+            var more by remember { mutableStateOf(false) }
+            Box {
+                IconButton({ more = true }) { Icon(Icons.Default.MoreVert, "Player options") }
+                DropdownMenu(more, { more = false }) {
+                    MenuAction("Stop listening", R.drawable.stop_analysis) {
+                        more = false
+                        stop()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun Hint(text: String) =
     Text(text, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
 
+// Action glyphs lead the title. Keep the opposite slot free for selection checks.
 @Composable
-internal fun Action(text: String, primary: Boolean = false, onClick: () -> Unit) {
+internal fun MenuAction(
+    title: String,
+    icon: Int,
+    enabled: Boolean = true,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    DropdownMenuItem(
+        text = { Text(title, Modifier.padding(vertical = 6.dp)) },
+        leadingIcon = { Icon(painterResource(icon), null, Modifier.size(24.dp)) },
+        enabled = enabled,
+        colors = if (destructive)
+            MenuDefaults.itemColors(textColor = colors.error, leadingIconColor = colors.error)
+        else MenuDefaults.itemColors(),
+        onClick = onClick,
+    )
+}
+
+@Composable
+internal fun RowScope.ActionIcon(icon: Int, size: Dp = 20.dp, gap: Dp = 8.dp) {
+    Icon(painterResource(icon), null, Modifier.size(size))
+    Spacer(Modifier.width(gap))
+}
+
+@Composable
+internal fun Action(text: String, primary: Boolean = false, icon: Int? = null, onClick: () -> Unit) {
     val perform = {
         app.noteUse()
         onClick()
     }
-    if (primary) Button(perform) { Text(text) } else TextButton(perform) { Text(text) }
+    val label: @Composable RowScope.() -> Unit = {
+        if (icon != null) ActionIcon(icon)
+        Text(text)
+    }
+    if (primary) Button(perform, content = label) else TextButton(perform, content = label)
 }
 
 @Composable
-internal fun Cover(b: Book, modifier: Modifier) {
+internal fun EdgeAction(text: String, enabled: Boolean = true, icon: Int? = null, onClick: () -> Unit) {
+    TextButton(
+        onClick = { app.noteUse(); onClick() },
+        enabled = enabled,
+        modifier = Modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(4.dp),
+        contentPadding = PaddingValues(0.dp),
+    ) {
+        if (icon != null) ActionIcon(icon)
+        // Match the button's minimum width so short labels stay on the leading edge.
+        Text(text, Modifier.widthIn(min = ButtonDefaults.MinWidth))
+    }
+}
+
+@Composable
+internal fun Cover(
+    b: Book,
+    modifier: Modifier,
+    scope: CatalogScope = app.browser.filter.takeIf { it.includes(b) } ?: CatalogScope(),
+) {
     val c = app.client ?: return
-    val bitmap by
-        produceState<ImageBitmap?>(null, c, b.id, app.artRevision) {
+    val bitmap by key(app.clientEpoch, b.id, b.generation, b.raw.optLong("AudienceRevision"), scope, app.artRevision) {
+        produceState<ImageBitmap?>(null) {
             value =
                 withContext(Dispatchers.IO) {
                     try {
-                        val data = c.cover(b.id)
+                        val data = c.coverScoped(b.id, scope.branch, scope.audience)
                         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                         BitmapFactory.decodeByteArray(data, 0, data.size, opts)
                         opts.inJustDecodeBounds = false
@@ -198,14 +280,23 @@ internal fun Cover(b: Book, modifier: Modifier) {
                     }
                 }
             if (c.closed() && app.client === c) app.logout("Your session ended. Sign in again.")
+            else app.checkAccess(c)
         }
+    }
+    val shape = RoundedCornerShape(4.dp)
     Box(
         modifier
             .aspectRatio(if (b.audio) 1f else 2f / 3f)
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color(0xff284b42))
+            .clip(shape)
+            .background(if (bitmap == null) Color(0xff284b42) else Color.Transparent)
     ) {
-        bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        bitmap?.let {
+            Image(
+                it, null,
+                Modifier.align(Alignment.BottomCenter).aspectRatio(it.width.toFloat() / it.height).clip(shape),
+                contentScale = ContentScale.Fit,
+            )
+        }
             ?: Text(
                 b.title,
                 Modifier.padding(12.dp),
@@ -240,12 +331,11 @@ private fun Pagehound() {
         ) {
             Column(Modifier.safeDrawingPadding().imePadding()) {
                 val s = app.shelf
-                if (app.error.isNotEmpty()) {
+                val notices = app.notices
+                if (notices.message.isNotEmpty() || app.blocked && !app.accessLost) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                         Text(
-                            listOf(app.error, app.unconfirmed)
-                                .filter { it.isNotBlank() }
-                                .joinToString(" "),
+                            notices.message,
                             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             color = colors.error,
                         )
@@ -265,7 +355,7 @@ private fun Pagehound() {
                                     Text("Discard and refresh")
                                 }
                             }
-                        } else Action("Dismiss") { app.error = "" }
+                        } else if (app.error.isNotEmpty()) EdgeAction("Dismiss") { app.error = "" }
                     }
                 }
                 if (app.confirmSwitch) {
@@ -300,6 +390,7 @@ private fun Pagehound() {
                     )
                 }
                 app.confirming?.let { n ->
+                    val reviewPlaces = n > 0 && s?.download == true
                     AlertDialog(
                         onDismissRequest = { app.confirming = null },
                         title = { Text("Sign out and remove downloads?") },
@@ -310,17 +401,46 @@ private fun Pagehound() {
                             }
                         },
                         dismissButton = {
-                            Action(if (n > 0 && s != null) "Review places" else "Cancel") {
+                            Action(if (reviewPlaces) "Review places" else "Cancel") {
                                 app.confirming = null
-                                if (n > 0 && s != null) app.showDownloads()
+                                if (reviewPlaces) app.showDownloads()
                             }
                         },
                     )
                 }
-                if (s == null) SignIn()
+                if (notices.showRetry && s != null && !app.accessLost && !app.busy && !app.offline) {
+                    var forget by remember(app.clientEpoch, app.pendingChoice) { mutableStateOf(false) }
+                    if (forget) AlertDialog(
+                        onDismissRequest = { forget = false },
+                        title = { Text("Clear this request?") },
+                        text = { Text("This won’t undo a change the server already saved.") },
+                        confirmButton = {
+                            Action("Clear request") {
+                                forget = false
+                                app.resolveChoice(retry = false)
+                            }
+                        },
+                        dismissButton = { Action("Cancel") { forget = false } },
+                    )
+                    Column(pad) {
+                        Text(if (app.retryFailed) "Still unable to confirm this change." else "Pagehound couldn’t confirm your last change.",
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        FlowRow {
+                            OutlinedButton({ app.resolveChoice(retry = true) }) { Text(app.pendingChoice) }
+                            Action("Don’t retry") { forget = true }
+                        }
+                    }
+                }
+                if (app.accessLost) {
+                    if (app.busy) Text("Checking library access…", pad)
+                    else Action("Refresh library") { app.refresh() }
+                } else if (s == null) SignIn()
                 else
                     key(app.clientEpoch) {
                         val b = s.books[app.selected]
+                        val scope = app.scopeFor(app.selected)
+                        val catalog = remember(s, scope) { s.scoped(scope) }
+                        app.modePrompt?.let { ChoosePlace(it) }
                         var panel by remember(b?.id, app.route) { mutableStateOf("") }
                         val active = s.books[app.current]
                         val back = { app.back() }
@@ -333,9 +453,23 @@ private fun Pagehound() {
                                 IconButton(back) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                                 }
-                                Spacer(Modifier.weight(1f))
-                                if (app.route == "book" && b != null) BookMenu(s, b) { panel = it }
-                                if (app.route == "tools") {
+                                if (app.route == "sharing") app.sharingReview?.let { request ->
+                                    Text(
+                                        if (request.optString("series").isNotEmpty()) "Share series"
+                                        else sharingTitle(
+                                            request.getString("action"),
+                                            s.books[request.getString("share")]?.let(s::libraryName),
+                                        ),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        modifier = Modifier.semantics { heading() },
+                                    )
+                                }
+                                if (app.route == "player" && active != null) {
+                                    LibraryShortcut()
+                                    PlayerExit()
+                                } else Spacer(Modifier.weight(1f))
+                                if (app.route == "book" && b != null) BookMenu(catalog, b) { panel = it }
+                                if (app.route == "tools" && app.grant?.has("file") == false) {
                                     if (!app.toolBusy) Action("Done") { app.finishTools() }
                                 }
                             }
@@ -347,17 +481,23 @@ private fun Pagehound() {
                                 app.route == "downloads" -> DownloadSettings()
                                 app.route == "appearance" -> app.appearance.Screen()
                                 app.route == "book" && b != null ->
-                                    key(b.id) { Details(s, b, panel) { panel = it } }
-                                app.route == "read" && b != null -> key(b.id) { Reader(s, b) }
-                                app.route == "player" && active != null -> PlayerScreen(s, active)
+                                    key(b.id) { Details(catalog, b, panel) { panel = it } }
+                                app.route == "read" && b != null -> key(b.id, app.along) { Reader(catalog, b) }
+                                app.route == "player" && active != null -> {
+                                    val playerScope = app.scopeFor(active.id)
+                                    PlayerScreen(remember(s, playerScope) { s.scoped(playerScope) }, active)
+                                }
                                 app.route == "account" -> Account(s)
                                 app.route == "administration" -> Administration(s)
+                                app.route == "sharing" -> app.sharingReview?.let { SharingScreen(it) }
                                 app.route == "tools" -> ServerTools()
                                 else -> Browser(s)
                             }
                         }
-                        if (active != null && app.route != "player" && app.route != "read")
-                            MiniPlayer(active)
+                        if (active != null && app.route != "player" && app.route != "read") {
+                            val other = app.route == "book" && b != null && catalog.audio(b)?.id != active.id
+                            if (!other || app.playing) MiniPlayer(active, other = other)
+                        }
                         if (app.route == "home" && app.browser.page.kind != "Activity") Destinations()
                     }
             }
@@ -552,15 +692,15 @@ private fun SignIn() {
             Button({ connect() }, field.heightIn(min = 48.dp), enabled = !checking && !app.busy) {
                 Text(if (app.busy || checking) "Signing in…" else "Sign in")
             }
+            Box(field, contentAlignment = Alignment.Center) { PrivacyPolicyLink() }
         }
-        PrivacyPolicyLink()
     }
 }
 
 private const val POLICY_URL = "https://github.com/Pagehound/PagehoundMobile/blob/main/PRIVACY.md"
 
 @Composable
-internal fun PrivacyPolicyLink() {
+internal fun PrivacyPolicyLink(inAccount: Boolean = false) {
     val context = LocalContext.current
     var unavailable by remember { mutableStateOf(false) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -577,7 +717,11 @@ internal fun PrivacyPolicyLink() {
                     }
             },
             modifier = Modifier.heightIn(min = 48.dp),
-        ) { Text("Privacy policy") }
+            contentPadding = PaddingValues(0.dp),
+        ) {
+            if (inAccount) ActionIcon(R.drawable.privacy, 24.dp, 12.dp)
+            Text("Privacy policy", style = if (inAccount) MaterialTheme.typography.bodyLarge else LocalTextStyle.current)
+        }
         if (unavailable) {
             Text("Couldn’t open the policy. Copy this address into a browser.")
             SelectionContainer { Text(POLICY_URL) }

@@ -12,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
 import kotlinx.coroutines.*
@@ -55,33 +57,20 @@ private fun Input(
     )
 }
 
-private fun JSONObject.includes(b: Book) = strings("Items").any { it == b.id || it == b.pair }
-
 @Composable
-internal fun CollectionControls(s: Shelf, p: Section) {
-    var dialog by remember(p) { mutableStateOf("") }
+internal fun CollectionDialog(s: Shelf, p: Section, dialog: String, show: (String) -> Unit) {
+    val close = { show("") }
     val v = s.collections.find { it.getString("ID") == p.group }
+    val allowed = if (dialog == "new") p.group.isEmpty() else v?.getBoolean("Shared") == false
+    if (!allowed) {
+        LaunchedEffect(Unit) { close() }
+        return
+    }
     val name = v?.getString("Name").orEmpty()
     val revision = v?.getLong("Revision") ?: 0
-    fun close() {
-        dialog = ""
-    }
-    if (p.group == "")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Heading("Collections")
-            Spacer(Modifier.weight(1f))
-            Action("New collection") { dialog = "new" }
-        }
-    else if (v?.getBoolean("Shared") == true) Hint("Shared collection")
-    else if (v != null)
-        FlowRow {
-            Action("Add books", true) { dialog = "choose" }
-            Action("Rename") { dialog = "rename" }
-            Action("Delete") { dialog = "delete" }
-        }
     when (dialog) {
         "delete" ->
-            Confirm("Delete “$name”? The books will stay in your library.", ::close) {
+            Confirm("Delete “$name”? The books will stay in your library.", close) {
                 app.manage("delete", p.group, base = revision) { app.browser.back() }
             }
         "new",
@@ -89,7 +78,7 @@ internal fun CollectionControls(s: Shelf, p: Section) {
             Input(
                 if (v == null) "New collection" else "Rename collection",
                 name,
-                dismiss = ::close,
+                dismiss = close,
             ) {
                 app.manage(if (v == null) "create" else "rename", p.group, it, base = revision) {
                     close()
@@ -100,7 +89,7 @@ internal fun CollectionControls(s: Shelf, p: Section) {
             if (v != null) {
                 var q by remember { mutableStateOf("") }
                 AlertDialog(
-                    onDismissRequest = ::close,
+                    onDismissRequest = close,
                     title = { Heading("Books in $name", 22) },
                     text = {
                         Column {
@@ -130,8 +119,8 @@ internal fun CollectionControls(s: Shelf, p: Section) {
                                             b.title,
                                             Modifier.weight(1f).padding(horizontal = 8.dp),
                                         )
-                                        if (v.includes(b))
-                                            Action("Remove") { dialog = "remove-" + b.id }
+                                        if (s.includes(v, b))
+                                            Action("Remove") { show("remove-" + b.id) }
                                         else
                                             Action("Add") {
                                                 app.manage(
@@ -146,13 +135,13 @@ internal fun CollectionControls(s: Shelf, p: Section) {
                             }
                         }
                     },
-                    confirmButton = { Action("Done", onClick = ::close) },
+                    confirmButton = { Action("Done", onClick = close) },
                 )
             }
         else ->
             if (dialog.startsWith("remove-")) {
                 val id = dialog.removePrefix("remove-")
-                Confirm("Remove ${s.books[id]?.title} from $name?", { dialog = "choose" }) {
+                Confirm("Remove ${s.books[id]?.title} from $name?", { show("choose") }) {
                     app.manage("remove", p.group, extra = id, base = revision)
                 }
             }
@@ -169,7 +158,7 @@ internal fun UndoMark(b: Book) {
         visible = false
     }
     if (visible && removed.getLong("Revision") == b.raw.getLong("BookmarksRevision"))
-        Action("Undo bookmark removal") {
+        EdgeAction("Undo bookmark removal") {
             app.manage(
                 "restoreBookmark",
                 b.id,
@@ -185,8 +174,8 @@ internal fun NoteActions(s: Shelf, b: Book, m: JSONObject) {
     var edit by remember(id) { mutableStateOf(false) }
     var remove by remember(id) { mutableStateOf(false) }
     val notes = s.data.optBoolean("BookmarkNotes")
-    if (notes) IconButton({ edit = true }) { Icon(Icons.Default.Edit, "Edit bookmark note") }
-    IconButton({ remove = true }) { Icon(Icons.Default.Delete, "Remove bookmark") }
+    if (notes) IconButton({ edit = true }) { Icon(painterResource(R.drawable.edit), "Edit bookmark note") }
+    IconButton({ remove = true }) { Icon(painterResource(R.drawable.trash), "Remove bookmark") }
     if (edit) {
         val revision = remember { b.raw.getLong("BookmarksRevision") }
         Input("Edit bookmark", m.getString("Label"), "Private note", { edit = false }) {
@@ -284,17 +273,16 @@ internal fun PlaceDecision(s: Shelf, b: Book) {
 }
 
 @Composable
-internal fun Organize(s: Shelf, b: Book) {
+internal fun Organize(s: Shelf, b: Book, manage: () -> Unit) {
     val editions = listOfNotNull(s.ebook(b), s.audio(b))
-    val tools = s.data.optBoolean("NativeManage")
     var show by remember(b.id) { mutableStateOf("") }
     val close = { show = "" }
     Column {
         val creators =
             editions.flatMap { it.raw.list("Contributors") }.distinctBy { it.getString("Name") }
-        FlowRow {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             creators.forEach { a ->
-                Action(a.getString("Name")) {
+                EdgeAction(a.getString("Name")) {
                     val name = a.getString("Name")
                     app.browser.push(
                         Section("Authors", a.getString("ID").ifEmpty { "name:" + name }, name)
@@ -306,7 +294,7 @@ internal fun Organize(s: Shelf, b: Book) {
                 .distinctBy { it.getString("Name") }
                 .forEach { a ->
                     val name = a.getString("Name")
-                    Action((name + " " + a.getString("Number")).trim()) {
+                    EdgeAction((name + " " + a.getString("Number")).trim()) {
                         app.browser.push(
                             Section("Series", a.getString("ID").ifEmpty { "name:" + name }, name)
                         )
@@ -315,22 +303,22 @@ internal fun Organize(s: Shelf, b: Book) {
             editions
                 .flatMap { it.raw.strings("Genres") }
                 .distinctBy { it.lowercase() }
-                .forEach { g -> Action(g) { app.browser.push(Section("Genres", g, g)) } }
+                .forEach { g -> EdgeAction(g) { app.browser.push(Section("Genres", g, g)) } }
         }
         s.audio(b)
             ?.raw
             ?.strings("Narrators")
             ?.takeIf { it.isNotEmpty() }
             ?.let { Hint("Narrated by " + it.joinToString()) }
-        FlowRow {
-            Action("Collections") { show = "collections" }
-            Action("Manage editions") { show = if (show == "editions") "" else "editions" }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            EdgeAction("Collections", icon = R.drawable.shelves) { show = "collections" }
+            EdgeAction(EDITIONS, icon = R.drawable.editions, onClick = manage)
         }
         if (show == "collections") {
             var new by remember { mutableStateOf(false) }
             var removal by remember { mutableStateOf<JSONObject?>(null) }
             for (v in s.collections) {
-                val has = v.includes(b)
+                val has = s.includes(v, b)
                 if (v.getBoolean("Shared") && !has) continue
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(v.getString("Name"), Modifier.weight(1f))
@@ -358,105 +346,105 @@ internal fun Organize(s: Shelf, b: Book) {
                     )
                 }
             }
-            Action("Create and add") { new = true }
+            EdgeAction("Create and add", icon = R.drawable.add) { new = true }
             if (new)
                 Input("Create and add", dismiss = { new = false }) {
                     app.manage("create", value = it, extra = b.id) { new = false }
                 }
-            Action("Done", onClick = close)
+            EdgeAction("Done", onClick = close)
         }
-        for (ed in editions) {
-            val r = ed.raw
-            val p = ed.place
-            val label = if (ed.audio) "Audiobook" else "Ebook"
-            if (show == "editions")
-                key(ed.id) {
-                    var editing by remember { mutableStateOf(false) }
-                    var confirm by remember { mutableStateOf("") }
-                    HorizontalDivider()
-                    Heading(label + " · " + ed.title, 21)
-                    Hint(
-                        if (p.getBoolean("Finished")) "Finished"
-                        else if (ed.audio) time(ed.seconds) + " of " + time(ed.duration)
-                        else "Section ${p.optInt("Spine")+1}, paragraph ${p.getInt("Paragraph")+1}"
-                    )
-                    s.data
-                        .list("Libraries")
-                        .find { it.getString("ID") == r.getString("Library") }
-                        ?.let { Hint(it.getString("Name")) }
-                    for (key in
-                        listOf(
-                            "Subtitle",
-                            "Publisher",
-                            "PublishedYear",
-                            "Language",
-                            "ISBN",
-                            "ASIN",
-                        )) r.optString(key)
-                        .takeIf { it != "" }
-                        ?.let { Hint(key.replace("PublishedYear", "Published") + "  " + it) }
-                    if (r.strings("Tags").isNotEmpty())
-                        Hint("Tags  " + r.strings("Tags").joinToString())
-                    val wasFinished = p.getBoolean("Finished")
-                    FlowRow {
-                        if (ed.audio || s.download) {
-                            Action(if (wasFinished) "Mark unfinished" else "Mark finished") {
-                                confirm = if (wasFinished) "unfinished" else "finish"
-                            }
-                            if (p.getLong("Revision") > 0)
-                                Action("Mark unread") { confirm = "reset" }
-                            r.optJSONObject("Previous")?.let {
-                                Action("Restore previous place") { confirm = "return" }
-                            }
-                        }
-                        if (s.data.optBoolean("Metadata")) {
-                            Action("Edit metadata") { editing = true }
-                            if (tools) {
-                                Action("Change cover") { app.tools("/covers/" + ed.id) }
-                                Action("Match or restore metadata") { app.tools("/edit/" + ed.id) }
-                            }
-                        }
-                        if (ed.audio && tools && s.data.optBoolean("Convert"))
-                            Action("Convert audio") { app.tools("/convert/" + ed.id) }
-                        if (
-                            ed == editions.first() &&
-                                editions.size == 2 &&
-                                editions.none {
-                                    it.raw.getBoolean("MigrationHeld") ||
-                                        it.raw.getBoolean("ListeningHeld") ||
-                                        it.raw.list("Held").isNotEmpty()
-                                } &&
-                                s.download
-                        ) {
-                            Action("Finish both") { confirm = "finishBoth" }
-                            Action("Reset both") { confirm = "resetBoth" }
-                        }
-                    }
-                    if (editing) Metadata(ed) { editing = false }
-                    if (confirm != "") {
-                        val op = confirm
-                        val question =
-                            when (op) {
-                                "reset" ->
-                                    "Reset this ${label.lowercase()} on every device? Bookmarks will stay."
-                                "return" -> "Restore the previous saved place?"
-                                "finishBoth" -> "Mark both editions finished?"
-                                "resetBoth" -> "Reset both editions on every device?"
-                                "finish" -> "Mark this ${label.lowercase()} finished?"
-                                else -> "Mark this ${label.lowercase()} unfinished?"
-                            }
-                        Confirm(question, { confirm = "" }) {
-                            app.manage(
-                                op,
-                                ed.id,
-                                base =
-                                    r.optJSONObject("Previous")
-                                        ?.getJSONObject("Place")
-                                        ?.getLong("Revision") ?: 0L,
-                            )
-                        }
+    }
+}
+
+@Composable
+internal fun ManageEditions(s: Shelf, b: Book, close: () -> Unit) {
+    val editions = listOfNotNull(s.ebook(b), s.audio(b))
+    var confirm by remember { mutableStateOf<Pair<Book, ProgressAction>?>(null) }
+    var companion by remember { mutableStateOf<Book?>(null) }
+    val pending = confirm
+    if (pending != null) {
+        val (book, action) = pending
+        Text(action.confirmation(book, companion), style = MaterialTheme.typography.titleMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                colors = if (action.action == "reset")
+                    ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
+                else ButtonDefaults.buttonColors(),
+                onClick = {
+                    app.noteUse()
+                    close()
+                    app.progress(book, action, companion)
+                },
+            ) {
+                Text(action.label)
+            }
+            Action("Cancel") { confirm = null }
+        }
+        return
+    }
+    val tools = s.data.optBoolean("NativeManage")
+    Heading(EDITIONS)
+    fun review(book: Book, action: ProgressAction) {
+        companion = app.shelf?.books?.get(book.pair)
+        confirm = book to action
+    }
+    for (ed in editions) key(ed.id) {
+        val r = ed.raw
+        val p = ed.place
+        var editing by remember { mutableStateOf(false) }
+        var restore by remember { mutableStateOf(false) }
+        val options = s.progressOptions(ed, app.offline)
+        if (!app.offline || options.isNotEmpty()) {
+            HorizontalDivider()
+            Heading(ed.format, 21)
+            if (ed.title != b.title) Text(ed.title, fontFamily = display)
+            if (ed.private) PrivateLabel("Private") else Hint(s.libraryName(ed))
+            Text(when {
+                ed.finished -> "Finished"
+                !ed.hasProgress -> "Not started"
+                ed.audio -> time(ed.seconds) + " of " + time(ed.duration)
+                else -> "Section ${p.optInt("Spine")+1}, paragraph ${p.getInt("Paragraph")+1}"
+            })
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                for (action in options.filterNot { it.both }) EdgeAction(action.label, icon = action.icon) {
+                    if (ed.progressV1 && action.action != "reset")
+                        app.progress(ed, action, app.shelf?.books?.get(ed.pair))
+                    else review(ed, action)
+                }
+                if (!app.offline && !r.isNull("Previous") && (ed.audio || s.download))
+                    EdgeAction("Restore previous place", icon = R.drawable.restore) { restore = true }
+            }
+        }
+        if (!app.offline) {
+            if (s.uploadOptions?.optBoolean("Enabled") == true && ed.hasSharing)
+                EditionMenu(s, ed)
+            for (key in listOf("Subtitle", "Publisher", "PublishedYear", "Language", "ISBN", "ASIN"))
+                r.optString(key).takeIf { it.isNotEmpty() }
+                    ?.let { Hint(key.replace("PublishedYear", "Published") + "  " + it) }
+            if (r.strings("Tags").isNotEmpty()) Hint("Tags  " + r.strings("Tags").joinToString())
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (s.data.optBoolean("Metadata")) {
+                    EdgeAction("Edit metadata", icon = R.drawable.edit) { editing = true }
+                    if (tools) {
+                        EdgeAction("Change cover", icon = R.drawable.artwork) { app.tools("/covers/" + ed.id) }
+                        EdgeAction("Match or restore metadata", icon = R.drawable.lookup) { app.tools("/edit/" + ed.id) }
                     }
                 }
+                if (ed.audio && tools && s.data.optBoolean("Convert"))
+                    EdgeAction("Convert audio", icon = R.drawable.convert) { app.tools("/convert/" + ed.id) }
+            }
+            if (editing) Metadata(ed) { editing = false }
+            if (restore) Confirm("Restore the previous saved place?", { restore = false }) {
+                app.manage("return", ed.id, base = r.getJSONObject("Previous").getJSONObject("Place").getLong("Revision"))
+            }
+        }
+    }
+    val first = editions.first()
+    val pair = s.progressOptions(first, app.offline).filter { it.both }
+    if (pair.isNotEmpty()) {
+        HorizontalDivider()
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            pair.forEach { action -> EdgeAction(action.label, icon = action.icon) { review(first, action) } }
         }
     }
 }
@@ -464,12 +452,18 @@ internal fun Organize(s: Shelf, b: Book) {
 @Composable
 internal fun Jobs(s: Shelf, visit: Section) {
     val c = app.client ?: return
-    var jobs by remember { mutableStateOf<List<JSONObject>?>(null) }
+    var jobs by remember(visit) { mutableStateOf<List<JSONObject>?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     LaunchedEffect(c, reload) {
         while (isActive) {
             try {
-                jobs = withContext(Dispatchers.IO) { JSONArray(c.activity()).objects() }
+                val latest = withContext(Dispatchers.IO) { JSONArray(c.activity()).objects() }
+                if (app.client !== c) return@LaunchedEffect
+                jobs = latest
+                latest.asSequence().filter { it.optBoolean("Refresh") }
+                    .map { it.getString("Ebook") }.distinct().take(4).forEach { id ->
+                        app.perform { it.poll(id) }
+                    }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -491,7 +485,7 @@ internal fun Jobs(s: Shelf, visit: Section) {
         return
     }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(20.dp), state = visit.jobScroll) {
-        if (rows.isEmpty()) item { Text("No jobs yet. Open a book to request analysis.") }
+        if (rows.isEmpty()) item { Text("No jobs yet.") }
         items(rows) { j ->
             val b = s.books[j.getString("Item")] ?: return@items
             val a = j.getString("Kind") == "align"
@@ -520,39 +514,57 @@ internal fun Jobs(s: Shelf, visit: Section) {
                         else "Convert to " + j.getString("Kind").uppercase()
                     )
                     Heading(b.title, 22)
+                    val e = if (a) s.ebook(b)?.takeIf { it.matchesActivity(j) } else null
                     Text(
                         if (j.optBoolean("Expired")) "Expired"
+                        else if (a) analysisStatus(state, j.optString("Cause").ifBlank { e?.job?.optString("Cause").orEmpty() })
                         else state.replaceFirstChar { it.uppercase() }
                     )
                     if (state in listOf("running", "queued", "paused")) {
                         val n = j.getInt("Progress")
                         LinearProgressIndicator({ n / 100f }, Modifier.fillMaxWidth())
                     }
+                    if (e != null) AnalysisActions(s, e, b, activity = true) { reload++ }
                 }
             }
         }
     }
 }
 
+private val ProgressAction.icon get() = when (action) {
+    "finish" -> R.drawable.finished
+    "unfinished" -> R.drawable.unfinished
+    else -> R.drawable.reset_progress
+}
+
 @Composable
 private fun AccountLink(
     title: String,
-    icon: Int? = null,
+    icon: Int,
     opensPage: Boolean = true,
+    enabled: Boolean = true,
+    expanded: Boolean? = null,
     go: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = go).heightIn(min = 48.dp),
+        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = go)
+            .semantics {
+                if (expanded != null) stateDescription = if (expanded) "Expanded" else "Collapsed"
+            }.heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) {
-            Icon(painterResource(icon), null, Modifier.size(24.dp), tint = colors.primary)
-            Spacer(Modifier.width(12.dp))
-        }
-        Text(title, Modifier.weight(1f), color = colors.primary)
-        if (opensPage) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+        val color = if (enabled) colors.primary else colors.onSurface.copy(alpha = .38f)
+        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = color)
+        Spacer(Modifier.width(12.dp))
+        Text(title, Modifier.weight(1f), color = color)
+        if (opensPage) Icon(
+            if (expanded == true) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            null, tint = if (enabled) LocalContentColor.current else color,
+        )
     }
 }
+
+internal fun JSONObject?.hasStorageLimit() = this?.optBoolean("Enabled") == true && !isNull("QuotaBytes")
 
 @Composable
 internal fun Account(s: Shelf) {
@@ -565,6 +577,7 @@ internal fun Account(s: Shelf) {
             Heading("Account")
             Text(d.getString("Username"))
             SelectionAddress()
+            if (s.uploadOptions.hasStorageLimit()) StorageUsage(s.uploadOptions)
             if (s.download || app.client?.storagePaused() == true)
                 AccountLink("Downloads", R.drawable.downloads) { app.showDownloads() }
             if (app.offline) {
@@ -577,33 +590,44 @@ internal fun Account(s: Shelf) {
                     app.noteUse()
                     app.route = "appearance"
                 }
+                val libraries = d.list("Libraries")
+                if (libraries.isNotEmpty()) {
+                    var show by remember { mutableStateOf(false) }
+                    AccountLink("Libraries", R.drawable.books, expanded = show) {
+                        app.noteUse()
+                        show = !show
+                    }
+                    if (show) Column(
+                        Modifier.padding(start = 36.dp, bottom = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        libraries.forEach { Text(it.getString("Name")) }
+                    }
+                }
+                if (d.optBoolean("NativeManage"))
+                    AccountLink("Account preferences and sessions", R.drawable.account_settings) {
+                        app.tools("/settings")
+                    }
             }
             AccountLink("Sign out", R.drawable.sign_out, opensPage = false) {
                 app.noteUse()
                 app.requestExit()
             }
         }
-        item { PrivacyPolicyLink() }
-        if (app.offline) return@LazyColumn
-        item {
+        if (!app.offline) item {
             Heading("Read Along", 22)
             app.preferences?.let { pref ->
                 val f = pref.getString("Follow")
                 val h = pref.getBoolean("Highlight")
                 Text("When switching formats")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("ask" to "Ask me", "together" to "Together", "apart" to "Separate")
-                        .forEach { (v, t) ->
-                            FilterChip(v == f, { app.updatePreferences(v, h) }, { Text(t) })
-                        }
-                }
+                FollowPicker(f) { app.updatePreferences(it, h) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Mark the narrated paragraph", Modifier.weight(1f))
                     Switch(h, { app.updatePreferences(f, it) })
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Mark the ebook as read when I finish listening", Modifier.weight(1f))
+                Text("Mark the ebook finished when I finish listening", Modifier.weight(1f))
                 Switch(
                     d.getBoolean("MarkRead"),
                     {
@@ -616,23 +640,11 @@ internal fun Account(s: Shelf) {
                 )
             }
         }
-        item {
-            var show by remember { mutableStateOf(false) }
-            if (d.list("Libraries").isNotEmpty()) {
-                Action(if (show) "Hide libraries" else "Libraries") { show = !show }
-                if (show) d.list("Libraries").forEach { lib -> Text(lib.getString("Name")) }
-            }
-        }
-        if (!d.optBoolean("NativeManage"))
+        if (!app.offline && !d.optBoolean("NativeManage"))
             item {
                 Hint("Update Pagehound on the server and sign in again for account management.")
             }
-        if (d.optBoolean("NativeManage"))
-            item {
-                AccountLink("Account preferences and sessions", R.drawable.account_settings) {
-                    app.tools("/settings")
-                }
-            }
+        item { PrivacyPolicyLink(inAccount = true) }
     }
 }
 
@@ -649,23 +661,27 @@ internal fun Administration(s: Shelf) {
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Heading(title, 30)
-        if (d.optBoolean("Upload") || d.optBoolean("Convert")) {
+        val canUpload = d.optBoolean("Upload") && s.choices.destinations.isNotEmpty()
+        if (canUpload || d.optBoolean("Convert")) {
             Spacer(Modifier.height(10.dp))
             Heading("Books", 22)
-            if (d.optBoolean("Upload")) AccountLink("Upload to Pagehound") { app.tools("/upload") }
-            if (d.optBoolean("Convert")) AccountLink("Convert to EPUB") { app.tools("/epub") }
+            if (canUpload)
+                AccountLink("Upload book", R.drawable.upload, enabled = !app.busy && !app.blocked && app.pendingChoice.isEmpty()) {
+                    app.tools("/upload")
+                }
+            if (d.optBoolean("Convert")) AccountLink("Convert to EPUB", R.drawable.convert) { app.tools("/epub") }
         }
         if (d.optBoolean("Invite") && !d.optBoolean("Admin")) {
             Spacer(Modifier.height(10.dp))
             Heading("People", 22)
-            AccountLink("Add reader") { app.tools("/add-reader") }
+            AccountLink("Add reader", R.drawable.add_reader) { app.tools("/add-reader") }
         }
         if (d.optBoolean("Admin") || d.optBoolean("Install")) {
             Spacer(Modifier.height(10.dp))
             Heading("Server", 22)
             if (d.optBoolean("Admin"))
-                AccountLink("Server settings and readers") { app.tools("/admin") }
-            if (d.optBoolean("Install")) AccountLink("Install a theme") { app.tools("/themes") }
+                AccountLink("Server settings and readers", R.drawable.server_tools) { app.tools("/admin") }
+            if (d.optBoolean("Install")) AccountLink("Install a theme", R.drawable.appearance) { app.tools("/themes") }
         }
     }
 }
@@ -678,7 +694,7 @@ private fun SelectionAddress() {
 }
 
 internal class TypographyChoice {
-    var menu by mutableStateOf(false)
+    var menu by mutableStateOf("")
     var face by mutableStateOf("Literata")
     var size by mutableIntStateOf(21)
     var width by mutableIntStateOf(720)
@@ -686,104 +702,118 @@ internal class TypographyChoice {
 }
 
 @Composable
-internal fun ReadOptions(page: JSONObject, b: Book, select: (Int, Int) -> Unit) {
+internal fun Bookmarks(b: Book, close: () -> Unit, select: (JSONObject) -> Unit) {
+    if (!app.offline)
+        Action("Add bookmark here", true, icon = R.drawable.add) {
+            if (b.audio) app.edit(b.id, "bookmark", time = app.at)
+            else app.edit(b.id, "bookmark", spine = app.section, paragraph = app.para)
+            close()
+        }
+    if (app.offline && b.marks.isEmpty()) Text("No bookmarks on this device.")
+    b.marks.forEach { m ->
+        val label = m.optString("Label").ifBlank {
+            if (b.audio) time(m.getDouble("Seconds"))
+            else if (!m.isNull("Spine")) "Section ${m.getInt("Spine")+1}, paragraph ${m.getInt("Paragraph")+1}"
+            else "No matching passage"
+        }
+        TextButton(
+            onClick = { select(m) },
+            enabled = b.audio || !m.isNull("Spine"),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            contentPadding = PaddingValues(0.dp),
+        ) { Text(label, Modifier.fillMaxWidth()) }
+    }
+}
+
+@Composable
+internal fun ReadOptions(page: JSONObject, b: Book, audio: Book?, select: (Int, Int) -> Unit) {
     val pref = app.type
-    if (!pref.menu) return
+    if (pref.menu.isEmpty()) return
     var search by remember { mutableStateOf("") }
-    var tab by remember { mutableStateOf("Contents") }
     val rows = page.getJSONArray("Rows")
-    AlertDialog(
-        onDismissRequest = {
-            app.noteUse()
-            pref.menu = false
-        },
-        title = { Heading("Reading options", 23) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                FlowRow {
-                    listOf("Contents", "Find", "Text", "Bookmarks").forEach {
-                        Action(it, tab == it) { tab = it }
+    val close = { pref.menu = "" }
+    BookSheet(close) {
+        if (pref.menu == "Reading options") {
+            Heading("Reading options")
+            Text("Typeface")
+            FlowRow {
+                listOf(
+                        "Literata",
+                        "Source Serif",
+                        "Atkinson",
+                        "System sans",
+                        "Book’s own",
+                    )
+                    .forEach { f ->
+                        FilterChip(pref.face == f, {
+                            app.noteUse()
+                            pref.face = f
+                        }, { Text(f) })
                     }
-                }
-                when (tab) {
-                    "Text" -> {
-                        Text("Typeface")
-                        FlowRow {
-                            listOf(
-                                    "Literata",
-                                    "Source Serif",
-                                    "Atkinson",
-                                    "System sans",
-                                    "Book’s own",
-                                )
-                                .forEach { f ->
-                                    FilterChip(pref.face == f, {
-                                        app.noteUse()
-                                        pref.face = f
-                                    }, { Text(f) })
-                                }
-                        }
-                        Text("Text size ${pref.size}")
-                        Slider(
-                            pref.size.toFloat(),
-                            { pref.size = it.toInt() },
-                            onValueChangeFinished = { app.noteUse() },
-                            valueRange = 10f..32f,
-                            steps = 21,
-                        )
-                        Text("Line spacing")
-                        FlowRow {
-                            Action("Normal", !pref.wide) { pref.wide = false }
-                            Action("Wide", pref.wide) { pref.wide = true }
-                        }
-                        Text("Page width")
-                        FlowRow {
-                            listOf(510 to "Narrow", 720 to "Standard", 920 to "Wide").forEach {
-                                (width, t) ->
-                                Action(t, pref.width == width) { pref.width = width }
-                            }
-                        }
-                    }
-                    "Find" -> {
-                        OutlinedTextField(
-                            search,
-                            { search = it },
-                            label = { Text("Find in section") },
-                            singleLine = true,
-                        )
-                        if (search.isNotBlank()) {
-                            val found =
-                                (0 until rows.length())
-                                    .filter { rows.getString(it).contains(search, true) }
-                                    .take(40)
-                            if (found.isEmpty()) Text("No matches in this section.")
-                            found.forEach { i ->
-                                Action(rows.getString(i).take(140)) { select(app.section, i) }
-                            }
-                        }
-                    }
-                    "Bookmarks" -> {
-                        if (b.marks.isEmpty()) Text("No bookmarks yet.")
-                        b.marks.forEach { m ->
-                            if (!m.isNull("Spine"))
-                                Action(
-                                    m.getString("Label").ifEmpty {
-                                        "Section ${m.getInt("Spine")+1}, paragraph ${m.getInt("Paragraph")+1}"
-                                    }
-                                ) {
-                                    select(m.getInt("Spine"), m.getInt("Paragraph"))
-                                }
-                        }
-                    }
-                    else ->
-                        page.strings("Titles").forEachIndexed { i, t ->
-                            Action(t.ifEmpty { "Section ${i+1}" }, app.section == i) {
-                                select(i, 0)
-                            }
-                        }
+            }
+            Text("Text size ${pref.size}")
+            Slider(
+                pref.size.toFloat(),
+                { pref.size = it.toInt() },
+                onValueChangeFinished = { app.noteUse() },
+                valueRange = 10f..32f,
+                steps = 21,
+            )
+            Text("Line spacing")
+            FlowRow {
+                Action("Normal", !pref.wide) { pref.wide = false }
+                Action("Wide", pref.wide) { pref.wide = true }
+            }
+            Text("Page width")
+            FlowRow {
+                listOf(510 to "Narrow", 720 to "Standard", 920 to "Wide").forEach {
+                    (width, t) ->
+                    Action(t, pref.width == width) { pref.width = width }
                 }
             }
-        },
-        confirmButton = { Action("Done", true) { pref.menu = false } },
-    )
+        } else {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Contents", "Find", "Bookmarks").forEach { tab ->
+                    FilterChip(tab == pref.menu, { pref.menu = tab }, { Text(tab) })
+                }
+            }
+            when (pref.menu) {
+                "Find" -> {
+                    OutlinedTextField(
+                        search,
+                        { search = it },
+                        label = { Text("Find in section") },
+                        singleLine = true,
+                    )
+                    if (search.isNotBlank()) {
+                        val found = (0 until rows.length())
+                            .filter { rows.getString(it).contains(search, true) }.take(40)
+                        if (found.isEmpty()) Text("No matches in this section.")
+                        found.forEach { i ->
+                            EdgeAction(rows.getString(i).take(140)) { select(app.section, i) }
+                        }
+                    }
+                }
+                "Bookmarks" -> Bookmarks(b, close) { m -> select(m.getInt("Spine"), m.getInt("Paragraph")) }
+                else -> {
+                    if (!app.offline && audio != null && page.getBoolean("Ready") &&
+                        app.client?.canFollow(b.id) == true)
+                        EdgeAction("Move audio to this passage", icon = R.drawable.narration) {
+                            close()
+                            if (audio.id == app.current) app.service?.pause()
+                            app.edit(b.id, "place", "consent", spine = app.section, paragraph = app.para)
+                        }
+                    page.strings("Titles").forEachIndexed { i, title ->
+                        TextButton(
+                            { select(i, 0) }, Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(0.dp),
+                        ) {
+                            Text(title.ifEmpty { "Section ${i+1}" }, Modifier.fillMaxWidth(),
+                                color = if (app.section == i) colors.primary else colors.onSurface)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

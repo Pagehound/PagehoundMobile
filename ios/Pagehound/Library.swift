@@ -3,6 +3,7 @@ import SwiftUI
 
 struct Named: Decodable, Identifiable {
   let ID, Name: String
+  let Visibility: String?
   var id: String { self.ID.isEmpty ? Name : self.ID }
 }
 struct SeriesEntry: Decodable { let ID, Name, Number: String }
@@ -12,7 +13,10 @@ struct CollectionEntry: Decodable, Identifiable {
   let Shared: Bool
   let Revision: Int64
   var id: String { self.ID }
-  func includes(_ b: Book) -> Bool { (Items ?? []).contains { $0 == b.ID || $0 == b.Pair } }
+  func includes(_ b: Book, in shelf: Shelf) -> Bool {
+    let companion = shelf.book(b.Pair)?.ID
+    return (Items ?? []).contains { $0 == b.ID || $0 == companion }
+  }
 }
 struct HeldPlace: Decodable {
   let ID: String
@@ -59,13 +63,25 @@ struct Place: Decodable {
   let Paragraph: Int
   let Seconds: Double
   let Finished: Bool
+  let Manual: Bool?
+  var started: Bool { (Spine ?? 0) > 0 || Paragraph > 0 || Seconds > 0 }
 }
 struct Job: Decodable {
-  let State, Note, Cause: String
+  let ID, State, Note, Cause: String
+  let Revision: Int64
+  let CanCancel: Bool?
   let Progress: Int
+  var status: String { analysisStatus(State, cause: Cause) }
+  var cancellation: String { State == "requested" ? "Cancel request" : "Cancel analysis" }
 }
 struct Book: Decodable, Identifiable {
   let Library, Number, Subtitle, Publisher, PublishedYear, Language, ISBN, ASIN: String
+  let Visibility: String?
+  let AudienceRevision: Int64?
+  let SharingActions: [String]?
+  let ProgressActionsV1: Bool?
+  var personal: Bool { Visibility == "private" }
+  var format: String { audio ? "Audiobook" : "Ebook" }
   let Contributors: [Named]?
   let SeriesList: [SeriesEntry]?
   let Genres, Tags, Narrators: [String]?
@@ -85,18 +101,81 @@ struct Book: Decodable, Identifiable {
   let Bookmarks: [Mark]?
   let Place: Place
   let Rating: Int
-  let Added, Timeline: Int64
+  let Added, Timeline, PairRevision: Int64
+  var companionGeneration: String?
+  var binding: EditionBinding {
+    EditionBinding(item: self.ID, generation: Generation, companion: Pair,
+                   companionGeneration: companionGeneration ?? "", revision: PairRevision)
+  }
+  var handoffPlace: HandoffPlace {
+    HandoffPlace(edition: binding, revision: Place.Revision, follow: Follow, map: MapID)
+  }
   let Tied: Bool
   let Analysis: Job?
   var id: String { self.ID }
   var audio: Bool { Kind == "audio" }
   var duration: Double { (Tracks.last?.Offset ?? 0) + (Tracks.last?.Seconds ?? 0) }
+  var resumeTime: Double {
+    playbackStart(seconds: Place.Seconds, duration: duration)
+  }
+  var held: Bool { MigrationHeld || ListeningHeld || !(Held ?? []).isEmpty }
+  func compatibleProgress(with mate: Book?) -> Bool {
+    guard !Pair.isEmpty else { return mate == nil }
+    guard let mate, mate.ID == Pair, mate.Pair == self.ID, mate.audio != audio else { return false }
+    return (mate.ProgressActionsV1 == true) == (ProgressActionsV1 == true)
+  }
+  func supportsProgress(with mate: Book?) -> Bool {
+    ProgressActionsV1 == true && compatibleProgress(with: mate)
+  }
   func chapterAt(_ at: Double) -> Chapter? { Chapters?.last { $0.Start <= at } }
   func chapter(_ at: Double) -> String? { chapterAt(at)?.Title }
   var location: String {
-    if audio { return clock(duration - Place.Seconds) + " left" }
+    if audio { return clock(duration - resumeTime) + " left" }
     if let spine = Place.Spine { return "Section \(spine + 1)" }
     return "In progress"
+  }
+}
+
+struct ProgressRequest {
+  let edition: Book
+  let companion: Book?
+  let action: ProgressAction
+  let both: Bool
+
+  var label: String { action.label(both: both) }
+  var modern: Bool { edition.supportsProgress(with: companion) }
+  var question: String {
+    let subject: String
+    if both, let companion {
+      subject = edition.Title == companion.Title ? "the ebook and audiobook of “\(edition.Title)”" :
+        "the ebook “\(edition.Title)” and audiobook “\(companion.Title)”"
+    } else { subject = "the \(edition.format.lowercased()) “\(edition.Title)”" }
+    switch action {
+    case .reset: return "Reset progress for \(subject) on every device? Your bookmarks will stay."
+    case .finish: return "Mark \(subject) finished?"
+    case .unfinished: return "Mark \(subject) unfinished?"
+    }
+  }
+  var consequence: String? {
+    guard !modern && action == .finish else { return nil }
+    if both { return "This server moves the audiobook to the end." }
+    if edition.audio {
+      return companion == nil ? "This server moves playback to the end." :
+        "This server moves playback to the end and may also finish the ebook."
+    }
+    return companion == nil ? nil : "This server may also move the audiobook to the end."
+  }
+}
+
+struct ModeChoice {
+  let ebook, audiobook: Book
+  let mode: BookMode
+  let choices: Int
+  var text: Handoff? { mode == .read ? .saved : (choices & 1 != 0 ? .fromText : nil) }
+  var audio: Handoff? { mode == .listen ? .saved : (choices & 2 != 0 ? .fromAudio : nil) }
+  func matches(_ shelf: Shelf?) -> Bool {
+    HandoffReview(text: ebook.handoffPlace, audio: audiobook.handoffPlace)
+      .matches(text: shelf?.book(ebook.ID)?.handoffPlace, audio: shelf?.book(audiobook.ID)?.handoffPlace)
   }
 }
 // Index once during background decoding. Looking ahead must not scan the
@@ -104,11 +183,17 @@ struct Book: Decodable, Identifiable {
 struct BookIndex: Decodable, RandomAccessCollection {
   private let books: [Book]
   private let positions: [String: Int]
+  let privateLibrary: String?
   init(from decoder: Decoder) throws {
-    books = try [Book](from: decoder)
-    var result = [String: Int](minimumCapacity: books.count)
-    for (i, book) in books.enumerated() { result[book.id] = i }
+    var decoded = try [Book](from: decoder)
+    var result = [String: Int](minimumCapacity: decoded.count)
+    for (i, book) in decoded.enumerated() { result[book.id] = i }
+    for i in decoded.indices {
+      if let j = result[decoded[i].Pair] { decoded[i].companionGeneration = decoded[j].Generation }
+    }
+    books = decoded
     positions = result
+    privateLibrary = books.first(where: \.personal)?.Library
   }
   var startIndex: Int { books.startIndex }
   var endIndex: Int { books.endIndex }
@@ -118,16 +203,52 @@ struct BookIndex: Decodable, RandomAccessCollection {
 
 struct Shelf: Decodable {
   let Username: String
+  let PrivateLibrariesV1: Bool?
+  let UploadOptions: UploadChoices?
+  private var projection: Filters?
+  var filters: Filters { projection ?? Filters() }
+  var hasScopes: Bool { UploadOptions?.Enabled == true || Items.privateLibrary != nil }
+  func canUpload(from filters: Filters) -> Bool {
+    guard Upload else { return false }
+    if PrivateLibrariesV1 == true { return UploadOptions?.canUpload(from: filters) == true }
+    guard filters.scope != "private" else { return false }
+    return branches.contains { filters.branch.isEmpty || filters.branch == $0.ID }
+  }
+  var branches: [Named] {
+    (Libraries ?? []).filter {
+      $0.Visibility != "private" && $0.ID != Items.privateLibrary && $0.ID != UploadOptions?.personal?.id
+    }
+  }
+  func scoped(_ filters: Filters) -> Shelf {
+    var copy = self
+    copy.projection = filters.audience
+    return copy
+  }
+  func includes(_ b: Book) -> Bool { filters.includes(b.Visibility, library: b.Library) }
+  func name(of b: Book) -> String {
+    b.personal ? "Private" : Libraries?.first { $0.ID == b.Library }?.Name ?? "Shared"
+  }
   let Metadata, Admin, Invite, Upload, Convert, Install, NativeManage, BookmarkNotes, MarkRead: Bool
   let FinishRevision: Int64
   let Libraries: [Named]?
   let Collections: [CollectionEntry]?
 
   let Items: BookIndex
+  let RecordingIDs: Set<String>?
   let Manage, Analyze, Download: Bool
-  var works: [Book] { Items.filter { !$0.audio || $0.Pair.isEmpty } }
-  var recordings: [Book] { Items.filter(\.audio).sorted { $0.Place.Updated > $1.Place.Updated } }
-  func book(_ id: String) -> Book? { Items.book(id) }
+  var works: [Book] { Items.filter { includes($0) && (!$0.audio || book($0.Pair) == nil) } }
+  var recordings: [Book] {
+    Items.filter(isRecording).sorted { $0.Place.Updated > $1.Place.Updated }
+  }
+  func isRecording(_ b: Book) -> Bool {
+    // All books uses Go's chosen reference. A scoped list can still play
+    // the other copy at its own position.
+    b.audio && includes(b) && (filters.scoped || RecordingIDs?.contains(b.ID) != false)
+  }
+  func book(_ id: String) -> Book? {
+    guard let b = Items.book(id), includes(b) else { return nil }
+    return b
+  }
   func audio(_ b: Book) -> Book? { b.audio ? b : book(b.Pair) }
   func ebook(_ b: Book) -> Book? { b.audio ? book(b.Pair) : b }
   func recent(_ b: Book) -> Int64 {
@@ -138,8 +259,9 @@ struct Shelf: Decodable {
 
 enum Route: Hashable {
   case activity(UUID)
-  case detail(String)
-  case reader(String, Int, Int, Bool)
+  case detail(String, Filters = Filters())
+  case sharing(SharingRequest)
+  case reader(String, Int, Int, Bool, Bool)
   case downloads
   case account
   case administration
@@ -232,6 +354,8 @@ final class Library: ObservableObject {
         }, checkSession: { [weak self] in
           if self?.client === client && client.closed() {
             self?.logout("Your session ended. Sign in again.")
+          } else {
+            self?.recheckAccess(client)
           }
         })
       }
@@ -239,22 +363,68 @@ final class Library: ObservableObject {
   }
   @Published private var pending: MobileClient?
   private var retryUntil: ContinuousClock.Instant?
+  private var nextAccessCheck: ContinuousClock.Instant?
+  private var checkingClient: MobileClient?
   var openingLibrary: Bool { pending != nil }
   @Published var revision = 0
+  @Published private(set) var catalogGeneration = 0
   @Published var artRevision = 0 {
     didSet { MainActor.assumeIsolated { artwork.invalidate() } }
   }
   @Published var shelf: Shelf? { didSet { revision += 1 } }
+  @Published private(set) var retryFailed = false
+  @Published private(set) var pendingDecision = "" {
+    didSet { if pendingDecision.isEmpty && retryFailed { retryFailed = false } }
+  }
+  var notices: LibraryNotices {
+    let focused: Bool
+    switch path.last {
+    case .reader, .player: focused = true
+    default: focused = false
+    }
+    return LibraryNotices(error: error, place: unconfirmed, blocked: blocked,
+                          pending: !pendingDecision.isEmpty, readingOrPlaying: focused)
+  }
+  private var retryNotice = ""
+  @Published private(set) var checkingAccess = false
+  private(set) var uploadOrigin = Filters()
+  @Published var libraryFilters = Filters()
   @Published var error = ""
-  @Published var busy = false
+  private var independentPlayback: String?
+  @Published var busy = false {
+    didSet { if !busy { independentPlayback = nil } }
+  }
   @Published var blocked = false
   @Published var confirmSwitch = false
   @Published var path: [Route] = []
   @Published var marker = true
   @Published var preferences: ReadingSettings?
-  var upload: MobileUpload?
+  var upload: MobileUpload? {
+    didSet { if upload == nil { uploadOperation = nil } }
+  }
+  @Published var uploadOperation: UploadOperation? {
+    didSet { updateUploadIdleTimer() }
+  }
+  var savingUpload: Bool { uploadOperation?.saving == true }
   @Published var grant: ToolGrant?
-  private(set) var toolOwner: String?
+  private(set) var toolOwner: String? {
+    didSet { updateUploadIdleTimer() }
+  }
+  // Auto-lock is shared by all windows. A match can outlive the review
+  // screen, and a pending receipt can outlive the window that submitted it.
+  private var idleTimerBeforeUpload: Bool?
+  private func updateUploadIdleTimer() {
+    MainActor.assumeIsolated {
+      if uploadOperation != nil && toolOwner != nil {
+        guard idleTimerBeforeUpload == nil else { return }
+        idleTimerBeforeUpload = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+      } else if let previous = idleTimerBeforeUpload {
+        UIApplication.shared.isIdleTimerDisabled = previous
+        idleTimerBeforeUpload = nil
+      }
+    }
+  }
   @Published var type = TextOptions()
   @Published private var unsaved: [String: String] = [:]
   var unconfirmed: String { unsaved.values.sorted().joined(separator: "\n") }
@@ -268,20 +438,32 @@ final class Library: ObservableObject {
   var offline: Bool { client?.offline() == true }
   @Published var confirmExit = false
   @Published var pendingCount = 0
+  @Published var hasHeldPlaces = false
   func requestExit() {
     guard !busy else { return }
     let login = epoch
     Task { @MainActor in
-      let (empty, count) = await Task.detached {
-        (MobileMaySkipRemovalPrompt(DeviceStorage.root.path), MobileUnsyncedCount(DeviceStorage.root.path))
+      let (empty, count, held) = await Task.detached { [sessions] in
+        let count = MobileUnsyncedCount(DeviceStorage.root.path)
+        return (MobileMaySkipRemovalPrompt(DeviceStorage.root.path), count,
+                count == 0 && sessions.hasHeldPlaces())
       }.value
       guard self.epoch == login, !busy else { return }
-      if empty && count == 0 && client?.storagePaused() != true {
+      if empty && count == 0 && !held && client?.storagePaused() != true {
         logout(erase: true)
         return
       }
       pendingCount = count
+      hasHeldPlaces = held
       confirmExit = true
+    }
+  }
+  func confirmRemoval() {
+    // Let SwiftUI dismiss the confirmation before publishing the busy state.
+    let login = epoch
+    DispatchQueue.main.async {
+      guard self.epoch == login else { return }
+      self.logout(erase: true)
     }
   }
   func resolve(_ id: String, choice: String, review: String) {
@@ -506,6 +688,7 @@ final class Library: ObservableObject {
                 try c.storageUnavailable(DeviceStorage.root.path)
               }
               if !resumed { self.sessions.remember(c) }
+              let outstanding = c.pendingDecision()
               DispatchQueue.main.async {
                 guard self.epoch == login else {
                   DispatchQueue.global().async { c.disconnect() }
@@ -516,6 +699,7 @@ final class Library: ObservableObject {
                 self.remembered = true
                 self.checkSignIn()
                 self.client = c
+                self.pendingDecision = outstanding
                 if !self.foregroundScenes.isEmpty { self.noteUse(entry: true) }
                 self.readPreferences()
                 self.shelf = listing
@@ -588,6 +772,13 @@ final class Library: ObservableObject {
     grant = nil
     toolOwner = nil
     preferences = nil
+    pendingDecision = ""
+    retryNotice = ""
+    checkingAccess = false
+    checkingClient = nil
+    nextAccessCheck = nil
+    libraryFilters = Filters()
+    uploadOrigin = Filters()
     type = TextOptions()
     unsaved.removeAll()
     syncAppearance()
@@ -600,6 +791,8 @@ final class Library: ObservableObject {
     blocked = false
     error = message
     confirmExit = false
+    pendingCount = 0
+    hasHeldPlaces = false
     confirmSwitch = false
     if erase { busy = true }
     serial.async {
@@ -619,11 +812,115 @@ final class Library: ObservableObject {
     }
   }
 
+  // The playback clock also drives this check when the phone is locked.
+  func pollAccess(_ c: MobileClient) {
+    guard client === c, !busy, grant == nil, checkingClient == nil,
+      shelf?.PrivateLibrariesV1 == true, !c.offline(),
+      nextAccessCheck.map({ $0 <= .now }) ?? true else { return }
+    checkingClient = c
+    nextAccessCheck = .now + .seconds(30)
+    let playing = audio.current
+    let reading = path.reversed().compactMap { route -> String? in
+      if case .reader(let id, _, _, _, _) = route { return id }
+      return nil
+    }.first ?? ""
+    DispatchQueue.global(qos: .utility).async {
+      c.checkLibraryAccess(for: reading, playing: playing)
+      DispatchQueue.main.async {
+        guard self.client === c else { return }
+        self.checkingClient = nil
+        if c.closed() { self.logout("Your session ended. Sign in again.") }
+        else { self.recheckAccess(c) }
+      }
+    }
+  }
+
+  // Never leave a previous page, car row or an in-flight image on screen
+  // while a lost grant is being reconciled. The Go store owns pending places.
+  @discardableResult func recheckAccess(_ c: MobileClient, force: Bool = false) -> Bool {
+    guard client === c, !c.offline() else { return false }
+    if checkingAccess { return true }
+    guard force || c.accessChanged() else { return false }
+    checkingAccess = true
+    let transfer = upload
+    transfer?.stop()
+    upload = nil
+    grant = nil
+    toolOwner = nil
+    audio.clear()
+    path = []
+    shelf = nil
+    artRevision += 1
+    pendingDecision = ""
+    serial.async { transfer?.close() }
+    refreshAccess()
+    return true
+  }
+
+  func refreshAccess() {
+    guard let c = client, checkingAccess else { return }
+    busy = true
+    error = ""
+    serial.async {
+      do {
+        try c.closeTools()
+        try c.reload()
+        let next = try Self.listing(c)
+        let outstanding = c.pendingDecision()
+        DispatchQueue.main.async {
+          guard self.client === c else { return }
+          self.busy = false
+          guard !c.accessChanged() else {
+            self.error = self.retryNotice.isEmpty
+              ? "Library access changed again. Refresh to continue." : self.retryNotice
+            return
+          }
+          self.checkingAccess = false
+          self.error = self.retryNotice
+          self.retryNotice = ""
+          self.blocked = false
+          self.pendingDecision = outstanding
+          self.install(next)
+          self.syncAppearance()
+        }
+      } catch {
+        DispatchQueue.main.async {
+          guard self.client === c else { return }
+          self.busy = false
+          self.fail(c, error)
+          if !self.retryNotice.isEmpty { self.error = self.retryNotice + " " + self.error }
+        }
+      }
+    }
+  }
+
+  private func install(_ next: Shelf, reloaded: Bool = true) {
+    if reloaded, let old = shelf,
+       old.Download != next.Download || old.PrivateLibrariesV1 != next.PrivateLibrariesV1
+       || old.Items.contains(where: { b in
+         guard let item = next.book(b.ID) else { return true }
+         return b.AudienceRevision != item.AudienceRevision || b.Visibility != item.Visibility
+           || b.Library != item.Library
+       }) {
+      catalogGeneration += 1
+      artRevision += 1
+      // A directory title or a sheet may itself contain revoked metadata.
+      if let start = path.firstIndex(where: { route in
+        switch route {
+        case .group, .reader, .sharing, .activity: return true
+        case .detail(let id, let filters): return next.scoped(filters).book(id) == nil
+        default: return false
+        }
+      }) { path.removeSubrange(start...) }
+    }
+    shelf = next
+  }
+
   func fail(_ c: MobileClient, _ err: Error) {
     guard client === c else { return }
     if c.closed() {
       logout("Your session ended. Sign in again.")
-    } else {
+    } else if checkingAccess || !recheckAccess(c) {
       error = err.localizedDescription
     }
   }
@@ -665,30 +962,84 @@ final class Library: ObservableObject {
       $0.refreshPictures()
     }
   }
+  // Keep the confirmation's original identity. Only our own drained observation
+  // can advance the base between accepting the dialog and enqueuing the change.
+  func progress(_ request: ProgressRequest) {
+    let book = request.edition
+    let mate = request.companion
+    guard !busy, !blocked, grant == nil, samePair(book),
+          let current = shelf?.book(book.id) else { return }
+    let changed = NSError(domain: "Pagehound", code: 2, userInfo: [
+      NSLocalizedDescriptionKey: "Progress changed. Review the saved places and try again."])
+    guard current.Place.Revision == book.Place.Revision,
+          shelf?.book(book.Pair)?.Place.Revision == mate?.Place.Revision,
+          !request.both || (mate?.Pair == book.ID && mate?.audio != book.audio)
+    else { error = changed.localizedDescription; return }
+    let draining = !audio.current.isEmpty && (audio.current == book.id || audio.current == book.Pair)
+    if draining {
+      audio.pause()
+      audio.clear()
+      path.removeAll { $0 == .player }
+    }
+    // Legacy management replaces every playback timeline on reload. Preserve
+    // the other recording's final receipt and resume it only if it still matches.
+    let interrupted = !request.modern && audio.wantsPlay ? shelf?.book(audio.current)?.binding : nil
+    run(reload: !request.modern, write: true, exclusive: request.modern, done: {
+      if let interrupted, let current = self.shelf?.book(interrupted.item),
+         current.binding == interrupted, !current.Place.Finished {
+        self.listen(current, show: false)
+      }
+    }) { client in
+      try Self.requireSavedProgress(client)
+      let drained = try Self.listing(client)
+      guard let target = drained.book(book.id), target.binding == book.binding,
+            drained.book(book.Pair)?.binding == mate?.binding else { throw changed }
+      let other = drained.book(book.Pair)
+      guard target.compatibleProgress(with: other), target.supportsProgress(with: other) == request.modern,
+            draining || (target.Place.Revision == book.Place.Revision &&
+              other?.Place.Revision == mate?.Place.Revision) else { throw changed }
+      if request.modern {
+        try client.progress(book.id, action: request.action.rawValue, both: request.both,
+          generation: book.Generation, pairRevision: book.PairRevision, base: target.Place.Revision,
+          otherBase: other?.Place.Revision ?? 0, otherGeneration: mate?.Generation ?? "")
+      } else {
+        guard let legacy = request.action.legacy(paired: !book.Pair.isEmpty, both: request.both),
+              !client.offline() else { throw changed }
+        try client.manageScoped(legacy, id_: book.ID, value: "", extra: "", base: 0,
+                                branch: "", scope: "")
+      }
+    }
+  }
   func manage(
     _ action: String, _ id: String = "", _ value: String = "", _ extra: String = "",
-    _ base: Int64 = 0, done: @escaping () -> Void = {}
+    _ base: Int64 = 0, observed: Book? = nil, filters: Filters = Filters(),
+    done: @escaping () -> Void = {}
   ) {
-    let moving = [
-      "finish", "unfinished", "reset", "finishBoth", "resetBoth", "return", "keep", "accept",
-    ].contains(action)
+    let moving = ["return", "keep", "accept"].contains(action)
+    if moving {
+      guard let observed, observed.id == id, samePair(observed) else { return }
+    }
     run(reload: moving, write: true, done: done) {
-      try $0.manage(action, id_: id, value: value, extra: extra, base: base)
+      try $0.manageScoped(action, id_: id, value: value, extra: extra, base: base,
+                          branch: filters.branch, scope: filters.scope)
     }
   }
   func disconnect(_ scene: String) {
     guard scene == toolOwner else { return }
     toolOwner = nil
-    finishTools()
+    // The owning task still receives the result after this window closes.
+    if !savingUpload { finishTools() }
   }
   private func present(_ destination: ToolGrant?) {
     grant = destination
     if toolOwner == nil { finishTools() }
   }
-  func tools(_ target: String, owner: String) {
+  func tools(_ target: String, owner: String, filters: Filters? = nil) {
     guard !busy, !blocked, grant == nil, client != nil else { return }
+    if target == "/upload" && !pendingDecision.isEmpty { return }
     toolOwner = owner
     if target == "/upload" {
+      uploadOrigin = filters?.audience ?? libraryFilters
       files(target)
       return
     }
@@ -726,7 +1077,7 @@ final class Library: ObservableObject {
       }
     }
   }
-  func finishTools(_ message: String = "") {
+  func finishTools(_ message: String = "", open item: String = "") {
     guard let target = grant?.target else { return }
     toolOwner = nil
     let transfer = upload
@@ -739,7 +1090,8 @@ final class Library: ObservableObject {
         self.artRevision += 1
         self.appearance.refresh()
         self.readPreferences()
-        self.error = message
+        self.error = self.pendingDecision.isEmpty ? message : ""
+        if !item.isEmpty && self.shelf?.book(item) != nil { self.path.append(.detail(item)) }
       }, failed: { self.blocked = true }
     ) {
       transfer?.close()
@@ -750,14 +1102,125 @@ final class Library: ObservableObject {
       }
     }
   }
+  func confirm(_ preview: SharingPreview, request: SharingRequest, failed: @escaping (String) -> Void) {
+    guard let c = client, preview.mayConfirm, !offline, pendingDecision.isEmpty,
+      path.last == .sharing(request) else { return }
+    var confirmed = false
+    run(
+      reload: true, write: true,
+      done: {
+        if self.path.last == .sharing(request) { self.path.removeLast() }
+        self.artRevision += 1
+      }, reportFailure: { issue in
+        // A successful deletion followed by a failed catalog read must never
+        // leave the former edition or its preview available for reuse.
+        if confirmed {
+          self.recheckAccess(c, force: true)
+        } else if !self.pendingDecision.isEmpty {
+          self.error = ""
+          if self.path.last == .sharing(request) { self.path.removeLast() }
+        } else if self.path.last == .sharing(request), !self.blocked {
+          self.error = ""
+          failed(issue.localizedDescription)
+        } else {
+          self.fail(c, issue)
+        }
+      }
+    ) {
+      try Self.requireSavedProgress($0)
+      try $0.confirmSharing(preview.DecisionID)
+      confirmed = true
+      try $0.reload()
+    }
+  }
+
+  // Check on the serial queue, after pausing has submitted its last place.
+  private static func requireSavedProgress(_ client: MobileClient) throws {
+    guard client.canLeaveLibrary() else {
+      throw NSError(domain: "Pagehound", code: 1, userInfo: [
+        NSLocalizedDescriptionKey: "Progress could not be saved. Review before refreshing."])
+    }
+  }
+
+  private struct UnconfirmedRetry: Error {
+    let notice: String
+  }
+
+  func reconcileDecision(discard: Bool = false) {
+    guard let owner = client, !offline, notices.showRetry, !busy, grant == nil else { return }
+    retryFailed = false
+    var item = ""
+    var confirmed = false
+    run(
+      reload: true,
+      done: {
+        self.artRevision += 1
+        if !item.isEmpty && self.shelf?.book(item) != nil { self.path.append(.detail(item)) }
+      },
+      failed: { if confirmed { self.recheckAccess(owner, force: true) } },
+      reportFailure: { issue in
+        if self.blocked || self.pendingDecision.isEmpty || discard || !owner.canLeaveLibrary() {
+          self.fail(owner, issue)
+        } else {
+          self.retryFailed = true
+        }
+      }
+    ) { c in
+      try Self.requireSavedProgress(c)
+      if discard {
+        try c.discardDecision()
+      } else {
+        var issue: NSError?
+        item = c.retryDecision(&issue)
+        if let issue {
+          // A server denial retires the retry and marks the catalog stale.
+          // A local refusal keeps the original request for the next attempt.
+          if !c.closed(), c.needsReload(), c.pendingDecision().isEmpty {
+            throw UnconfirmedRetry(notice: issue.localizedDescription)
+          }
+          throw issue
+        }
+        confirmed = item.isEmpty
+      }
+      try c.reload()
+    }
+  }
+
   func poll(_ id: String, done: @escaping () -> Void = {}) { run(done: done) { try $0.poll(id) } }
+  // Delayed scroll observations and confirmation dialogs can outlive the
+  // shelf they came from. Reloads fence the serial queue with busy, but a
+  // callback arriving *after* a reload must still match its original pair.
+  func samePair(_ observed: Book) -> Bool {
+    guard let current = shelf?.book(observed.id) else { return false }
+    guard current.binding == observed.binding else {
+      error = "The matching edition changed. Reopen the book and review your place."
+      return false
+    }
+    return true
+  }
+
   func edit(
     _ b: Book, _ kind: String, _ value: String = "", time: Double = 0,
-    spine: Int = 0, paragraph: Int = 0
+    spine: Int = 0, paragraph: Int = 0, companion: Book? = nil
   ) {
     let pairing = kind == "join" || kind == "separate"
+    if pairing || ["analysis", "follow", "rating", "place", "bookmark"].contains(kind) {
+      guard samePair(b) else { return }
+    }
+    if kind == "join" {
+      guard let companion, companion.id == value, samePair(companion) else { return }
+    }
+    if kind == "analysis" {
+      guard let shelf, let current = shelf.book(b.id), let mate = shelf.book(current.Pair),
+        b.Analysis?.ID == current.Analysis?.ID, b.Analysis?.Revision == current.Analysis?.Revision,
+        analysisActions(state: current.Analysis?.State, cause: current.Analysis?.Cause,
+                        canAnalyze: shelf.Analyze, privatePair: current.personal || mate.personal,
+                        canCancel: current.Analysis?.CanCancel)
+          .contains(value) else { return }
+    }
     run(
       reload: pairing, write: true, source: kind == "place" ? b.id : nil,
+      reconcileOnFailure: kind == "analysis",
       done: {
         if kind == "place", self.unsaved[b.id] != nil, self.client?.failedPlace(b.id) == false {
           self.unsaved[b.id] = nil
@@ -771,7 +1234,10 @@ final class Library: ObservableObject {
         }
       }
     ) {
-      if b.audio && kind == "place" {
+      if kind == "analysis" {
+        try $0.analysisAction(b.id, action: value, jobID: b.Analysis?.ID ?? "",
+                              revision: b.Analysis?.Revision ?? 0)
+      } else if b.audio && kind == "place" {
         // Use the timeline of the observed item, never a newer shelf revision.
         try $0.playback(b.id, timeline: b.Timeline, seconds: time, value: value)
       } else {
@@ -782,16 +1248,23 @@ final class Library: ObservableObject {
   }
   private func run(
     reload: Bool = false, write: Bool = false, source: String? = nil,
-    discard: Bool = false, done: @escaping () -> Void = {}, failed: @escaping () -> Void = {},
+    discard: Bool = false, exclusive: Bool = false, reconcileOnFailure: Bool = false,
+    done: @escaping () -> Void = {}, failed: @escaping () -> Void = {},
+    reportFailure: ((Error) -> Void)? = nil,
     _ action: @escaping (MobileClient) throws -> Void
   ) {
-    guard let c = client, !busy, grant == nil, !blocked || discard else { return }
-    if reload {
+    // An exclusive operation already stopped the affected recording. A
+    // different book can still reach a pause or natural end while we wait.
+    let independent = source != nil && source == independentPlayback && !reload && !exclusive
+    guard let c = client, !busy || independent, grant == nil, !blocked || discard else { return }
+    if exclusive {
+      independentPlayback = audio.wantsPlay ? audio.current : nil
+    } else if reload {
       if !discard { audio.pause() }
       audio.clear()
       path.removeAll { $0 == .player }
-      busy = true
     }
+    if reload || exclusive { busy = true }
     serial.async {
       do {
         if reload && !discard && c.needsReload() {
@@ -803,63 +1276,165 @@ final class Library: ObservableObject {
         }
         try action(c)
         let next = try Self.listing(c)
+        let outstanding = reload ? c.pendingDecision() : nil
         DispatchQueue.main.async {
           guard self.client === c else { return }
+          if self.recheckAccess(c) { return }
+          if let outstanding { self.pendingDecision = outstanding }
           let previous = self.shelf?.book(self.audio.current)
-          self.shelf = next
+          self.install(next, reloaded: reload)
           if let previous, let b = next.book(self.audio.current), source == b.Pair,
             previous.Timeline != b.Timeline
           {
             self.audio.adopt(b, client: c)
           }
-          if reload {
+          if reload || exclusive {
             self.busy = false
             self.error = ""
+          }
+          if reload {
             self.blocked = false
             self.unsaved.removeAll()
           }
           done()
         }
-      } catch {
-        let reconciled = reload && !c.needsReload() && !c.closed() ? try? Self.listing(c) : nil
+      } catch let retry as UnconfirmedRetry {
         DispatchQueue.main.async {
           guard self.client === c else { return }
-          if let reconciled { self.shelf = reconciled }
-          if reload { self.busy = false }
+          self.retryNotice = retry.notice
+          self.recheckAccess(c, force: true)
+        }
+      } catch {
+        // A rejected cancellation can still have refreshed the job in Go.
+        let reconcile = reload || exclusive || reconcileOnFailure
+        let reconciled = reconcile && !c.needsReload() && !c.closed() ? try? Self.listing(c) : nil
+        let outstanding = reload ? c.pendingDecision() : nil
+        DispatchQueue.main.async {
+          guard self.client === c else { return }
+          if let outstanding { self.pendingDecision = outstanding }
+          if self.recheckAccess(c) { return }
+          if let reconciled { self.install(reconciled) }
+          if reload || exclusive { self.busy = false }
           if c.needsReload() {
             self.blocked = true
             self.audio.pause()
           }
           failed()
-          self.fail(c, error)
+          if let reportFailure, !c.closed() { reportFailure(error) }
+          else { self.fail(c, error) }
         }
       }
     }
   }
 
-  func startAlong(_ id: String, fromText: Bool, switching: Bool) {
-    run(
-      reload: true, write: true,
-      done: {
-        guard let s = self.shelf, let e = s.book(id), let a = s.audio(e) else { return }
-        self.listen(a, show: switching)
-        self.read(e, along: true)
+  // A mode switch waits behind scroll and playhead receipts on the same
+  // serial queue. Probe only this pair, never the last loaded recording.
+  func switchMode(_ mode: BookMode, from active: BookMode?, ebook: Book, audiobook: Book,
+                  choose: @escaping (ModeChoice) -> Void) {
+    guard !busy, !blocked, grant == nil, samePair(ebook), samePair(audiobook),
+          ebook.Pair == audiobook.ID, audiobook.Pair == ebook.ID else { return }
+    let loaded = audio.current == audiobook.id
+    let playingThis = loaded && audio.wantsPlay
+    let listening = active == .listen || playingThis
+    // In paused Read Along the reader may have scrolled to a new passage.
+    // Drain that observation and apply the follow preference before resuming.
+    if mode == .listen && playingThis {
+      listen(audiobook)
+      return
+    }
+    if loaded { audio.pause() }
+    let origin = path
+    var choices = 0
+    run(exclusive: true, done: {
+      guard self.path == origin, active != .listen || self.audio.current == audiobook.id,
+            self.samePair(ebook), self.samePair(audiobook),
+            let e = self.shelf?.book(ebook.id), let a = self.shelf?.book(audiobook.id) else { return }
+      let preferText = !listening && (active == .read || active == .along ||
+                                     e.Place.Updated >= a.Place.Updated)
+      let request = ModeChoice(ebook: e, audiobook: a, mode: mode, choices: choices)
+      let decision = Handoff.resolve(to: mode, follow: e.Follow, choices: choices,
+                                     hasText: e.Place.started, hasAudio: a.resumeTime > 0,
+                                     preferText: preferText, opening: active == nil && !listening)
+      if decision == .choose { choose(request) }
+      else { self.openMode(request, using: decision, prompted: false) }
+    }) { client in
+      try Self.requireSavedProgress(client)
+      if mode == .along && !client.canFollow(ebook.id) {
+        throw NSError(domain: "Pagehound", code: 3, userInfo: [
+          NSLocalizedDescriptionKey: "Check Read Along settings for this book."])
       }
-    ) { try $0.start(along: id, fromText: fromText) }
+      choices = client.alongChoices(ebook.id)
+    }
+  }
+
+  func openMode(_ request: ModeChoice, using decision: Handoff, prompted: Bool = true) {
+    let e = request.ebook, a = request.audiobook
+    let changed = "The saved places changed. Choose a mode again."
+    guard !busy, !blocked, grant == nil, request.matches(shelf),
+          audio.current != a.ID || !audio.wantsPlay
+    else { error = changed; return }
+    if request.mode == .along {
+      guard client?.canFollow(e.ID) == true else {
+        error = "Check Read Along settings for this book."
+        return
+      }
+      guard decision.canStartAlong(choices: request.choices, hasText: e.Place.started,
+                                   hasAudio: a.resumeTime > 0, tied: e.Tied && a.Tied, offline: offline)
+      else {
+        error = "There’s no matching passage here. Try another position."
+        return
+      }
+    }
+    let origin = path
+    let open = {
+      guard self.path == origin, self.samePair(e), self.samePair(a),
+            let book = self.shelf?.book(e.ID), let recording = self.shelf?.book(a.ID) else { return }
+      switch request.mode {
+      case .read: self.read(book)
+      case .listen: self.listen(recording)
+      case .along:
+        guard self.client?.canFollow(book.ID) == true else { return }
+        self.listen(recording, show: false)
+        self.read(book, along: true)
+      }
+    }
+    if decision == .saved && !prompted {
+      open()
+    } else if decision != .choose {
+      let move = decision != .saved
+      let source = decision == .fromText ? e.ID : a.ID
+      run(write: move, source: move ? source : nil, exclusive: true, done: open) { client in
+        // A remote seek can be awaiting its receipt when the prompt is tapped.
+        // Compare on the same serial queue that applies those receipts.
+        try Self.requireSavedProgress(client)
+        guard request.matches(try Self.listing(client)) else {
+          throw NSError(domain: "Pagehound", code: 3, userInfo: [NSLocalizedDescriptionKey: changed])
+        }
+        if move { try client.start(along: e.ID, fromText: decision == .fromText) }
+      }
+    }
+  }
+  private func display(_ route: Route) {
+    switch path.last {
+    case .player, .reader: path[path.count - 1] = route
+    default: path.append(route)
+    }
   }
   func listen(_ b: Book, at: Double? = nil, show: Bool = true) {
-    guard !blocked, !busy, grant == nil, let c = client else { return }
+    guard !blocked, !busy, grant == nil, let c = client, !recheckAccess(c),
+      let current = shelf?.book(b.ID), current.Generation == b.Generation else { return }
     noteUse()
-    audio.start(b, client: c, at: at)
-    if show { path.append(.player) }
+    audio.start(current, client: c, at: at)
+    if show { display(.player) }
   }
   func read(_ b: Book, at mark: Mark? = nil, along: Bool = false) {
     guard !busy, !blocked, grant == nil else { return }
     noteUse()
-    if !along { audio.pause() }
-    let s = mark?.Spine ?? (b.Place.Finished ? 0 : b.Place.Spine ?? 0)
-    let p = mark?.Paragraph ?? (b.Place.Finished ? 0 : b.Place.Paragraph)
-    path.append(.reader(b.id, s, p, mark != nil))
+    if !along && audio.current == b.Pair { audio.pause() }
+    let restart = b.Place.Finished && b.Place.Manual != true
+    let s = mark?.Spine ?? (restart ? 0 : b.Place.Spine ?? 0)
+    let p = mark?.Paragraph ?? (restart ? 0 : b.Place.Paragraph)
+    display(.reader(b.id, s, p, mark != nil, along))
   }
 }
 
@@ -871,7 +1446,7 @@ func clock(_ seconds: Double) -> String {
 }
 
 // Give the last pending interaction time to finish when the phone locks.
-@MainActor private final class ActivityLifetime {
+@MainActor final class ActivityLifetime {
   private var token = UIBackgroundTaskIdentifier.invalid
   init() {
     token = UIApplication.shared.beginBackgroundTask(withName: "Pagehound activity") { [weak self] in

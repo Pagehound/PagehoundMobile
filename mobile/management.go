@@ -41,7 +41,7 @@ type management struct {
 
 var upgrade = errors.New("Update Pagehound to use these controls.")
 var allowedActions = map[string]string{
-	"settings": "preferences revoke", "admin": "general library analysis conversion permissions scan default-theme remove-theme create-user edit-user disable-user enable-user reset-password revoke-user",
+	"settings": "preferences revoke", "admin": "general library private-libraries analysis conversion permissions scan default-theme remove-theme create-user edit-user disable-user enable-user reset-password revoke-user",
 	"add-reader": "invite", "themes": "search preview install remove", "edit": "search match save restore",
 	"covers": "search save restore", "portraits": "search save restore", "convert": "start discard", "epub": "search read preview add discard", "activity": "pause resume cancel discard",
 }
@@ -177,6 +177,9 @@ func (c *Client) presentPanel(target string, data []byte) (string, error) {
 		}
 	}
 	c.tools = state
+	if area == "portraits" || area == "covers" {
+		c.artTarget, c.artToken = target, p.Revision
+	}
 	p.Revision = ""
 	return encode(p), nil
 }
@@ -187,6 +190,7 @@ func (c *Client) OpenTools(target string) (string, error) {
 	if c.stale.Load() || !c.allowedTarget(target) || target == "/upload" {
 		return "", denied
 	}
+	c.artTarget, c.artToken = "", ""
 	c.tools = management{target: target}
 	c.stale.Store(true)
 	return encode(fields{"target": target}), nil

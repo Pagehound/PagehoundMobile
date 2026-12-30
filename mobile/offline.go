@@ -34,30 +34,35 @@ const timingPrefix = "timing:"
 
 type policy struct{ EPUB, Audio, Timing bool }
 type savedBook struct {
-	Book            edition
-	OtherGeneration string
-	OtherBase       int64
-	Size            int64
+	Book                  edition
+	OtherGeneration       string
+	OtherAudienceRevision int64
+	OtherBase             int64
+	Size                  int64
 }
 type savedMap struct {
 	ID, Audio, EbookGeneration, AudioGeneration string
 	Size                                        int64
 }
 type localPlace struct {
+	Progress                                      *pendingProgress
+	Generation                                    string
 	Device                                        place
 	Later                                         bool
 	Base, OtherBase, PairRevision, FollowRevision int64
+	AudienceRevision, OtherAudienceRevision       int64
 	Pair, OtherGeneration, Request                string
 }
 type manifest struct {
-	Scope        string
-	Until, Last  int64
-	Locked       bool
-	Settings     policy
-	Books        map[string]savedBook
-	Maps         map[string]savedMap
-	Skip, Manual map[string]bool
-	Pending      map[string]localPlace
+	Scope, Account     string
+	PrivateLibrariesV1 bool
+	Until, Last        int64
+	Locked             bool
+	Settings           policy
+	Books              map[string]savedBook
+	Maps               map[string]savedMap
+	Skip, Manual       map[string]bool
+	Pending            map[string]localPlace
 }
 type store struct {
 	art         *artIndex
@@ -144,9 +149,10 @@ func readStore(dir string) (*store, error) {
 		return nil, storageError
 	}
 	defer f.Close()
-	if json.NewDecoder(io.LimitReader(f, 64<<20)).Decode(&s.manifest) != nil || !hexDigest.MatchString(s.Scope) || s.Books == nil || s.Maps == nil || s.Skip == nil || s.Manual == nil || s.Pending == nil {
+	if json.NewDecoder(io.LimitReader(f, 64<<20)).Decode(&s.manifest) != nil || !hexDigest.MatchString(s.Scope) || s.Account != "" && !hexDigest.MatchString(s.Account) || s.Books == nil || s.Maps == nil || s.Skip == nil || s.Manual == nil || s.Pending == nil {
 		return nil, storageError
 	}
+	s.identifyPlaces()
 	if quarantine {
 		s.Locked = true
 	}
@@ -183,6 +189,20 @@ func (s *store) purge() error {
 
 // A confirmed sign-out is distinct from session expiry or normal process death.
 func (c *Client) EraseDownloads() error {
+	c.auth.Lock()
+	defer c.auth.Unlock()
+	if sessions := c.sessions; sessions != nil {
+		sessions.mu.Lock()
+		defer sessions.mu.Unlock()
+		if sessions.owner == c && filepath.IsAbs(sessions.dir) {
+			disk.Lock()
+			err := removeHeld(storeRoot(sessions.dir), sessions.account)
+			disk.Unlock()
+			if err != nil {
+				return err
+			}
+		}
+	}
 	disk.Lock()
 	defer disk.Unlock()
 	if s := c.recovery.Load(); s.owns() {
@@ -276,9 +296,13 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 		return denied
 	}
 	who := c.sessionInfo().identity
-	scope := who.scope(c.origin)
+	account := who.scope(c.origin)
+	scope := account
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.shelf.PrivateLibrariesV1 {
+		scope = hashName(account + "/privateLibrariesV1")
+	}
 	if c.shelf.byID == nil {
 		return denied
 	}
@@ -287,20 +311,38 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 	if !filepath.IsAbs(dir) {
 		return storageError
 	}
+	if c.AccessChanged() || c.Closed() {
+		return denied
+	}
 	s, err := readStore(dir)
 	if err != nil {
 		return c.pauseLoginStorage(&store{root: storeRoot(dir)})
 	}
 	c.recovery.Store(nil)
-	if !c.shelf.Download || s.Scope != scope {
-		if err = s.purge(); err != nil {
+	if !c.shelf.Download || s.account() != account {
+		if s.holdPlaces() != nil || s.purge() != nil {
 			return c.pauseLoginStorage(s)
 		}
 		if !c.shelf.Download {
 			return nil
 		}
-		s.manifest = manifest{Scope: scope, Settings: policy{EPUB: true, Timing: true}, Books: map[string]savedBook{}, Maps: map[string]savedMap{}, Pending: map[string]localPlace{}, Skip: map[string]bool{}, Manual: map[string]bool{}}
+		s.manifest = manifest{Account: account, Scope: scope, Settings: policy{EPUB: true, Timing: true}, Books: map[string]savedBook{}, Maps: map[string]savedMap{}, Pending: map[string]localPlace{}, Skip: map[string]bool{}, Manual: map[string]bool{}}
+		if s.reclaimPlaces() != nil {
+			return c.pauseLoginStorage(s)
+		}
+	} else if s.Scope != scope {
+		// The same reader upgraded. Only carry files forward through the
+		// verified catalog below. A crash in the middle leaves a locked index.
+		s.quarantine()
+		oldPath, newPath := filepath.Join(s.root, s.Scope), filepath.Join(s.root, scope)
+		if _, err := os.Stat(newPath); err != nil && os.Rename(oldPath, newPath) != nil {
+			return c.pauseLoginStorage(s)
+		}
+		s.Scope = scope
+		_ = os.RemoveAll(s.artDir())
 	}
+	s.Account = account
+	s.PrivateLibrariesV1 = c.shelf.PrivateLibrariesV1
 	if !prepared || os.MkdirAll(filepath.Join(s.root, s.Scope), 0700) != nil {
 		return c.pauseLoginStorage(s)
 	}
@@ -312,6 +354,7 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 	if err = s.refresh(&c.shelf); err != nil {
 		return c.pauseLoginStorage(s)
 	}
+	_ = os.Remove(s.pendingFile())
 	return nil
 }
 func (c *Client) pauseLoginStorage(s *store) error {
@@ -323,6 +366,10 @@ func (c *Client) pauseLoginStorage(s *store) error {
 	return nil
 }
 func (c *Client) refreshDownloads(lib *library) error {
+	return c.reconcileDownloads(lib, false)
+}
+
+func (c *Client) reconcileDownloads(lib *library, completeCatalog bool) error {
 	disk.Lock()
 	defer disk.Unlock()
 	s := c.cache.Load()
@@ -331,10 +378,17 @@ func (c *Client) refreshDownloads(lib *library) error {
 	}
 	if !lib.Download {
 		c.cache.Store(nil)
-		if s.purge() != nil {
+		if s.holdPlaces() != nil || s.purge() != nil {
 			c.pauseStorage(s)
 		}
 		return nil
+	}
+	// A late job response can update a map, never renew a revoked lease.
+	if completeCatalog && s.Locked {
+		s.Locked = false
+		s.Last = time.Now().Unix()
+		s.Until = s.Last + leaseSeconds
+		s.deadline.Store(s.Until)
 	}
 	if s.refresh(lib) != nil {
 		c.pauseStorage(s)
@@ -343,13 +397,14 @@ func (c *Client) refreshDownloads(lib *library) error {
 }
 func snapshot(b edition, mate *edition, size int64) savedBook {
 	// Retain only the data needed to browse, render, validate and resume this edition.
-	row := edition{ID: b.ID, Generation: b.Generation, Title: b.Title, Author: b.Author, Kind: b.Kind, Pair: b.Pair, Tracks: b.Tracks, Chapters: b.Chapters, TextProfile: b.TextProfile, MapID: b.MapID, Place: b.Place, PairRevision: b.PairRevision, FollowRevision: b.FollowRevision, Follow: b.Follow, Series: b.Series, Number: b.Number,
+	row := edition{ProgressActionsV1: b.ProgressActionsV1, ID: b.ID, Library: b.Library, Visibility: b.Visibility, AudienceRevision: b.AudienceRevision, Generation: b.Generation, Title: b.Title, Author: b.Author, Kind: b.Kind, Pair: b.Pair, Tracks: b.Tracks, Chapters: b.Chapters, TextProfile: b.TextProfile, MapID: b.MapID, Place: b.Place, PairRevision: b.PairRevision, FollowRevision: b.FollowRevision, Follow: b.Follow, Series: b.Series, Number: b.Number,
 		MigrationHeld: b.MigrationHeld, ListeningHeld: b.ListeningHeld || len(b.Held) > 0,
 		SeriesList: b.SeriesList, Contributors: b.Contributors, Genres: b.Genres,
 		Description: b.Description, Narrators: b.Narrators}
 	saved := savedBook{Book: row, Size: size}
 	if mate != nil {
 		saved.OtherGeneration = mate.Generation
+		saved.OtherAudienceRevision = mate.AudienceRevision
 		saved.OtherBase = mate.Place.Revision
 	}
 	return saved
@@ -359,18 +414,26 @@ func (m savedMap) matches(e, a *edition) bool {
 }
 func (s *store) refresh(lib *library) error {
 	s.current = nil
+	s.identifyPlaces()
 	for id, old := range s.Books {
 		b := lib.find(id)
 		if b == nil || b.Generation != old.Book.Generation || !slices.Equal(b.Tracks, old.Book.Tracks) || !s.complete(*b) {
-			if _, ok := s.Pending[id]; ok {
-				s.notice = "A changed or unavailable book had a place that couldn’t be synced."
-			}
-			delete(s.Pending, id)
 			delete(s.deferred, id)
 			delete(s.Books, id)
 			continue
 		}
-		s.Books[id] = snapshot(*b, lib.find(b.Pair), old.Size)
+		mate := lib.find(b.Pair)
+		if pending, ok := s.Pending[id]; ok && (pending.pairChanged(*b, mate) || pending.audienceChanged(*b, mate)) {
+			delete(s.deferred, id)
+		}
+		next := snapshot(*b, mate, old.Size)
+		if b.AudienceRevision != old.Book.AudienceRevision || b.Library != old.Book.Library || b.Pair != old.Book.Pair ||
+			next.OtherGeneration != old.OtherGeneration || next.OtherAudienceRevision != old.OtherAudienceRevision {
+			if err := os.Remove(filepath.Join(s.path(id), "cover")); err != nil && !os.IsNotExist(err) {
+				return storageError
+			}
+		}
+		s.Books[id] = next
 	}
 	for id, m := range s.Maps {
 		e, a := s.Books[id].Book, s.Books[m.Audio].Book
@@ -417,6 +480,11 @@ func (s *store) refresh(lib *library) error {
 	for _, entry := range list {
 		if !keep[entry.Name()] && os.RemoveAll(filepath.Join(folder, entry.Name())) != nil {
 			return storageError
+		}
+	}
+	if lib.PrivateLibrariesV1 {
+		if err := s.reconcilePictures(lib); err != nil {
+			return err
 		}
 	}
 	return s.save()
@@ -492,13 +560,13 @@ func OpenDownloads(dir string) (*Client, error) {
 		}
 		return nil, locked
 	}
-	lib := library{Download: true, Username: "Downloads", byID: map[string]int{}}
+	lib := library{PrivateLibrariesV1: s.PrivateLibrariesV1, Download: true, Username: "Downloads", byID: map[string]int{}}
 	for id, done := range s.Books {
 		b := done.Book
 		if b.ID != id || !s.complete(b) {
 			continue
 		}
-		if move, ok := s.Pending[id]; ok {
+		if move, ok := s.Pending[id]; ok && move.Progress == nil && move.matches(&b) {
 			b.Place = move.Device
 		}
 		b.Timeline = 1
@@ -511,6 +579,9 @@ func OpenDownloads(dir string) (*Client, error) {
 	for i := range lib.Items {
 		b := &lib.Items[i]
 		if lib.find(b.Pair) == nil {
+			if b.Pair != "" {
+				b.ProgressActionsV1 = false
+			}
 			b.Pair = ""
 			b.MapID = ""
 		}
@@ -522,6 +593,8 @@ func OpenDownloads(dir string) (*Client, error) {
 			b.MapID = ""
 		}
 	}
+	s.projectProgress(&lib)
+	lib.selectRecordings()
 	s.local = true
 	if err = s.writeManifest(); err != nil {
 		return nil, err

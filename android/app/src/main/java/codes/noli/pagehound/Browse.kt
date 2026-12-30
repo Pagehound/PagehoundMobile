@@ -11,7 +11,6 @@ import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,6 +18,7 @@ import androidx.compose.ui.*
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -38,11 +38,25 @@ internal fun JSONObject.strings(name: String): List<String> =
 
 internal fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 
+internal fun CatalogScope.resultCount(count: Int, kind: String, libraries: List<JSONObject>): String {
+    val plural = kind.lowercase()
+    val noun = if (count == 1 && kind != "Series") plural.dropLast(1) else plural
+    if (branch.isNotEmpty()) {
+        val name = libraries.find { it.optString("ID") == branch }?.optString("Name")
+        if (!name.isNullOrBlank()) return "$count $noun in $name"
+    }
+    return when (audience) {
+        "private" -> if (kind == "Books") "$count private $noun" else "$count $noun in Private"
+        "shared" -> if (kind == "Books") "$count shared $noun" else "$count $noun in Shared"
+        else -> "$count $noun"
+    }
+}
+
 internal class Section(
     val kind: String = "Books",
     val group: String = "",
     title: String = "",
-    initialState: String = "",
+    val continuing: Boolean = false,
     initialSort: String = "",
 ) {
     var title by mutableStateOf(title)
@@ -50,23 +64,24 @@ internal class Section(
     var fromBook: String? = null
     var query by mutableStateOf("")
     var format by mutableStateOf("")
-    var status by mutableStateOf(initialState)
+    var status by mutableStateOf("")
     var order by mutableStateOf(initialSort)
-    var branch by mutableStateOf("")
     val scroll = LazyGridState()
     val jobScroll by lazy { androidx.compose.foundation.lazy.LazyListState() }
     val hasFilters
-        get() = format.isNotEmpty() || status.isNotEmpty() || order.isNotEmpty() || branch.isNotEmpty()
+        get() = format.isNotEmpty() || status.isNotEmpty()
 
     fun clearFilters() {
         format = ""
         status = ""
-        order = ""
-        branch = ""
     }
 }
 
 internal class BrowseState {
+    private val scopes = mutableStateMapOf<String, CatalogScope>()
+    var filter: CatalogScope
+        get() = scopes[tab] ?: CatalogScope()
+        set(value) { scopes[tab] = value }
     val pages =
         mutableStateMapOf(
             "Home" to Section(),
@@ -82,6 +97,10 @@ internal class BrowseState {
     fun select(value: String) {
         stack.clear()
         tab = value
+        if (value == "Home") {
+            filter = CatalogScope()
+            pages["Home"] = Section()
+        }
     }
 
     fun push(p: Section) {
@@ -98,17 +117,25 @@ internal class BrowseState {
     }
 }
 
-// Size every cell for the longest name, even when another tab is selected.
+// Reserve enough room for each actual label, including the selected font
+// weight. Divide spare space between them, or fall back to equal icon cells.
 @Composable
-internal fun BoxWithConstraintsScope.fitsLabels(titles: List<String>, gap: Dp = 0.dp): Boolean {
-    val count = titles.size
-    if (maxWidth < 480.dp || count == 0) return false
+internal fun BoxWithConstraintsScope.labelWidths(
+    titles: List<String>,
+    gap: Dp = 0.dp,
+    modes: Boolean = false,
+): List<Dp>? {
+    if (titles.isEmpty()) return null
+    val density = LocalDensity.current
     val style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
     val measurer = rememberTextMeasurer()
-    val width = titles.maxOf { measurer.measure(it, style, maxLines = 1).size.width }
-    // Up to 32dp for the icon, an 8dp gap and 12dp padding on either side.
-    val textWidth = with(androidx.compose.ui.platform.LocalDensity.current) { width.toDp() }
-    return maxWidth >= (textWidth + 64.dp) * count + gap * (count - 1)
+    val widths = titles.map { label ->
+        val text = measurer.measure(label, style, maxLines = 1, softWrap = false)
+        val icon = if (modes) (if (label == "Read Along") 32.dp else 28.dp) else 24.dp
+        with(density) { text.size.width.toDp() } + icon + 8.dp + (if (modes) 16.dp else 24.dp)
+    }
+    val spare = maxWidth - widths.reduce { a, b -> a + b } - gap * (titles.size - 1)
+    return if (spare < 0.dp) null else widths.map { it + spare / titles.size }
 }
 
 @Composable
@@ -130,10 +157,10 @@ private fun DestinationRow(
     select: (String) -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val labels = fitsLabels(tabs.map { it.first })
+        val widths = labelWidths(tabs.map { it.first })
         Row(Modifier.fillMaxWidth().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
-            tabs.forEach { (title, icon) ->
-                Destination(title, icon, labels, title == selected) { select(title) }
+            tabs.forEachIndexed { i, (title, icon) ->
+                Destination(title, icon, widths?.get(i), title == selected) { select(title) }
             }
         }
     }
@@ -144,12 +171,13 @@ private fun DestinationRow(
 private fun RowScope.Destination(
     title: String,
     icon: Int,
-    labels: Boolean,
+    width: Dp?,
     selected: Boolean,
     select: () -> Unit,
 ) {
     val tint = if (selected) colors.primary else colors.onSurface.copy(alpha = .72f)
-    Box(Modifier.weight(1f)) {
+    val labels = width != null
+    Box(Modifier.weight(width?.value ?: 1f)) {
         TooltipBox(
             positionProvider =
                 TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
@@ -218,8 +246,57 @@ private fun ActivityAction() {
 }
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
-private fun Masthead() {
+private fun More(nav: BrowseState, layout: Boolean = true, collectionAction: ((String) -> Unit)? = null) {
+    if (app.offline && !layout) return
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        IconButton({ menu = true }) {
+            Icon(Icons.Default.MoreVert, if (collectionAction == null) "More" else "Collection options")
+        }
+        DropdownMenu(menu, { menu = false }) {
+            if (collectionAction != null) MenuAction("Rename", R.drawable.edit) {
+                menu = false
+                collectionAction("rename")
+            }
+            if (layout) MenuAction(
+                if (nav.list) "Show covers" else "Show list",
+                if (nav.list) R.drawable.covers else R.drawable.contents,
+            ) {
+                menu = false
+                nav.list = !nav.list
+            }
+            if (!app.offline) {
+                MenuAction("Refresh library", R.drawable.refresh, enabled = !app.busy) {
+                    menu = false
+                    app.refresh()
+                }
+                app.client?.serverToolsTitle()?.takeIf { it.isNotEmpty() }?.let { label ->
+                    MenuAction(label, R.drawable.server_tools) {
+                        menu = false
+                        app.route = "administration"
+                    }
+                }
+            }
+            if (collectionAction != null) {
+                HorizontalDivider()
+                MenuAction("Delete", R.drawable.trash, destructive = true) {
+                    menu = false
+                    collectionAction("delete")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccountActions(layout: Boolean = true) {
+    if (app.offline) Hint("Offline") else ActivityAction()
+    More(app.browser, layout)
+    IconButton({ app.route = "account" }) { Icon(Icons.Default.AccountCircle, "Account") }
+}
+
+@Composable
+private fun Masthead(layout: Boolean) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Image(
             painterResource(R.drawable.pagehound),
@@ -228,36 +305,12 @@ private fun Masthead() {
         )
         Spacer(Modifier.width(10.dp))
         BoxWithConstraints(Modifier.weight(1f)) {
-            val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            val scale = LocalDensity.current.fontScale
             val size = minOf(26, (maxWidth.value / (5.25f * scale)).toInt())
             if (size >= 17)
                 Text("Pagehound", fontFamily = display, fontSize = size.sp, maxLines = 1)
         }
-        if (app.offline) Hint("Offline")
-        else {
-            ActivityAction()
-            IconButton({ app.refresh() }, enabled = !app.busy) {
-                Icon(Icons.Default.Refresh, "Refresh library")
-            }
-        }
-        app.client
-            ?.serverToolsTitle()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { label ->
-                TooltipBox(
-                    positionProvider =
-                        TooltipDefaults.rememberTooltipPositionProvider(
-                            TooltipAnchorPosition.Below
-                        ),
-                    tooltip = { PlainTooltip { Text(label) } },
-                    state = rememberTooltipState(),
-                ) {
-                    IconButton({ app.route = "administration" }) {
-                        Icon(painterResource(R.drawable.server_tools), label)
-                    }
-                }
-            }
-        IconButton({ app.route = "account" }) { Icon(Icons.Default.AccountCircle, "Account") }
+        AccountActions(layout)
     }
 }
 
@@ -275,101 +328,89 @@ private fun LibraryHeader(nav: BrowseState, p: Section) {
         menu = false
         if (name != p.kind) nav.pages["Library"] = Section(name)
     }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val wide = maxWidth >= 600.dp
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BoxWithConstraints(Modifier.weight(1f)) {
-                if (wide && fitsLabels(categories.map { it.first })) {
-                    DestinationRow(categories, p.kind, choose)
-                } else {
-                    Row(
-                        Modifier.clickable(role = Role.Button) { menu = true }.heightIn(min = 48.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(painterResource(categories.first { it.first == p.kind }.second), null)
-                        Text(p.kind, Modifier.weight(1f, fill = false), fontSize = 26.sp, fontFamily = display)
-                        Icon(Icons.Default.KeyboardArrowDown, "Choose category")
-                    }
-                    DropdownMenu(menu, { menu = false }) {
-                        categories.forEach { (name, icon) ->
-                            DropdownMenuItem(
-                                text = { Text(name) },
-                                leadingIcon = { Icon(painterResource(icon), null) },
-                                trailingIcon = {
-                                    if (name == p.kind) Icon(Icons.Default.Check, null)
-                                },
-                                modifier = Modifier.semantics { selected = name == p.kind },
-                                onClick = { choose(name) },
-                            )
-                        }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        BoxWithConstraints(Modifier.weight(1f)) {
+            if (labelWidths(categories.map { it.first }) != null) {
+                DestinationRow(categories, p.kind, choose)
+            } else {
+                val roomy = maxWidth >= 184.dp * LocalDensity.current.fontScale
+                Row(
+                    Modifier.clickable(role = Role.Button) { menu = true }.heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (roomy) Icon(painterResource(categories.first { it.first == p.kind }.second), null)
+                    Text(p.kind, Modifier.weight(1f, fill = false), fontSize = if (roomy) 26.sp else 20.sp,
+                        fontFamily = display)
+                    Icon(Icons.Default.KeyboardArrowDown, "Choose category")
+                }
+                DropdownMenu(menu, { menu = false }) {
+                    categories.forEach { (name, icon) ->
+                        DropdownMenuItem(
+                            text = { Text(name) },
+                            leadingIcon = { Icon(painterResource(icon), null) },
+                            trailingIcon = {
+                                if (name == p.kind) Icon(Icons.Default.Check, null)
+                            },
+                            modifier = Modifier.semantics { selected = name == p.kind },
+                            onClick = { choose(name) },
+                        )
                     }
                 }
             }
-            if (app.offline) Hint("Offline") else ActivityAction()
-            IconButton({ app.route = "account" }) { Icon(Icons.Default.AccountCircle, "Account") }
         }
+        AccountActions()
     }
 }
 
 @Composable
 private fun LibrarySearch(nav: BrowseState, p: Section, filter: () -> Unit) {
-    var menu by remember { mutableStateOf(false) }
-    val filtered = p.hasFilters
+    val filtered = p.hasFilters || nav.filter.filtered
     val fill = colors.onSurface.copy(alpha = .06f)
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        TextField(
-            value = p.query,
-            onValueChange = { p.query = it },
-            modifier = Modifier.weight(1f),
-            label = { Text("Search " + p.kind.lowercase(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            singleLine = true,
-            leadingIcon = { Icon(Icons.Default.Search, null) },
-            trailingIcon = if (p.query.isEmpty()) null else {
-                { IconButton({ p.query = "" }) { Icon(Icons.Default.Clear, "Clear search") } }
-            },
-            shape = RoundedCornerShape(14.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = fill, unfocusedContainerColor = fill,
-                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-            ),
-        )
-        Box {
-            IconButton(
-                { menu = true },
-                Modifier.semantics { if (filtered) stateDescription = "Filtered" },
-            ) {
-                Icon(
-                    Icons.Default.MoreVert, "View options",
-                    if (filtered) Modifier.background(colors.primary, CircleShape).padding(3.dp) else Modifier,
-                    tint = if (filtered) colors.surface else colors.onSurface,
-                )
-            }
-            DropdownMenu(menu, { menu = false }) {
-                DropdownMenuItem({ Text("Filter library") }, {
-                    menu = false
-                    filter()
-                })
-                if (filtered) DropdownMenuItem({ Text("Clear filters") }, {
-                    menu = false
-                    p.clearFilters()
-                })
-                DropdownMenuItem({ Text(if (nav.list) "Show covers" else "Show list") }, {
-                    menu = false
-                    nav.list = !nav.list
-                })
-                if (!app.offline) {
-                    DropdownMenuItem({ Text("Refresh library") }, {
-                        menu = false
-                        app.refresh()
-                    }, enabled = !app.busy)
-                    app.client?.serverToolsTitle()?.takeIf { it.isNotEmpty() }?.let { label ->
-                        DropdownMenuItem({ Text(label) }, {
-                            menu = false
-                            app.route = "administration"
-                        }, trailingIcon = { Icon(painterResource(R.drawable.server_tools), null) })
-                    }
+    val shelf = app.shelf
+    val upload = !app.offline && shelf != null && shelf.data.optBoolean("Upload") &&
+        shelf.choices.canUpload(nav.filter)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val roomy = maxWidth >= 520.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TextField(
+                value = p.query,
+                onValueChange = { p.query = it },
+                modifier = Modifier.weight(1f),
+                label = { Text("Search") },
+                singleLine = true,
+                leadingIcon = if (roomy) ({ Icon(Icons.Default.Search, null) }) else null,
+                trailingIcon = if (p.query.isEmpty()) null else {
+                    { IconButton({ p.query = "" }) { Icon(Icons.Default.Clear, "Clear search") } }
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = fill, unfocusedContainerColor = fill,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                ),
+            )
+            Spacer(Modifier.width(8.dp))
+            val state = Modifier.semantics { if (filtered) stateDescription = "Filtered" }
+                .then(if (filtered) Modifier.background(colors.secondaryContainer, RoundedCornerShape(24.dp)) else Modifier)
+            if (roomy)
+                TextButton(filter, state) {
+                    Icon(painterResource(R.drawable.filters), null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Filters")
                 }
+            else IconButton(filter, state) {
+                Icon(painterResource(R.drawable.filters), "Filters",
+                    tint = if (filtered) colors.primary else colors.onSurface)
+            }
+            if (upload) {
+                val enabled = !app.busy && !app.blocked && app.pendingChoice.isEmpty()
+                val open = { app.tools("/upload") }
+                if (roomy) TextButton(open, enabled = enabled) {
+                    Icon(painterResource(R.drawable.upload), null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Upload book")
+                }
+                else IconButton(open, enabled = enabled) { Icon(painterResource(R.drawable.upload), "Upload book") }
             }
         }
     }
@@ -378,8 +419,8 @@ private fun LibrarySearch(nav: BrowseState, p: Section, filter: () -> Unit) {
 @Composable
 internal fun Portrait(id: String, name: String, modifier: Modifier) {
     val c = app.client ?: return
-    val bitmap by
-        produceState<ImageBitmap?>(null, id, c, app.artRevision) {
+    val bitmap by key(id, app.clientEpoch, app.browser.filter, app.artRevision) {
+        produceState<ImageBitmap?>(null) {
             value =
                 withContext(Dispatchers.IO) {
                     runCatching {
@@ -394,6 +435,7 @@ internal fun Portrait(id: String, name: String, modifier: Modifier) {
                         .getOrNull()
                 }
         }
+    }
     Box(
         modifier.aspectRatio(1f).clip(CircleShape).background(colors.surfaceVariant),
         contentAlignment = Alignment.Center,
@@ -479,9 +521,10 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
             val status = row.optString("Status")
             val caption =
                 when {
+                    p.continuing -> (s.books[row.optString("RecentID")] ?: book).location
                     status == "Finished" -> status
                     status == "In progress" -> (s.books[row.optString("RecentID")] ?: book).location
-                    book.pair.isNotEmpty() && s.download -> "Read and listen"
+                    book.pair in s.books -> "Both formats"
                     list -> if (book.audio) "Audiobook" else "Ebook"
                     else -> ""
                 }
@@ -497,7 +540,6 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
                         it.query = p.query
                         it.format = p.format
                         it.status = p.status
-                        it.branch = p.branch
                     }
                 )
         }
@@ -517,7 +559,7 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
             if (book != null)
                 Box(
                     Modifier.fillMaxWidth().aspectRatio(2f / 3f),
-                    contentAlignment = Alignment.Center,
+                    contentAlignment = Alignment.BottomCenter,
                 ) {
                     Cover(book, Modifier.fillMaxWidth())
                 }
@@ -529,7 +571,6 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
 @Composable
 private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
     // The action row moves into the cover row when the window becomes wide.
-    val choosing = remember(b.id, b.pair) { mutableStateOf(false) }
     val a = s.audio(b)
     val listening = a != null && (row.optString("RecentID") == a.id || !s.download || b.audio)
     val words: @Composable () -> Unit = {
@@ -545,7 +586,7 @@ private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
                     "Section " +
                         ((s.books[row.optString("RecentID")] ?: b).place.optInt("Spine") + 1)
                 )
-            if (wide) BookButtons(s, b, listening, choosing)
+            if (wide) BookButtons(s, b, listening)
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -564,89 +605,75 @@ private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
                 Cover(b, Modifier.width(if (wide) 184.dp else 120.dp))
                 Box(Modifier.weight(1f)) { words() }
             }
-        if (!wide) BookButtons(s, b, listening, choosing)
+        if (!wide) BookButtons(s, b, listening)
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Filters(s: Shelf, p: Section, directory: Boolean, close: () -> Unit) {
-    AlertDialog(
+    val nav = app.browser
+    val libraries = s.data.list("Libraries").filterNot { it.optString("Visibility") == "private" }
+    ModalBottomSheet(
         onDismissRequest = close,
-        title = { Heading("Filter library") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                @Composable
-                fun options(
-                    title: String,
-                    choices: List<Pair<String, String>>,
-                    value: String,
-                    set: (String) -> Unit,
-                ) {
-                    Text(title, style = MaterialTheme.typography.titleMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        choices.forEach { (id, label) ->
-                            FilterChip(value == id, { set(id) }, { Text(label) })
-                        }
+        containerColor = colors.surface,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(pad.fillMaxWidth().padding(bottom = 16.dp)) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Heading("Filters")
+                Spacer(Modifier.height(8.dp))
+                if (s.hasPrivate || nav.filter.audience.isNotEmpty())
+                    ChoiceRow(
+                        "Scope", nav.filter.audience,
+                        listOf("" to "All books", "shared" to "Shared", "private" to "Private"),
+                    ) { nav.filter = CatalogScope(it) }
+                if (nav.filter.showLibraries(s.hasPrivate, libraries.size))
+                    ChoiceRow(
+                        "Library", nav.filter.branch,
+                        listOf("" to "All libraries") +
+                            libraries.map { it.getString("ID") to it.getString("Name") },
+                    ) {
+                        val audience = if (it.isNotEmpty() && s.hasPrivate) "shared" else nav.filter.audience
+                        nav.filter = CatalogScope(audience, it)
                     }
-                }
-                options(
-                    "Format",
+                ChoiceRow(
+                    "Format", p.format,
                     listOf(
-                        "" to "All",
-                        "epub" to "Ebooks",
-                        "audio" to "Audiobooks",
-                        "both" to "Read and listen",
+                        "" to "All formats", "epub" to "Ebooks", "audio" to "Audiobooks",
+                        "both" to "Both formats", "missing_epub" to "Missing ebook",
+                        "missing_audio" to "Missing audiobook",
                     ),
-                    p.format,
-                ) {
-                    p.format = it
-                }
-                options(
-                    "Progress",
+                ) { p.format = it }
+                if (!p.continuing) ChoiceRow(
+                    "Progress", p.status,
                     listOf(
-                        "" to "Any",
-                        "current" to "In progress",
-                        "new" to "Not started",
+                        "" to "Any progress", "new" to "Not started", "current" to "In progress",
                         "finished" to "Finished",
                     ),
-                    p.status,
-                ) {
-                    p.status = it
+                ) { p.status = it }
+                if (!directory) {
+                    val customOrder = p.kind == "Series" || p.kind == "Collections"
+                    ChoiceRow(
+                        "Sort by", if (!customOrder && p.order.isEmpty()) "title" else p.order,
+                        (if (customOrder) listOf("" to (if (p.kind == "Series") "Series order" else "Collection order")) else emptyList()) +
+                            listOf(
+                                "title" to "Title", "author" to "Author",
+                                "recent" to "Last opened", "added" to "Date added",
+                            ),
+                    ) { p.order = it }
                 }
-                if (!directory)
-                    options(
-                        "Sort by",
-                        listOf(
-                            "" to "Default",
-                            "title" to "Title",
-                            "author" to "Author",
-                            "recent" to "Last opened",
-                            "added" to "Date added",
-                        ),
-                        p.order,
-                    ) {
-                        p.order = it
-                    }
-                val libs = s.data.list("Libraries")
-                if (libs.size > 1)
-                    options(
-                        "Library",
-                        listOf("" to "All libraries") +
-                            libs.map { it.getString("ID") to it.getString("Name") },
-                        p.branch,
-                    ) {
-                        p.branch = it
-                    }
             }
-        },
-        confirmButton = { Action("Done", true, close) },
-        dismissButton = {
-            Action("Clear filters") {
-                p.clearFilters()
-                close()
+            HorizontalDivider()
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                EdgeAction("Clear filters", enabled = p.hasFilters) { p.clearFilters() }
+                Action("Done", true, onClick = close)
             }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -671,14 +698,17 @@ private fun Profile(s: Shelf, p: Section) {
                     s.data.optBoolean("Metadata") &&
                     !p.group.startsWith("name:")
             )
-                Action("Change portrait") { app.tools("/portraits/" + p.group) }
+                EdgeAction("Change portrait", icon = R.drawable.artwork) { app.tools("/portraits/" + p.group) }
         }
     }
 }
 
 @Composable
-internal fun Browser(s: Shelf) {
+internal fun Browser(catalog: Shelf) {
     val nav = app.browser
+    val scope = nav.filter
+    val s = remember(catalog, scope) { catalog.scoped(scope) }
+    LaunchedEffect(scope) { app.service?.changed() }
     val p = nav.page
     val c = app.client ?: return
     val home = nav.tab == "Home" && nav.stack.isEmpty()
@@ -693,19 +723,24 @@ internal fun Browser(s: Shelf) {
         return
     }
     val library = nav.tab == "Library" && nav.stack.isEmpty()
+    var dialog by remember(p) { mutableStateOf("") }
+    val collection = if (p.kind == "Collections" && p.group.isNotEmpty())
+        s.collections.find { it.getString("ID") == p.group } else null
+    val editable = collection?.getBoolean("Shared") == false
+    if (dialog.isNotEmpty()) CollectionDialog(s, p, dialog) { dialog = it }
     var filter by remember(p) { mutableStateOf(false) }
-    if (filter) Filters(s, p, directory) { filter = false }
+    if (filter) Filters(catalog, p, directory) { filter = false }
     val query = p.query
-    val showHome = home && query.isBlank()
+    val showHome = home && query.isBlank() && !p.hasFilters && !scope.filtered && p.order.isEmpty()
     val list = nav.list && !showHome
     val format = p.format
-    val status = p.status
+    val status = if (p.continuing) "continue" else p.status
     val order = p.order
-    val branch = p.branch
+    val branch = scope.branch
     // A new section must load its own rows before the grid can measure
     // the saved scroll position. Keep existing rows during search or autosave.
     val content =
-        key(p) {
+        key(p, scope) {
             produceState<Pair<List<JSONObject>, List<JSONObject>>?>(
                     null,
                     s,
@@ -722,7 +757,7 @@ internal fun Browser(s: Shelf) {
                             if (showHome) {
                                 val active =
                                     JSONArray(
-                                            c.browse("Books", "", "", "", "current", "recent", "")
+                                            c.browse("Books", "", "", "", "continue", "recent", "")
                                         )
                                         .objects()
                                 val newest =
@@ -742,7 +777,7 @@ internal fun Browser(s: Shelf) {
                             } else
                                 emptyList<JSONObject>() to
                                     JSONArray(
-                                            c.browse(
+                                            c.browseScoped(
                                                 p.kind,
                                                 p.group,
                                                 query,
@@ -750,6 +785,7 @@ internal fun Browser(s: Shelf) {
                                                 status,
                                                 order,
                                                 branch,
+                                                scope.audience,
                                             )
                                         )
                                         .objects()
@@ -764,8 +800,8 @@ internal fun Browser(s: Shelf) {
     val (active, rows) = content
     val newest = if (showHome) rows.take(8) else emptyList()
     val data = if (showHome) newest else rows
-    LaunchedEffect(p, query, p.format, p.status, p.order, p.branch) {
-        val current = listOf(query, p.format, p.status, p.order, p.branch)
+    LaunchedEffect(p, query, p.format, p.status, p.order, scope) {
+        val current = listOf(query, p.format, p.status, p.order, branch, scope.audience)
         if (p.lastFilters != null && p.lastFilters != current) p.scroll.scrollToItem(0)
         p.lastFilters = current
     }
@@ -783,62 +819,42 @@ internal fun Browser(s: Shelf) {
         full {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (library) LibraryHeader(nav, p)
-                else if (nav.stack.isEmpty()) Masthead()
+                else if (nav.stack.isEmpty()) Masthead(layout = !showHome)
                 else
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton({ nav.back() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                         }
-                        Heading(p.title)
+                        Box(Modifier.weight(1f)) { Heading(collection?.getString("Name") ?: p.title) }
+                        More(nav, collectionAction = if (editable) { action -> dialog = action } else null)
                     }
-                if (p.kind == "Authors" && p.group != "") Profile(s, p)
-                if (p.kind == "Collections") CollectionControls(s, p)
-                if (library) LibrarySearch(nav, p) { filter = true }
-                else Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        query,
-                        { p.query = it },
-                        Modifier.weight(1f),
-                        label = {
-                            Text(
-                                if (home) "Search your library"
-                                else
-                                    "Search " + (if (p.group == "") p.kind.lowercase() else "books")
-                            )
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        leadingIcon = { Icon(Icons.Default.Search, null) },
-                        trailingIcon =
-                            if (query != "") {
-                                {
-                                    IconButton({ p.query = "" }) {
-                                        Icon(Icons.Default.Clear, "Clear search")
-                                    }
-                                }
-                            } else null,
-                    )
-                    if (!showHome) {
-                        Action(
-                            if (p.hasFilters) "Filtered" else "Filter"
-                        ) {
-                            filter = true
-                        }
-                        IconButton({ nav.list = !nav.list }) {
-                            if (list) Icon(painterResource(R.drawable.covers), "Show covers")
-                            else Icon(Icons.AutoMirrored.Filled.List, "Show list")
-                        }
+                if (p.kind == "Authors" && p.group != "" && data.isNotEmpty()) Profile(s, p)
+                if (p.kind == "Series" && p.group.isNotEmpty() && !p.group.startsWith("name:") &&
+                    !app.offline && s.choices.shared.isNotEmpty() && s.books.values.any { book ->
+                        book.canShare && book.raw.list("SeriesList").any { it.optString("ID") == p.group }
+                    }) {
+                    OutlinedButton({ app.noteUse(); app.sharing(series = p.group) },
+                        enabled = !app.busy && app.pendingChoice.isEmpty()) {
+                        ActionIcon(R.drawable.share)
+                        Text("Share series")
                     }
                 }
-                if (!showHome && data.isNotEmpty() && (query.isNotBlank() || p.hasFilters))
-                    Hint(
-                        "${data.size} " +
-                            (if (directory)
-                                p.kind.lowercase().let {
-                                    if (data.size == 1 && it != "series") it.dropLast(1) else it
-                                }
-                            else if (data.size == 1) "book" else "books")
-                    )
+                if (p.kind == "Collections") {
+                    when {
+                        p.group.isEmpty() -> FlowRow(
+                            Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                            itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Heading("Collections")
+                            EdgeAction("New collection", icon = R.drawable.add) { dialog = "new" }
+                        }
+                        editable -> EdgeAction("Add books", icon = R.drawable.add) { dialog = "choose" }
+                        collection != null -> Hint("Shared collection")
+                    }
+                }
+                LibrarySearch(nav, p) { filter = true }
+                if (!showHome && data.isNotEmpty() && (scope.filtered || query.isNotBlank() || p.hasFilters))
+                    Hint(scope.resultCount(data.size, if (directory) p.kind else "Books", s.data.list("Libraries")))
                 if (app.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
@@ -848,11 +864,11 @@ internal fun Browser(s: Shelf) {
             }
             if (active.size > 1) {
                 full {
-                    ShelfHeading("In progress") {
+                    ShelfHeading("Continue") {
                         nav.push(
                             Section(
-                                title = "In progress",
-                                initialState = "current",
+                                title = "Continue",
+                                continuing = true,
                                 initialSort = "recent",
                             )
                         )
@@ -868,7 +884,9 @@ internal fun Browser(s: Shelf) {
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Cover(b, Modifier.width(64.dp))
+                                Box(Modifier.size(64.dp, 96.dp), contentAlignment = Alignment.BottomCenter) {
+                                    Cover(b, Modifier.fillMaxWidth())
+                                }
                                 Column {
                                     TextPair(b.title, b.author)
                                     val edition = s.books[r.optString("RecentID")] ?: b
@@ -895,6 +913,7 @@ internal fun Browser(s: Shelf) {
                 Column {
                     Text(
                         when {
+                            scope.filtered -> scope.resultCount(0, if (directory) p.kind else "Books", s.data.list("Libraries"))
                             query.isNotBlank() || p.hasFilters -> "No matches."
                             p.kind == "Collections" && p.group.isNotEmpty() ->
                                 "No books in this collection."
@@ -903,7 +922,7 @@ internal fun Browser(s: Shelf) {
                             else -> "No " + p.kind.lowercase() + " yet."
                         }
                     )
-                    if (p.hasFilters) Action("Clear filters") { p.clearFilters() }
+                    if (p.hasFilters) EdgeAction("Clear filters") { p.clearFilters() }
                 }
             }
         items(data, key = { it.getString("ID") }) { Tile(s, p, it, list) }
@@ -913,8 +932,7 @@ internal fun Browser(s: Shelf) {
 @Composable
 private fun ShelfHeading(title: String, all: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Heading(title, 24)
-        Spacer(Modifier.weight(1f))
+        Box(Modifier.weight(1f)) { Heading(title, 24) }
         Action("See all", onClick = all)
     }
 }

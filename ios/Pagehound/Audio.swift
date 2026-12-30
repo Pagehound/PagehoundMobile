@@ -59,6 +59,9 @@ private final class RangeLoader: NSObject, AVAssetResourceLoaderDelegate {
           self.book.id, generation: self.book.Generation,
           index: self.index, start: from, size: min(to - from, 262144))
       }
+      if self.client.accessChanged() {
+        DispatchQueue.main.async { Library.shared.recheckAccess(self.client) }
+      }
       self.queue.async {
         guard self.active.contains(key), !request.isCancelled else { return }
         do {
@@ -86,9 +89,10 @@ final class Audio: NSObject, ObservableObject {
   private var status: NSKeyValueObservation?
   private var lastSave = Date()
   private var lastPosition: Double?
-  private var wantsPlay = false
+  @Published private(set) var wantsPlay = false
   private var interrupted = false
   private var seeking = false
+  private var atNaturalEnd = false
   private var seekID = UUID()
   private var lib: Library { .shared }
   private let session = AVAudioSession.sharedInstance()
@@ -141,7 +145,7 @@ final class Audio: NSObject, ObservableObject {
     save()
     lastPosition = nil
     current = book.id
-    load(book, client, position ?? (book.Place.Finished ? 0 : book.Place.Seconds), play: true)
+    load(book, client, position ?? book.resumeTime, play: true)
   }
 
   private func load(_ b: Book, _ c: MobileClient, _ time: Double, play: Bool) {
@@ -167,6 +171,8 @@ final class Audio: NSObject, ObservableObject {
   }
   private func jump(_ time: Double) {
     guard let l = loader else { return }
+    // Every item load, including replay, finishes by seeking here.
+    atNaturalEnd = false
     at = time
     seeking = true
     let id = UUID()
@@ -256,7 +262,9 @@ final class Audio: NSObject, ObservableObject {
   private func tick() {
     guard let l = loader, !seeking else { return }
     let now = player.currentTime().seconds
-    if now.isFinite { at = min(l.book.duration, l.book.Tracks[l.index].Offset + now) }
+    if !atNaturalEnd && now.isFinite { at = min(l.book.duration, l.book.Tracks[l.index].Offset + now) }
+    if lib.recheckAccess(l.client) { return }
+    lib.pollAccess(l.client)
     if l.client.accessEnded() {
       guard !lib.busy else {
         player.pause()
@@ -297,12 +305,14 @@ final class Audio: NSObject, ObservableObject {
     ]
   }
   @objc private func ended(_ note: Notification) {
-    guard let l = loader, let item = note.object as? AVPlayerItem, item === player.currentItem
+    guard let l = loader, let item = note.object as? AVPlayerItem, item === player.currentItem,
+      !seeking, wantsPlay, l.client === lib.client
     else { return }
     if l.index + 1 < l.book.Tracks.count {
       load(l.book, l.client, l.book.Tracks[l.index + 1].Offset, play: wantsPlay)
       save()
     } else {
+      atNaturalEnd = true
       at = l.book.duration
       playing = false
       wantsPlay = false
@@ -314,6 +324,7 @@ final class Audio: NSObject, ObservableObject {
     if let item = note.object as? AVPlayerItem, item === player.currentItem { failure() }
   }
   private func failure() {
+    if let c = loader?.client, lib.recheckAccess(c) { return }
     player.pause()
     playing = false
     wantsPlay = false
@@ -354,6 +365,7 @@ final class Audio: NSObject, ObservableObject {
     interrupted = false
     wantsPlay = false
     seeking = false
+    atNaturalEnd = false
     at = 0
     speed = 1
     lastPosition = nil

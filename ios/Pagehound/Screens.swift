@@ -8,8 +8,10 @@ extension Font {
 }
 
 extension EnvironmentValues {
+  @Entry var openLibrary: () -> Void = {}
   @Entry var openServerTools: (String) -> Void = { _ in }
-  @Entry var actionColumns = 1
+  @Entry var browseFilters = Filters()
+  @Entry var startBookUpload: (Filters) -> Void = { _ in }
 }
 
 struct Root: View {
@@ -40,16 +42,26 @@ extension View {
 
 private struct Shell: View {
   @State private var savedBooks = false
+  @State private var browserTab = "Home"
   let sceneID: String
   @ObservedObject var appearance: Appearance
   @Environment(\.colorScheme) private var system
   var palette: Paint { appearance.palette(appearance.dark(system)) }
   @EnvironmentObject var app: Library
-  var body: some View {
+  private var navigation: some View {
     NavigationStack(path: $app.path) {
       Group {
         if let shelf = app.shelf, let client = app.client {
-          Browser(s: shelf).id(ObjectIdentifier(client))
+          Browser(s: shelf, tab: $browserTab).id(ObjectIdentifier(client)).id(app.catalogGeneration)
+        } else if app.checkingAccess {
+          if app.busy {
+            ProgressView("Checking library access…")
+          } else {
+            VStack(spacing: 16) {
+              Button("Refresh library") { app.refreshAccess() }
+              Button("Sign out") { app.requestExit() }
+            }
+          }
         } else {
           SignIn()
         }
@@ -66,26 +78,36 @@ private struct Shell: View {
             Directory(
               s: shelf, kind: kind, group: id, heading: title, initial: filters)
           case .appearance: AppearanceScreen(appearance: appearance)
-          case .detail(let id):
-            if let b = shelf.book(id) { Details(s: shelf, b: b) }
+          case .detail(let id, let filters):
+            let projected = shelf.scoped(filters)
+            if let b = projected.book(id) {
+              Details(s: projected, b: b).environment(\.browseFilters, filters)
+                .id(b.binding).id(app.catalogGeneration)
+            }
+          case .sharing(let request):
+            SharingScreen(shelf: shelf, request: request).id(request)
           case .player:
             PlayerScreen(s: shelf, audio: app.audio)
-          case .reader(let id, let spine, let paragraph, let jump):
+          case .reader(let id, let spine, let paragraph, let jump, let along):
             if let b = shelf.book(id), let c = app.client {
               Reader(
-                s: shelf, b: b, audio: app.audio, c: c, index: spine, paragraph: paragraph,
-                saveJump: jump)
+                s: shelf, b: b, audio: app.audio, c: c, along: along,
+                index: spine, paragraph: paragraph, saveJump: jump).id(destination)
             }
           }
         }
       }
     }
-    .safeAreaInset(edge: .top, spacing: 0) {
-      if !app.error.isEmpty {
+  }
+
+  var body: some View {
+    let notices = app.notices
+    VStack(spacing: 0) {
+      if !notices.message.isEmpty || app.blocked && !app.checkingAccess {
         VStack(alignment: .leading, spacing: 4) {
-          Text([app.error, app.unconfirmed].filter { !$0.isEmpty }.joined(separator: " "))
+          Text(notices.message)
             .foregroundStyle(.red)
-          if app.blocked {
+          if app.blocked && !app.checkingAccess {
             ViewThatFits(in: .horizontal) {
               HStack(spacing: 16) { recoveryActions }.fixedSize(horizontal: true, vertical: false)
               VStack(alignment: .leading) { recoveryActions }
@@ -95,16 +117,24 @@ private struct Shell: View {
                 let available = await Task.detached { client.hasDownloads() }.value
                 if app.client === client { savedBooks = available }
               }.onDisappear { savedBooks = false }
-          } else {
+          } else if !app.error.isEmpty {
             Button("Dismiss") { app.error = "" }.frame(minHeight: 44)
           }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).background(
           palette.paper)
       }
+      if notices.showRetry {
+        PendingPublication().id(app.pendingDecision)
+      }
+      navigation
     }
     .safeAreaInset(edge: .bottom, spacing: 0) {
       switch app.path.last {
-      case .player, .reader: EmptyView()
+      case nil, .player, .reader: EmptyView()
+      case .detail(let id, let filters):
+        if let shelf = app.shelf, let b = shelf.scoped(filters).book(id) {
+          MiniPlayer(s: shelf, audio: app.audio, bookAudio: shelf.scoped(filters).audio(b)?.ID ?? "")
+        }
       default:
         if let shelf = app.shelf { MiniPlayer(s: shelf, audio: app.audio) }
       }
@@ -112,7 +142,15 @@ private struct Shell: View {
     .statusBarPaper(palette.paper)
     .foregroundStyle(palette.ink)
     .tint(palette.spruce)
+    .onChange(of: app.client.map(ObjectIdentifier.init)) { browserTab = "Home" }
+    .onChange(of: app.catalogGeneration) { browserTab = "Home" }
+    .environment(\.openLibrary, {
+      guard !app.busy else { return }
+      browserTab = "Library"
+      app.path.removeAll()
+    })
     .environment(\.openServerTools, { app.tools($0, owner: sceneID) })
+    .environment(\.startBookUpload, { app.tools("/upload", owner: sceneID, filters: $0) })
     .disabled(app.grant != nil && app.toolOwner != sceneID)
     .fullScreenCover(
       item: Binding(get: { app.toolOwner == sceneID ? app.grant : nil }, set: { _ in })
@@ -127,11 +165,15 @@ private struct Shell: View {
     .environment(\.palette, palette)
     .environment(\.colorScheme, appearance.dark(system) ? .dark : .light)
     .confirmationDialog(
-      "Sign out and remove downloads?\(app.pendingCount>0 ? " Unsynced places will be lost." : "")",
-      isPresented: $app.confirmExit, titleVisibility: .visible
+      "Sign out and remove downloads?\(app.pendingCount > 0 || app.hasHeldPlaces ? " Unsynced places will be lost." : "")",
+      isPresented: Binding(get: { app.confirmExit }, set: { presented in
+        if !presented {
+          DispatchQueue.main.async { if app.confirmExit { app.confirmExit = false } }
+        }
+      }), titleVisibility: .visible
     ) {
-      Button("Sign out and remove downloads", role: .destructive) { app.logout(erase: true) }
-      if app.pendingCount > 0 && app.client != nil {
+      Button("Sign out and remove downloads", role: .destructive) { app.confirmRemoval() }
+      if app.pendingCount > 0 && app.shelf?.Download == true {
         Button("Review places") { app.path.append(.downloads) }
       }
       Button("Cancel", role: .cancel) {}
@@ -166,7 +208,15 @@ private struct Shell: View {
   }
 }
 
+// Keep real SwiftUI Labels in menus so UIKit can place and tint their images.
+extension Button where Label == SwiftUI.Label<Text, Image> {
+  init(_ title: String, icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) {
+    self.init(role: role, action: action) { SwiftUI.Label(title, image: icon) }
+  }
+}
+
 struct PrivacyPolicyLink: View {
+  var inAccount = false
   @Environment(\.openURL) private var openURL
   @State private var unavailable = false
   private static let url = URL(string: "https://github.com/Pagehound/PagehoundMobile/blob/main/PRIVACY.md")!
@@ -176,7 +226,10 @@ struct PrivacyPolicyLink: View {
       Button {
         openURL(Self.url) { accepted in unavailable = !accepted }
       } label: {
-        Text("Privacy policy").font(.subheadline).frame(minHeight: 44).contentShape(Rectangle())
+        HStack(spacing: 12) {
+          if inAccount { Image(decorative: "privacy") }
+          Text("Privacy policy").font(inAccount ? .body : .subheadline)
+        }.frame(minHeight: 44).contentShape(Rectangle())
       }
       .accessibilityRemoveTraits(.isButton)
       .accessibilityAddTraits(.isLink)
@@ -317,8 +370,8 @@ private struct SignIn: View {
             .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).buttonBorderShape(
               .capsule
             ).controlSize(.large)
+            PrivacyPolicyLink().frame(maxWidth: .infinity)
           }
-          PrivacyPolicyLink().frame(maxWidth: .infinity)
         }.frame(maxWidth: 380).padding(24).frame(maxWidth: .infinity, minHeight: box.size.height)
       }.background(palette.paper)
     }.task(id: app.busy) {
@@ -340,7 +393,12 @@ private struct SignIn: View {
 }
 
 extension Artwork {
-  init(_ book: Book, in shelf: Shelf?) {
+  init(_ book: Book, in shelf: Shelf?, filters: Filters = Filters()) {
+    if filters.scoped {
+      self = .scopedCover(id: book.id, generation: book.Generation, branch: filters.branch,
+                          scope: filters.scope)
+      return
+    }
     let mate = book.Pair.isEmpty ? nil : shelf?.book(book.Pair)
     self = .cover(id: book.id, generation: book.Generation, pair: book.Pair,
                   mateGeneration: mate?.Generation ?? "")
@@ -353,8 +411,14 @@ extension Artwork {
     switch self {
     case .cover(let book, _, _, _): (id, portrait) = (book, false)
     case .portrait(let author): (id, portrait) = (author, true)
+    case .scopedCover(let id, _, let branch, let scope):
+      guard !client.closed(), !client.accessChanged(),
+        let data = try? client.coverScoped(id, branch: branch, scope: scope) else {
+        return .resolved(nil)
+      }
+      return .resolved(thumbnail(data))
     }
-    guard !client.closed() else { return .resolved(nil) }
+    guard !client.closed(), !client.accessChanged() else { return .resolved(nil) }
     let disk = client.picture(id, portrait: portrait)
     let cached = disk?.read().flatMap(thumbnail)
     if let cached {
@@ -392,10 +456,15 @@ struct ArtworkImage<Placeholder: View>: View {
   var body: some View {
     let loader = app.artwork
     let key = loader.key(art)
-    let retained = shown?.key.session == key.session && shown?.key.art == art ? shown?.image : nil
+    let retained = shown?.key == key ? shown?.image : nil
     ZStack(alignment: .topLeading) {
       if let image = loader.cached(key) ?? retained {
-        Image(uiImage: image).resizable().scaledToFill()
+        if case .portrait = art {
+          Image(uiImage: image).resizable().scaledToFill()
+        } else {
+          Image(uiImage: image).resizable().scaledToFit().clipShape(.rect(cornerRadius: 4))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
       } else {
         placeholder()
       }
@@ -413,15 +482,17 @@ struct ArtworkImage<Placeholder: View>: View {
 
 struct Cover: View {
   @EnvironmentObject var app: Library
+  @Environment(\.browseFilters) private var filters
   let b: Book
   var body: some View {
-    Color(red: 0.16, green: 0.29, blue: 0.26)
+    Color.clear
       .aspectRatio(b.audio ? 1 : 2 / 3, contentMode: .fit)
       .overlay(alignment: .topLeading) {
-        ArtworkImage(art: Artwork(b, in: app.shelf)) {
-          Text(b.Title).font(.heading(18)).minimumScaleFactor(0.7).lineLimit(4).foregroundStyle(
-            .white
-          ).padding(12)
+        ArtworkImage(art: Artwork(b, in: app.shelf, filters: filters)) {
+          Text(b.Title).font(.heading(18)).minimumScaleFactor(0.7).lineLimit(4)
+            .foregroundStyle(.white).padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Color(red: 0.16, green: 0.29, blue: 0.26))
         }
       }
       .clipShape(.rect(cornerRadius: 4))
@@ -429,27 +500,20 @@ struct Cover: View {
   }
 }
 
-// Reserve room for the longest name in every equal-width cell. Only the label
-// changes on resize, so a button's action and any open dialog keep their state.
+// The parent measures the whole row at its current Dynamic Type size before
+// dropping any labels. Keep every icon and its accessible name at either width.
 struct ActionIcon: View {
-  @Environment(\.actionColumns) private var columns
-  @ScaledMetric(relativeTo: .subheadline) private var titleWidth: CGFloat = 90
   let title: String, icon: String, side: CGFloat
+  let labels: Bool
   var indicator: Color = .clear
   var body: some View {
-    let image = Image(decorative: icon).renderingMode(.template).resizable()
-      .frame(width: side, height: side)
-    ViewThatFits(in: .horizontal) {
-      HStack(spacing: 8) {
-        image
-        Text(title).font(.subheadline.weight(.semibold)).fixedSize()
-      }
-      .padding(.horizontal, 12).padding(.vertical, 6)
-      .background(indicator, in: Capsule())
-      .frame(minWidth: max(480 / CGFloat(columns), 64 + titleWidth))
-      image.frame(width: 60, height: 36).background(indicator, in: Capsule())
+    HStack(spacing: 6) {
+      Image(decorative: icon).renderingMode(.template).resizable().frame(width: side, height: side)
+      if labels { Text(title).font(.subheadline.weight(.semibold)).fixedSize() }
     }
-    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
+    .fixedSize().padding(.horizontal, labels ? 8 : 16).padding(.vertical, 6)
+    .background(indicator, in: Capsule())
+    .frame(maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
   }
 }
 
@@ -457,7 +521,11 @@ struct BookButtons: View {
   @EnvironmentObject var app: Library
   let s: Shelf, b: Book
   var recent: Book? = nil
+  var active: BookMode?
+  var prepare: () -> Void = {}
   var unavailable: (() -> Void)? = nil
+  @State private var choice: ModeChoice?
+  @State private var settings = false
   private var ebook: Book? { s.Download ? s.ebook(b) : nil }
   private var audio: Book? { s.audio(b) }
   private var listenFirst: Bool {
@@ -466,22 +534,50 @@ struct BookButtons: View {
     return !a.Place.Finished && (e.Place.Finished || a.Place.Updated > e.Place.Updated)
   }
   var body: some View {
-    let along = ebook.map { unavailable != nil || app.client?.canFollow($0.id) == true } == true
-      && audio != nil
-    let count = [ebook != nil, audio != nil, along].filter { $0 }.count
-    HStack(spacing: 12) {
-      if let e = ebook {
-        FormatButton(title: "Read", icon: "read_book", primary: !listenFirst) { app.read(e) }
+    ViewThatFits(in: .horizontal) {
+      row(labels: true)
+      row(labels: false)
+    }.frame(maxWidth: 780)
+      .disabled(app.busy || app.blocked)
+      .confirmationDialog(
+        "Where should \(choice?.mode.rawValue ?? "Read Along") start?",
+        isPresented: Binding(get: { choice != nil }, set: { if !$0 { choice = nil } }),
+        titleVisibility: .visible, presenting: choice
+      ) { request in
+        if let text = request.text {
+          Button("Start at reading position") { app.openMode(request, using: text) }
+        }
+        if let audio = request.audio {
+          Button("Start at listening position") { app.openMode(request, using: audio) }
+        }
+      } message: { request in
+        Text("Section \((request.ebook.Place.Spine ?? 0) + 1) or \(clock(request.audiobook.Place.Seconds))")
       }
-      if let a = audio {
-        FormatButton(title: "Listen", icon: "headphones", primary: listenFirst) { app.listen(a) }
+      .sheet(isPresented: $settings) {
+        if let e = ebook { ReadAlongSettings(id: e.ID) }
       }
-      if let e = ebook, let a = audio, along {
-        Narration(
-          e: e, a: a, switching: false,
-          unavailable: unavailable ?? { app.path.append(.detail(b.id)) })
+  }
+  private func row(labels: Bool) -> some View {
+    HStack(spacing: 8) {
+      if ebook != nil { button(.read, icon: "read_book", labels: labels) }
+      if audio != nil { button(.listen, icon: "headphones", labels: labels) }
+      if ebook != nil && audio != nil { button(.along, icon: "narration", labels: labels) }
+    }
+  }
+  private func button(_ mode: BookMode, icon: String, labels: Bool) -> some View {
+    let primary = active ?? (listenFirst ? BookMode.listen : .read)
+    return FormatButton(title: mode.rawValue, icon: icon, labels: labels, primary: mode == primary) {
+      guard mode != active else { return }
+      if mode == .along, let e = ebook, app.client?.canFollow(e.id) != true {
+        if let unavailable { unavailable() } else { settings = true }
+        return
       }
-    }.environment(\.actionColumns, max(1, count)).frame(maxWidth: 640)
+      prepare()
+      if let e = ebook, let a = audio {
+        app.switchMode(mode, from: active, ebook: e, audiobook: a) { choice = $0 }
+      } else if let e = ebook { app.read(e) }
+      else if let a = audio { app.listen(a) }
+    }.accessibilityAddTraits(active == mode ? .isSelected : [])
   }
 }
 
@@ -489,18 +585,21 @@ struct FormatButton: View {
   @Environment(\.palette) private var palette
   let title: String
   let icon: String
+  let labels: Bool
   var primary = false
   let action: () -> Void
   var body: some View {
     Button(action: action) {
-      ActionIcon(title: title, icon: icon, side: icon == "narration" ? 32 : 28)
+      ActionIcon(title: title, icon: icon, side: icon == "narration" ? 28 : 24, labels: labels)
         .foregroundStyle(primary ? palette.paper : palette.spruce)
         .background(
           primary ? palette.spruce : palette.spruce.opacity(0.10), in: .rect(cornerRadius: 16)
         )
         .contentShape(Rectangle())
     }.buttonStyle(.plain).accessibilityLabel(title)
-      .contextMenu { Button(title, action: action) }
+      .contextMenu {
+        Button(title, icon: icon == "narration" ? "narration_menu" : icon, action: action)
+      }
   }
 }
 
@@ -523,7 +622,7 @@ private struct RelatedBooks: View {
           Text(row.Heading).font(.heading(23))
         } else {
           Button {
-            app.path.append(.group(row.Kind, row.Group, row.Name, Filters()))
+            app.path.append(.group(row.Kind, row.Group, row.Name, s.filters))
           } label: {
             HStack {
               Text(row.Heading).font(.heading(23)).foregroundStyle(palette.ink)
@@ -538,7 +637,7 @@ private struct RelatedBooks: View {
             ArtworkTiles(rows: row.Books) { tile in
               if let other = s.book(tile.ID) {
                 Button {
-                  app.path.append(.detail(other.id))
+                  app.path.append(.detail(other.id, s.filters))
                 } label: {
                   VStack(alignment: .leading, spacing: 5) {
                     Cover(b: other).frame(height: min(width, 176) * 1.5, alignment: .bottom)
@@ -560,18 +659,23 @@ private struct RelatedBooks: View {
     if rows?.isEmpty == true, let audio = s.audio(b), let chapters = audio.Chapters,
       !chapters.isEmpty
     {
-      DisclosureGroup("Chapters") {
+      DisclosureGroup {
         ForEach(chapters.indices, id: \.self) { i in
           let ch = chapters[i]
           Button(ch.Title.isEmpty ? "Chapter \(i+1)" : ch.Title) { app.listen(audio, at: ch.Start) }
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
+      } label: {
+        Label("Chapters", image: "contents")
       }
     }
     Color.clear.frame(height: 0).task(id: app.revision) {
       guard let c = app.client else { return }
       let key = b.ID
-      let result = await Task.detached(priority: .userInitiated) { c.related(key) }.value
+      let filters = s.filters
+      let result = await Task.detached(priority: .userInitiated) {
+        c.relatedScoped(key, branch: filters.branch, scope: filters.scope)
+      }.value
       guard !Task.isCancelled, app.client === c else { return }
       rows = try? JSONDecoder().decode([RelatedShelf].self, from: Data(result.utf8))
     }
@@ -608,7 +712,8 @@ private struct RatedCover: View {
             }.accessibilityAddTraits(value == b.Rating ? .isSelected : [])
           }
           if b.Rating > 0 {
-            Button("Clear rating") {
+            Divider()
+            Button("Clear rating", icon: "clear_rating") {
               app.noteUse()
               app.edit(b, "rating", time: 0)
             }
@@ -645,6 +750,9 @@ struct Details: View {
   @State private var alert = ""
   private var ebook: Book? { s.ebook(b) }
   private var audio: Book? { s.audio(b) }
+  @State private var sharing: [String: [SharingAction]] = [:]
+  private var editions: [Book] { [ebook, audio].compactMap { $0 } }
+  private var personal: Bool { editions.contains(where: \.personal) }
   @State private var joining = false
   @State private var query = ""
   @State private var confirm = false
@@ -660,6 +768,10 @@ struct Details: View {
           VStack(alignment: .leading, spacing: 8) {
             Text(b.Title).font(.heading(28)).fixedSize(horizontal: false, vertical: true)
             Text(b.byline).foregroundStyle(.secondary)
+            if personal {
+              let formats = editions.filter(\.personal).map { $0.format.lowercased() }
+              Text("Private " + formats.joined(separator: " and ")).font(.subheadline)
+            }
             if !b.Series.isEmpty {
               Text(b.Series + (b.Number.isEmpty ? "" : " · Book " + b.Number)).font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -674,6 +786,11 @@ struct Details: View {
           ).layoutPriority(1)
         }
         BookButtons(s: s, b: b, unavailable: { panel = .matching })
+        if b.personal, s.book(b.Pair) == nil, let companion = s.Items.book(b.Pair), !companion.personal {
+          Button("View \(companion.format.lowercased()) in \(s.name(of: companion))") {
+            app.path.append(.detail(companion.ID))
+          }
+        }
         if !app.offline { PlaceDecision(s: s, b: b) }
         if !s.Download && ebook != nil {
           Text(
@@ -681,8 +798,12 @@ struct Details: View {
           )
         }
         if !alert.isEmpty { Button(alert) { app.path.append(.downloads) } }
-        if !app.offline && ebook?.Analysis?.State == "failed" {
-          Button("Read Along needs attention") { panel = .matching }
+        if !app.offline, let e = ebook, let a = audio, let job = e.Analysis, job.State == "failed" {
+          VStack(alignment: .leading, spacing: 4) {
+            Text("Read Along").font(.heading(21))
+            Text(job.status)
+            AnalysisCommands(s: s, e: e, a: a, compact: true)
+          }
         }
         if displayedSource == b.Description && !synopsis.isEmpty {
           let preview = !expanded && synopsis.count > 190
@@ -700,13 +821,14 @@ struct Details: View {
         }
         if !app.offline { bookmarks }
         RelatedBooks(s: s, b: b)
-        if !app.offline {
+        if !app.offline || editions.contains(where: { $0.supportsProgress(with: s.Items.book($0.Pair)) }) {
           Divider()
-          Organize(s: s, b: b)
-          if s.Manage { pairing }
+          Organize(s: s, b: b, actions: sharing)
+          if !app.offline && !s.hasScopes && s.Manage { pairing }
         }
       }.padding(20).frame(maxWidth: 820)
     }.frame(maxWidth: .infinity).background(palette.paper)
+      .task(id: editions.map(\.ID)) { await loadSharing() }
       .task(id: b.Description) {
         let raw = b.Description
         guard raw != displayedSource else { return }
@@ -717,16 +839,18 @@ struct Details: View {
         synopsis = cleaned
       }
       .toolbar {
-        if s.Download || (ebook != nil && audio != nil && !app.offline) {
+        let shareable = editions.filter { sharing[$0.ID]?.contains(.share) == true }
+        if s.Download || !shareable.isEmpty || (ebook != nil && audio != nil && !app.offline) {
           ToolbarItem(placement: .topBarTrailing) {
             Menu {
+              ForEach(shareable) { book in
+                SharingCommands(book: book, actions: [.share], inMenu: true)
+              }
               if s.Download {
-                Button { panel = .downloads } label: { Label("Downloads", image: "downloads") }
+                Button("Downloads", icon: "downloads") { panel = .downloads }
               }
               if ebook != nil && audio != nil && !app.offline {
-                Button { panel = .matching } label: {
-                  Label(BookPanel.matching.rawValue, image: "narration")
-                }
+                Button(BookPanel.matching.rawValue, icon: "narration_menu") { panel = .matching }
               }
             } label: {
               Image(systemName: "ellipsis.circle")
@@ -735,19 +859,16 @@ struct Details: View {
         }
       }
       .sheet(item: $panel) { selected in
-        NavigationStack {
-          ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-              if selected == .downloads {
-                DownloadPanel(id: b.ID)
-              } else if let a = audio, let e = ebook {
-                if let help = app.client?.narrationHelp(e.ID), !help.isEmpty { Text(help) }
-                if !app.offline { Analysis(s: s, e: e, a: a) }
-              }
-            }.padding(20).frame(maxWidth: 700, alignment: .leading)
-          }.frame(maxWidth: .infinity).background(palette.paper).navigationTitle(selected.rawValue)
-            .navigationBarTitleDisplayMode(.inline).toolbar { Button("Done") { panel = nil } }
-        }.statusBarPaper(palette.paper).presentationDetents([.medium, .large])
+        if selected == .matching, let e = ebook {
+          ReadAlongSettings(id: e.ID)
+        } else {
+          NavigationStack {
+            ScrollView {
+              DownloadPanel(id: b.ID).padding(20).frame(maxWidth: 700, alignment: .leading)
+            }.frame(maxWidth: .infinity).background(palette.paper).navigationTitle(selected.rawValue)
+              .navigationBarTitleDisplayMode(.inline).toolbar { Button("Done") { panel = nil } }
+          }.statusBarPaper(palette.paper).presentationDetents([.medium, .large])
+        }
       }.task(id: b.ID) {
         guard s.Download, let c = app.client else { return }
         let key = b.ID
@@ -757,6 +878,34 @@ struct Details: View {
         }
       }
   }
+  private func loadSharing() async {
+    sharing = [:]
+    guard s.PrivateLibrariesV1 == true, s.hasScopes, let c = app.client, !c.offline() else { return }
+    for edition in editions {
+      let key = edition.ID
+      do {
+        let available: [String]
+        if let actions = edition.SharingActions {
+          available = actions
+        } else {
+          available = try await Task.detached {
+            var error: NSError?
+            let value = c.sharingActions(key, error: &error)
+            if let error { throw error }
+            return try JSONDecoder().decode([String].self, from: Data(value.utf8))
+          }.value
+        }
+        guard !Task.isCancelled, app.client === c, !app.recheckAccess(c) else { return }
+        sharing[key] = available.compactMap(SharingAction.init(rawValue:)).filter {
+          $0 != .share || s.UploadOptions?.shared.isEmpty == false
+        }
+      } catch {
+        guard !Task.isCancelled, app.client === c else { return }
+        if c.closed() || c.accessChanged() { app.fail(c, error) }
+      }
+    }
+  }
+
   @ViewBuilder var bookmarks: some View {
     let books = [s.ebook(b), s.audio(b)].compactMap { $0 }
     ForEach(books) { book in UndoMark(book: book) }
@@ -780,7 +929,11 @@ struct Details: View {
   }
   @ViewBuilder var pairing: some View {
     if b.Pair.isEmpty {
-      Button(joining ? "Cancel" : "Join editions") { joining.toggle() }
+      if joining {
+        Button("Cancel") { joining = false }
+      } else {
+        Button("Join editions", icon: "link_editions") { joining = true }
+      }
       if joining {
         TextField("Find an edition", text: $query).textFieldStyle(.roundedBorder)
         ForEach(
@@ -790,13 +943,13 @@ struct Details: View {
           }
         ) { other in
           Button("Join with \(other.Title) by \(other.Author)") {
-            app.edit(b, "join", other.id)
+            app.edit(b, "join", other.id, companion: other)
             joining = false
           }
         }
       }
     } else {
-      Button("Separate editions") { confirm = true }.confirmationDialog(
+      Button("Separate editions", icon: "unlink_editions") { confirm = true }.confirmationDialog(
         "Separate these editions for the whole library?", isPresented: $confirm,
         titleVisibility: .visible
       ) {
@@ -806,73 +959,118 @@ struct Details: View {
   }
 }
 
-private struct Analysis: View {
+struct FollowPicker: View {
+  let title: String
+  @Binding var selection: String
+  var body: some View {
+    LabeledContent(title) {
+      Picker(title, selection: $selection) {
+        Text("Ask me").tag("ask")
+        Text("Keep together").tag("together")
+        Text("Keep separate").tag("apart")
+      }.labelsHidden().accessibilityLabel(title).pickerStyle(.menu)
+        .accessibilityIdentifier(title == "This book" ? "book-follow" : "account-follow")
+    }.frame(minHeight: 44)
+  }
+}
+
+private struct ReadAlongSettings: View {
   @Environment(\.palette) private var palette
+  @Environment(\.dismiss) private var dismiss
   @EnvironmentObject var app: Library
-  let s: Shelf
-  let e: Book
-  let a: Book
-  @State private var cancelJob = false
-  var actions: [String] {
-    switch e.Analysis?.State {
-    case nil, "canceled": return ["start"]
-    case "running", "queued": return ["pause", "cancel"]
-    case "paused": return ["resume", "cancel"]
-    case "requested": return ["approve", "cancel"]
-    case "failed": return e.Analysis?.Cause == "mismatch" ? ["again"] : ["retry", "again"]
-    case "complete": return ["again"]
-    default: return []
+  let id: String
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        if let shelf = app.shelf, let e = shelf.book(id), let a = shelf.audio(e) {
+          VStack(alignment: .leading, spacing: 12) {
+            if let help = app.client?.narrationHelp(e.ID), !help.isEmpty,
+               e.Analysis == nil || !e.MapID.isEmpty || e.Analysis?.State == "canceled" || app.offline {
+              Text(help)
+            }
+            if !app.offline {
+              if let job = e.Analysis {
+                Text(job.status).font(.headline)
+                if ["running", "paused"].contains(job.State) {
+                  HStack {
+                    ProgressView(value: Double(job.Progress), total: 100)
+                    Text("\(job.Progress)%")
+                  }
+                }
+                if !job.Note.isEmpty && job.Note != job.status { Text(job.Note).foregroundStyle(.secondary) }
+              }
+              AnalysisCommands(s: shelf, e: e, a: a)
+              if !e.MapID.isEmpty {
+                FollowPicker(title: "This book", selection: Binding(
+                  get: { e.Follow }, set: { app.edit(e, "follow", $0) }))
+              }
+            }
+            if !app.error.isEmpty { Text(app.error).foregroundStyle(.red) }
+          }.padding(20).frame(maxWidth: 700, alignment: .leading)
+            .task(id: e.Analysis?.State) {
+              guard !app.offline else { return }
+              while ["running", "queued", "requested", "paused", "stopping"].contains(e.Analysis?.State ?? "") {
+                do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                app.poll(id)
+              }
+            }
+        }
+      }.frame(maxWidth: .infinity).background(palette.paper)
+        .navigationTitle(BookPanel.matching.rawValue).navigationBarTitleDisplayMode(.inline)
+        .toolbar { Button("Done") { dismiss() } }
+    }.statusBarPaper(palette.paper).presentationDetents([.medium, .large])
+  }
+}
+
+struct AnalysisCommands: View {
+  @EnvironmentObject var app: Library
+  let s: Shelf, e: Book, a: Book
+  var compact = false
+  @State private var cancellation: Book?
+  private var actions: [String] {
+    let job = e.Analysis
+    let all = analysisActions(state: job?.State, cause: job?.Cause, canAnalyze: s.Analyze,
+                              privatePair: e.personal || a.personal, canCancel: job?.CanCancel)
+    if !compact { return all }
+    if all.contains("cancel") { return ["cancel"] }
+    return job?.State == "failed" ? Array(all.prefix(1)) : []
+  }
+  private func icon(_ op: String) -> String {
+    switch op {
+    case "again": return "refresh"
+    case "retry": return "retry"
+    case "approve": return "finished"
+    case "pause": return "pause"
+    case "resume": return "resume"
+    case "cancel": return "stop_analysis"
+    default: return "narration_menu"
     }
   }
+  private func label(_ op: String) -> String {
+    switch op {
+    case "start": return s.Analyze ? "Analyze editions" : "Request analysis"
+    case "again": return s.Analyze ? "Analyze again" : "Request analysis again"
+    case "cancel": return e.Analysis?.cancellation ?? "Cancel analysis"
+    default: return op.capitalized
+    }
+  }
+  private var question: String {
+    if cancellation?.Analysis?.State == "requested" { return "Cancel this Read Along request?" }
+    return e.personal || a.personal ? "Cancel this analysis?" : "Cancel analysis for everyone?"
+  }
   var body: some View {
-    VStack(alignment: .leading, spacing: 12) {
-
-      if let j = e.Analysis, j.State != "complete" {
-        Text(
-          [
-            "complete": "Analysis complete", "requested": "Awaiting approval",
-            "running": "Preparing Read Along",
-          ][j.State] ?? j.State.capitalized)
-        if ["running", "paused"].contains(j.State) {
-          HStack {
-            ProgressView(value: Double(j.Progress), total: 100)
-            Text("\(j.Progress)%")
-          }
-        }
-        if !j.Note.isEmpty { Text(j.Note).foregroundStyle(.secondary) }
-      }
-      VStack(alignment: .leading, spacing: 16) {
-        ForEach(actions.filter { s.Analyze || ["start", "again"].contains($0) }, id: \.self) { op in
-          Button(
-            [
-              "start": s.Analyze ? "Analyze editions" : "Request analysis",
-              "again": "Analyze again",
-            ][op] ?? op.capitalized
-          ) {
-            if op == "cancel" { cancelJob = true } else { app.edit(e, "analysis", op) }
-          }
-        }
-      }
-      if !e.MapID.isEmpty {
-        Text("When switching formats")
-        Picker(
-          "When switching formats",
-          selection: Binding(get: { e.Follow }, set: { app.edit(e, "follow", $0) })
-        ) {
-          Text("Ask me").tag("ask")
-          Text("Separate").tag("apart")
-          Text("Together").tag("together")
-        }.pickerStyle(.segmented)
-
-      }
-    }.confirmationDialog(
-      "Cancel analysis for everyone?", isPresented: $cancelJob, titleVisibility: .visible
-    ) { Button("Cancel analysis", role: .destructive) { app.edit(e, "analysis", "cancel") } }.task(
-      id: e.Analysis?.State
-    ) {
-      while ["running", "queued", "requested", "stopping"].contains(e.Analysis?.State ?? "") {
-        do { try await Task.sleep(for: .seconds(6)) } catch { return }
-        app.poll(e.id)
+    ForEach(actions, id: \.self) { op in
+      Button(label(op), icon: icon(op)) {
+        if op == "cancel" { cancellation = e } else { app.edit(e, "analysis", op) }
+      }.frame(minHeight: 44).disabled(app.busy || app.blocked)
+    }.alert(
+      question, isPresented: Binding(get: { cancellation != nil }, set: { if !$0 { cancellation = nil } }),
+      presenting: cancellation
+    ) { observed in
+      Button("Keep", role: .cancel) {}
+      Button(observed.Analysis?.cancellation ?? "Cancel analysis", role: .destructive) {
+        app.edit(observed, "analysis", "cancel")
       }
     }
   }

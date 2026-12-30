@@ -22,7 +22,7 @@ import (
 // FileTransport is a separate, cookie-jar-free Android HTTP client. It must
 // return redirects to the caller and never add authentication or retry.
 type FileTransport interface {
-	Exchange(address, bearer, contentType string, data []byte, limit int64) (*FileResponse, error)
+	Exchange(address, bearer, contentType, revision string, data []byte, limit int64) (*FileResponse, error)
 	Cancel()
 }
 type FileResponse struct {
@@ -35,9 +35,11 @@ type uploadPart struct {
 	Size int64
 }
 type review struct {
-	Title, Author string
-	Files, Colors []string
-	Restoring     bool
+	Library, DecisionID string
+	Existing, Match     *candidate
+	Title, Author       string
+	Files, Colors       []string
+	Restoring           bool
 }
 
 const chunk = 8 << 20
@@ -55,6 +57,8 @@ type Upload struct {
 	http            *http.Client
 	transport       FileTransport
 	target, draft   string
+	options         *uploadOptions
+	revision        string
 	parts           []uploadPart
 	index           int
 	offset, sent    int64
@@ -93,8 +97,12 @@ func (u *Upload) exchange(ctx context.Context, route, content string, data []byt
 		return nil, expired
 	}
 	address := u.owner.origin + route
+	revision := ""
+	if strings.HasPrefix(route, "/v1/preview/") {
+		revision = u.revision
+	}
 	if u.transport != nil {
-		r, err := u.transport.Exchange(address, token, content, data, limit)
+		r, err := u.transport.Exchange(address, token, content, revision, data, limit)
 		if err != nil || r == nil || int64(len(r.Data)) > limit {
 			return nil, uploadError
 		}
@@ -106,6 +114,9 @@ func (u *Upload) exchange(ctx context.Context, route, content string, data []byt
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", content)
+	if revision != "" {
+		req.Header.Set("X-Pagehound-Revision", revision)
+	}
 	res, err := u.http.Do(req)
 	if err != nil {
 		return nil, uploadError
@@ -139,8 +150,20 @@ func (u *Upload) send(route, content string, data []byte, expected int) (*FileRe
 			u.owner.endSession()
 			return nil, expired
 		case 403:
+			if u.options != nil {
+				return nil, lostDestination
+			}
 			return nil, denied
+		case 413:
+			return nil, quotaError
+		case 404, 410:
+			return nil, draftExpired
+		case 426:
+			return nil, upgrade
 		case 409:
+			if u.options != nil {
+				return nil, staleReview
+			}
 			return nil, errors.New("This edition already exists or the draft changed. Check your library.")
 		case 400, 422, 406, 424:
 			return nil, fileError
@@ -198,11 +221,41 @@ func (u *Upload) Begin(manifest, library string, licensed bool) error {
 		return denied
 	}
 	if u.target != "/upload" {
+		if u.owner.sessionInfo().PrivateLibrariesV1 && u.target != "/themes" {
+			// The native picker replaces the displayed editor, clearing its
+			// action handles. Keep that panel's audience token through the
+			// handoff instead of silently refreshing it after a move.
+			if u.owner.artTarget == u.target {
+				u.revision = u.owner.artToken
+				u.owner.artTarget, u.owner.artToken = "", ""
+				if u.revision == "" {
+					return staleReview
+				}
+				return nil
+			}
+			area, id := resource(u.target)
+			r, err := u.owner.request("/v1/manage", encode(fields{"area": area, "id": id}), "", "", 8<<20)
+			if err != nil {
+				return err
+			}
+			var p panel
+			if json.Unmarshal(r.Data, &p) != nil || p.Revision == "" {
+				return invalid
+			}
+			u.revision = p.Revision
+		}
 		return nil
 	}
 	u.owner.mu.RLock()
-	valid := slices.ContainsFunc(u.owner.shelf.Libraries, func(p person) bool { return p.ID == library })
+	valid := slices.ContainsFunc(u.owner.shelf.Libraries, func(p destination) bool { return p.ID == library })
+	if u.owner.shelf.PrivateLibrariesV1 {
+		u.options = u.owner.shelf.UploadOptions
+		valid = u.options.find(library).ID != ""
+	}
 	u.owner.mu.RUnlock()
+	if u.owner.PendingDecision() != "" {
+		return pendingError
+	}
 	if !valid {
 		return denied
 	}
@@ -334,7 +387,7 @@ func (u *Upload) Review() (string, error) {
 func (u *Upload) Publish(title, author string) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if !u.ready || u.terminal {
+	if !u.ready || u.terminal || u.options != nil {
 		return invalid
 	}
 	u.terminal = true
@@ -348,13 +401,18 @@ func (u *Upload) Publish(title, author string) error {
 		body := encode(fields{"title": title, "author": author, "restoring": u.result.Restoring})
 		r, err := u.send("/v1/uploads/"+u.draft+"/publish", "application/json", []byte(body), 200)
 		if err != nil {
+			if err == uploadError {
+				// Legacy servers have no operation receipt to retry. Never
+				// cancel a draft while publication may still be in flight.
+				u.draft = ""
+			}
 			return err
 		}
+		u.draft = ""
 		var result struct{ Item string }
 		if json.Unmarshal(r.Data, &result) != nil || !keyPattern.MatchString(result.Item) {
 			return uploadError
 		}
-		u.draft = ""
 		return nil
 	}
 	r, err := u.send("/v1/manage", "application/json", u.form, 200)

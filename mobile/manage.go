@@ -27,7 +27,7 @@ func (c *Client) sendChange(f fields, observation bool) (receipt, error) {
 	var result receipt
 	kind := f["kind"].(string)
 	id := f["item"].(string)
-	position := kind == "place" || kind == "resolve" || kind == "join" || kind == "separate"
+	position := kind == "place" || kind == "progress" || kind == "resolve" || kind == "join" || kind == "separate"
 	if strings.Contains(strings.ToLower(kind), "bookmark") {
 		kind = "marks"
 	}
@@ -78,6 +78,12 @@ func (c *Client) sendChange(f fields, observation bool) (receipt, error) {
 // Manage only accepts the fields relevant to each action. base is captured
 // when the form opens, never silently promoted to the latest edit revision.
 func (c *Client) Manage(action, id, value, extra string, base int64) error {
+	return c.ManageScoped(action, id, value, extra, base, "", "")
+}
+
+// The edition picker and collection mutation must consider exactly the
+// same visible references. An excluded companion keeps its membership.
+func (c *Client) ManageScoped(action, id, value, extra string, base int64, branch, scope string) error {
 	if c.Offline() {
 		return onlineOnly
 	}
@@ -94,7 +100,7 @@ func (c *Client) Manage(action, id, value, extra string, base int64) error {
 	c.mu.RUnlock()
 	switch action {
 	case "create", "rename", "delete", "add", "remove":
-		return c.collection(s, action, id, value, extra, base)
+		return c.collection(s, action, id, value, extra, base, branch, scope)
 	case "finishPreference":
 		if s.FinishRevision != base {
 			return conflict
@@ -121,6 +127,9 @@ func (c *Client) Manage(action, id, value, extra string, base int64) error {
 	case "metadata":
 		if !s.Metadata {
 			return denied
+		}
+		if s.PrivateLibrariesV1 {
+			f["audienceRevision"] = b.AudienceRevision
 		}
 		if base != b.MetadataRevision {
 			return conflict
@@ -159,7 +168,7 @@ func (c *Client) Manage(action, id, value, extra string, base int64) error {
 			return err
 		}
 		var fresh edition
-		if err := c.get("/v1/items/"+id, 8<<20, &fresh); err != nil || fresh.Generation != b.Generation || fresh.ID != id || fresh.MetadataRevision <= base {
+		if err := c.get("/v1/items/"+id, 8<<20, &fresh); err != nil || fresh.Generation != b.Generation || fresh.ID != id || fresh.MetadataRevision <= base || s.PrivateLibrariesV1 && fresh.AudienceRevision != b.AudienceRevision {
 			c.reject("metadata/" + id)
 			return conflict
 		}
@@ -225,6 +234,14 @@ func (c *Client) Manage(action, id, value, extra string, base int64) error {
 		}
 		return nil
 	case "keep", "accept", "return", "reset", "finish", "unfinished", "finishBoth", "resetBoth":
+		if c.hasPending(id) || c.hasPending(b.Pair) {
+			return reviewPlaces
+		}
+		// A paired legacy reset must be the explicitly confirmed "both"
+		// operation. Never widen the user's single-edition choice.
+		if action == "reset" && b.Pair != "" {
+			return conflict
+		}
 		// The player has been drained before this call. Use its confirmed receipt.
 		f["base"] = b.Place.Revision
 		f["pairRevision"] = b.PairRevision
@@ -254,7 +271,7 @@ func (c *Client) Manage(action, id, value, extra string, base int64) error {
 			f["previousRevision"] = base
 		default:
 			if strings.HasSuffix(action, "Both") {
-				if mate.ID == "" || b.MigrationHeld || b.ListeningHeld || len(b.Held) > 0 || len(mate.Held) > 0 {
+				if mate.ID == "" || mate.Pair != b.ID || mate.Kind == b.Kind || !b.unheld(mate) {
 					return conflict
 				}
 				f["action"] = strings.TrimSuffix(action, "Both")
@@ -300,7 +317,7 @@ func (c *Client) Manage(action, id, value, extra string, base int64) error {
 	return invalid
 }
 
-func (c *Client) collection(s library, action, id, value, member string, base int64) error {
+func (c *Client) collection(s library, action, id, value, member string, base int64, branch, scope string) error {
 	i := slices.IndexFunc(s.Collections, func(v collection) bool { return v.ID == id })
 	name := strings.TrimSpace(value)
 	if (action == "rename" || action == "create") && (name == "" || len(name) > 300) {
@@ -322,12 +339,12 @@ func (c *Client) collection(s library, action, id, value, member string, base in
 	steps := []string{""}
 	if action == "add" || action == "remove" || action == "create" && member != "" {
 		book := s.find(member)
-		if book == nil {
+		if book == nil || !book.inScope(branch, scope) {
 			return missing
 		}
 		present := []string{}
 		for _, key := range []string{book.ID, book.Pair} {
-			if key != "" && slices.Contains(v.Items, key) {
+			if row := s.find(key); row != nil && row.inScope(branch, scope) && slices.Contains(v.Items, key) {
 				present = append(present, key)
 			}
 		}

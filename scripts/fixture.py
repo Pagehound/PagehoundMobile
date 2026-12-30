@@ -69,11 +69,14 @@ def populate(state, ca):
 
     for _ in range(40):
         try:
-            request('info')
+            info = request('info')
             break
         except OSError:
             time.sleep(0.25)
-    session = request('session', dict(username='reader', password=PASSWORD))
+    account = dict(username='reader', password=PASSWORD)
+    if info.get('privateLibrariesV1'):
+        account['capabilities'] = ['privateLibrariesV1']
+    session = request('session', account)
     token = session['accessToken']
     try:
         for _ in range(90):
@@ -85,8 +88,11 @@ def populate(state, ca):
             time.sleep(1)
         common = dict(item=ebook['id'], generation=ebook['generation'], otherGeneration=audio['generation'])
         if not ebook['pair']:
-            request('change', dict(common, kind='join', id=str(uuid4()), base=ebook['pairRevision'],
-                                    other=audio['id'], otherBase=audio['pairRevision']))
+            join = dict(common, kind='join', id=str(uuid4()), base=ebook['pairRevision'],
+                        other=audio['id'], otherBase=audio['pairRevision'])
+            if info.get('privateLibrariesV1'):
+                join.update(audienceRevision=ebook['audienceRevision'], otherAudienceRevision=audio['audienceRevision'])
+            request('change', join)
         ebook = request('items/' + ebook['id'])
         job = str(uuid4())
         with contextlib.closing(sqlite3.connect(state / 'library.sqlite')) as db, db:
@@ -145,12 +151,16 @@ def start(folder):
     run(*ph,'user-add','reader','--library','Shelf','--download',input=PASSWORD.encode())
     run(*ph,'promote-admin','reader')
     run(*ph,'user-add','guest','--library','Shelf',input=PASSWORD.encode())
+    if RICH:
+        for name in ['requester', 'observer']:
+            run(*ph,'user-add',name,'--library','Shelf','--download',input=PASSWORD.encode())
     run(*ph,'scan')
     raw = folder/'res/raw'
     raw.mkdir(parents=True)
     ca = raw/'testca.pem'
     run('openssl','req','-x509','-nodes','-newkey','rsa:2048','-keyout','ca.key','-out',ca,'-days','1',
-        '-subj','/CN=PagehoundFixture','-addext','basicConstraints=critical,CA:TRUE',stderr=subprocess.DEVNULL)
+        '-subj','/CN=PagehoundFixture','-addext','basicConstraints=critical,CA:TRUE',
+        '-addext','keyUsage=critical,keyCertSign,cRLSign',stderr=subprocess.DEVNULL)
     run('openssl','req','-nodes','-newkey','rsa:2048','-keyout','fixture.key','-out','fixture.csr',
         '-subj','/CN=localhost',stderr=subprocess.DEVNULL)
     (folder/'test.ext').write_text('subjectAltName=DNS:localhost,IP:127.0.0.1,IP:10.0.2.2\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n')

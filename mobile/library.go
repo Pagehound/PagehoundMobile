@@ -28,7 +28,7 @@ type place struct {
 	Spine             *int
 	Paragraph         int
 	Seconds           float64
-	Finished          bool
+	Finished, Manual  bool
 	Anchor            json.RawMessage
 }
 type mark struct {
@@ -41,6 +41,7 @@ type job struct {
 	ID, State, Note, Cause string
 	Revision               int64
 	Progress               int
+	CanCancel              *bool `json:",omitempty"`
 }
 type section struct {
 	Words  int
@@ -72,6 +73,10 @@ type removed struct {
 	Until, Revision int64
 }
 type edition struct {
+	ProgressActionsV1                                                         bool
+	Visibility, LibraryID                                                     string
+	AudienceRevision                                                          int64
+	SharingActions                                                            []string
 	Library, Number, Subtitle, Publisher, PublishedYear, Language, ISBN, ASIN string
 	SeriesList                                                                []series
 	Contributors                                                              []person
@@ -107,9 +112,14 @@ func (b edition) duration() float64 {
 }
 
 type library struct {
+	PrivateLibrariesV1                                                                       bool
+	UploadOptions                                                                            *uploadOptions
+	snapshot, checked                                                                        string
+	changedPairs                                                                             map[string]bool
+	RecordingIDs                                                                             []string
 	Metadata, Admin, Invite, Upload, Convert, Install, NativeManage, BookmarkNotes, MarkRead bool
 	FinishRevision                                                                           int64
-	Libraries                                                                                []person
+	Libraries                                                                                []destination
 	Collections                                                                              []collection
 
 	Download, Manage, Analyze bool
@@ -127,6 +137,9 @@ func (s *library) find(id string) *edition {
 	return nil
 }
 func (c *Client) item(id string) (edition, bool) {
+	if c.AccessChanged() {
+		return edition{}, false
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if b := c.shelf.find(id); b != nil {
@@ -138,7 +151,13 @@ func encode(v any) string { data, _ := json.Marshal(v); return string(data) }
 func (c *Client) View() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.AccessChanged() {
+		return encode(library{})
+	}
 	view := c.shelf
+	if view.RecordingIDs == nil {
+		view.selectRecordings()
+	}
 	// Keep the confirmed server snapshot intact for comparison. Only a
 	// currently interrupted stream resumes from its local playhead.
 	disk.Lock()
@@ -213,7 +232,7 @@ func (c *Client) load() error {
 }
 
 func (s *library) sameAccess(p *library) bool {
-	return s.Download == p.Download && s.Manage == p.Manage && s.Analyze == p.Analyze &&
+	return s.PrivateLibrariesV1 == p.PrivateLibrariesV1 && s.UploadOptions.equal(p.UploadOptions) && s.Download == p.Download && s.Manage == p.Manage && s.Analyze == p.Analyze &&
 		s.Metadata == p.Metadata && s.Admin == p.Admin && s.Invite == p.Invite &&
 		s.Upload == p.Upload && s.Convert == p.Convert && s.Install == p.Install &&
 		s.NativeManage == p.NativeManage && s.BookmarkNotes == p.BookmarkNotes && slices.Equal(s.Libraries, p.Libraries)
@@ -221,6 +240,39 @@ func (s *library) sameAccess(p *library) bool {
 
 func (c *Client) walkCatalog() error {
 	var s library
+	if err := c.readCatalog(&s); err != nil {
+		if err == denied || err == gone {
+			c.revokeAccess()
+		}
+		return err
+	}
+	s.selectRecordings()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.Closed() {
+		return expired
+	}
+	c.timeline++
+	for i := range s.Items {
+		s.Items[i].Timeline = c.timeline
+	}
+	if err := c.reconcileDownloads(&s, true); err != nil {
+		return err
+	}
+	c.shelf = s
+	c.revoked.Store(false)
+	c.preview = nil
+	c.stale.Store(false)
+	c.failedPlaces = nil
+	c.rejected = nil
+	c.active = nil
+	return nil
+}
+
+// Stage a complete authorized snapshot without installing it or resetting
+// the player's timeline. A background comparison may abandon an expired
+// cursor and try again without locking a still-authorized library.
+func (c *Client) readCatalog(s *library) error {
 	path := "/v1/catalog"
 	snapshot := ""
 	for n := 0; n < 1000; n++ {
@@ -230,23 +282,29 @@ func (c *Client) walkCatalog() error {
 			Snapshot, Cursor string
 		}
 		if err := c.get(path, 8<<20, &page); err != nil {
-			if err == denied {
-				c.lockDownloads()
-			}
 			return err
 		}
 		if !page.identity.complete() {
 			return invalid
 		}
-		if page.identity != c.sessionInfo().identity {
+		login := c.sessionInfo()
+		if page.identity != login.identity {
 			c.endSession()
 			return expired
 		}
+		if page.PrivateLibrariesV1 != login.PrivateLibrariesV1 || page.PrivateLibrariesV1 != (page.UploadOptions != nil) || !page.UploadOptions.valid() {
+			c.revokeAccess()
+			return invalid
+		}
+		if n == 0 && page.Cursor != "" || n > 0 && !s.sameAccess(&page.library) {
+			c.fenceCatalogPage(&page.library, nil)
+		}
 		if n == 0 {
-			s = page.library
+			*s = page.library
 			s.Items = []edition{}
 			s.byID = make(map[string]int)
 			snapshot = page.Snapshot
+			s.snapshot = snapshot
 		}
 		if page.Snapshot == "" {
 			return invalid
@@ -255,6 +313,10 @@ func (c *Client) walkCatalog() error {
 			return gone
 		}
 		for _, b := range page.Items {
+			if !b.normalizeAudience(s.PrivateLibrariesV1) {
+				c.revokeAccess()
+				return invalid
+			}
 			if !keyPattern.MatchString(b.ID) || s.find(b.ID) != nil || b.Generation == "" || len(b.Tracks) == 0 || (b.Kind != "audio" && b.Kind != "epub") {
 				return invalid
 			}
@@ -283,23 +345,6 @@ func (c *Client) walkCatalog() error {
 					}
 				}
 			}
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			if c.Closed() {
-				return expired
-			}
-			c.timeline++
-			for i := range s.Items {
-				s.Items[i].Timeline = c.timeline
-			}
-			if err := c.refreshDownloads(&s); err != nil {
-				return err
-			}
-			c.shelf = s
-			c.stale.Store(false)
-			c.failedPlaces = nil
-			c.rejected = nil
-			c.active = nil
 			return nil
 		}
 		path = "/v1/catalog?cursor=" + url.QueryEscape(page.Cursor)
@@ -331,7 +376,8 @@ func (c *Client) updateJob(b edition) error {
 	if err := c.get("/v1/items/"+b.ID, 8<<20, &fresh); err != nil {
 		return err
 	}
-	if fresh.ID != b.ID || fresh.Generation != b.Generation || fresh.Pair != b.Pair || fresh.PairRevision != b.PairRevision {
+	if fresh.ID != b.ID || fresh.Generation != b.Generation || fresh.Pair != b.Pair || fresh.PairRevision != b.PairRevision ||
+		fresh.AudienceRevision != b.AudienceRevision {
 		return conflict
 	}
 	c.mu.Lock()
@@ -339,7 +385,13 @@ func (c *Client) updateJob(b edition) error {
 	if c.Closed() {
 		return expired
 	}
-	changed := b.MapID != fresh.MapID
+	if c.AccessChanged() {
+		return conflict
+	}
+	changed := b.MapID != fresh.MapID || b.ProgressActionsV1 != fresh.ProgressActionsV1
+	if row := c.shelf.find(b.ID); row != nil {
+		row.ProgressActionsV1 = fresh.ProgressActionsV1
+	}
 	for _, id := range []string{b.ID, b.Pair} {
 		if row := c.shelf.find(id); row != nil {
 			if row.MapID != fresh.MapID {
@@ -386,6 +438,9 @@ func (c *Client) Playback(id string, timeline int64, seconds float64, value stri
 	if c.Closed() {
 		return expired
 	}
+	if c.AccessChanged() {
+		return conflict
+	}
 	b, ok := c.item(id)
 	if !ok || b.Kind != "audio" {
 		return missing
@@ -429,7 +484,8 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 	}
 	if kind == "join" {
 		mate, ok = c.item(value)
-		if !ok || mate.Pair != "" || b.Pair != "" || mate.Kind == b.Kind {
+		personal := b.Visibility == "private" || mate.Visibility == "private"
+		if !ok || mate.Kind == b.Kind || mate.Pair == b.ID || !personal && (mate.Pair != "" || b.Pair != "") {
 			return conflict
 		}
 	}
@@ -440,9 +496,13 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 	if mate.ID != "" {
 		f["otherGeneration"] = mate.Generation
 	}
+	if (kind == "join" || kind == "separate" || kind == "analysis") && c.sessionInfo().PrivateLibrariesV1 {
+		f["audienceRevision"] = b.AudienceRevision
+		f["otherAudienceRevision"] = mate.AudienceRevision
+	}
 	switch kind {
 	case "join", "separate":
-		if !manage || mate.ID == "" {
+		if (!manage && b.Visibility != "private" && mate.Visibility != "private") || mate.ID == "" {
 			return denied
 		}
 		f["base"] = b.PairRevision
@@ -454,13 +514,17 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		}
 		f["base"] = b.RatingRevision
 		f["stars"] = int(seconds)
-		f["otherBase"] = mate.RatingRevision
-	case "analysis":
-		if !analyze && value != "start" && value != "again" {
-			return denied
+		if mate.ID != "" {
+			f["otherBase"] = mate.RatingRevision
 		}
-		if mate.ID == "" {
+	case "analysis":
+		if mate.ID == "" || mate.Pair != b.ID {
 			return conflict
+		}
+		// A request goes to another reader for approval. Only shared
+		// editions can be sent through that workflow.
+		if !canAnalyze(b, mate, value, analyze) {
+			return denied
 		}
 		f["base"] = int64(0)
 		f["action"] = value
@@ -499,16 +563,16 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			break
 		}
 		if !c.Offline() && value != "consent" && c.interrupted(id) {
-			return c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished"), "")
+			return c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished", f["anchor"]), "")
 		}
 		if !c.Offline() && (c.hasPending(id) || c.hasPending(b.Pair)) {
-			return errors.New("Review saved places in Downloads before continuing online.")
+			return reviewPlaces
 		}
 		if c.Offline() {
 			if value == "consent" {
 				return onlineOnly
 			}
-			return c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished"), "")
+			return c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished", f["anchor"]), "")
 		}
 		f["base"] = b.Place.Revision
 		f["finished"] = value == "finished"
@@ -544,7 +608,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		if value != "consent" && c.canDefer(b) {
 			// The request might already be committed. Preserve its exact UUID
 			// and body separately from the latest local reading position.
-			saveErr := c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished"), encode(f))
+			saveErr := c.rememberPlace(b, devicePlace(b, seconds, spine, paragraph, value == "finished", f["anchor"]), encode(f))
 			if saveErr == nil {
 				return nil
 			}
@@ -555,7 +619,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 	if err != nil {
 		return err
 	}
-	if kind == "place" && result.Place == nil {
+	if kind == "place" && !result.validObservation(b, mate) {
 		c.stale.Store(true)
 		return invalid
 	}
@@ -595,23 +659,8 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		}
 		return c.rememberConfirmed(row, other)
 	case "place":
-		row.Place = *result.Place
-		row.Previous = result.Previous
-		row.Tied = result.Tied
-		if other != nil {
-			other.Tied = result.Tied
-			other.Previous = result.OtherPrevious
-			if result.OtherPlace != nil {
-				other.Place = *result.OtherPlace
-				if other.Kind == "audio" {
-					c.timeline++
-					other.Timeline = c.timeline
-				}
-			}
-		}
-		if err := c.rememberConfirmed(row, other); err != nil {
-			return err
-		}
+		c.applyPlaces(row, other, result, false)
+		return c.rememberConfirmed(row, other)
 	case "bookmark":
 		row.Removed = nil
 		row.BookmarksRevision = result.Revision
@@ -638,13 +687,16 @@ func (c *Client) TrackAt(id string, seconds float64) int {
 	return max(0, sort.Search(len(b.Tracks), func(i int) bool { return b.Tracks[i].Offset > seconds })-1)
 }
 
-func devicePlace(b edition, seconds float64, spine, paragraph int, finished bool) place {
+func devicePlace(b edition, seconds float64, spine, paragraph int, finished bool, anchor any) place {
 	p := place{Finished: finished}
 	if b.Kind == "audio" {
 		p.Seconds = min(seconds, b.duration())
 	} else {
 		p.Spine = &spine
 		p.Paragraph = paragraph
+		if anchor != nil {
+			p.Anchor = json.RawMessage(encode(anchor))
+		}
 	}
 	return p
 }

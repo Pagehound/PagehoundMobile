@@ -22,6 +22,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -112,71 +113,74 @@ internal fun BookButtons(
     s: Shelf,
     b: Book,
     recent: Boolean? = null,
-    choosing: MutableState<Boolean> = remember(b.id, b.pair) { mutableStateOf(false) },
+    active: Mode? = null,
     unavailable: (() -> Unit)? = null,
 ) {
-    val e = s.ebook(b)
+    val e = s.ebook(b)?.takeIf { s.download }
     val a = s.audio(b)
-    val listening =
-        recent
-            ?: (a != null &&
-                (e == null ||
-                    !s.download ||
-                    (!a.place.optBoolean("Finished") &&
-                        (e.place.optBoolean("Finished") || a.played > e.played))))
-    val read = e != null && s.download
-    val along = read && a != null && (unavailable != null || app.client?.canFollow(e.id) == true)
+    val listening = recent ?: (a != null && (e == null ||
+        !a.finished && (e.finished || a.played > e.played)))
+    val current = active ?: when {
+        a != null && app.current == a.id && app.playing -> Mode.LISTEN
+        listening -> Mode.LISTEN
+        else -> Mode.READ
+    }
+    val modes = buildList {
+        if (e != null) add(Mode.READ)
+        if (a != null) add(Mode.LISTEN)
+        if (e != null && a != null) add(Mode.ALONG)
+    }
+    if (modes.isEmpty()) return
+    var settings by remember(b.id, b.pair) { mutableStateOf(false) }
+    if (settings && e != null && a != null)
+        BookSheet({ settings = false }) { NarrationSettings(s, e, a) }
     BoxWithConstraints(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-        val titles = buildList {
-            if (read) add("Read")
-            if (a != null) add("Listen")
-            if (along) add("Read Along")
-        }
-        val labels = fitsLabels(titles, 12.dp)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (read) FormatButton("Read", R.drawable.read_book, !listening, labels) { app.read(e) }
-            if (a != null)
-                FormatButton("Listen", R.drawable.headphones, listening, labels) { app.listen(a) }
-            if (along)
-                Narration(e, a, false, choosing, unavailable ?: { app.open(b) }) { start ->
-                    FormatButton("Read Along", R.drawable.narration, false, labels, start)
+        val widths = labelWidths(modes.map { it.label }, 8.dp, modes = true)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            modes.forEachIndexed { index, mode ->
+                FormatButton(mode.label, mode.icon, mode == current, widths?.get(index)) {
+                    app.noteUse()
+                    when {
+                        active == mode -> if (mode != Mode.READ && !app.playing) app.service?.resume()
+                        e == null && a != null -> app.listen(a)
+                        a == null && e != null -> app.read(e)
+                        e != null && a != null && mode == Mode.ALONG && app.client?.canFollow(e.id) != true ->
+                            if (unavailable != null) unavailable() else settings = true
+                        e != null && a != null -> app.switchMode(e, a, mode)
+                    }
                 }
+            }
         }
     }
 }
 
+internal const val EDITIONS = "Manage editions"
 private const val READ_ALONG_SETTINGS = "Read Along settings"
 
 @Composable
 internal fun BookMenu(s: Shelf, b: Book, choose: (String) -> Unit) {
     val paired = s.ebook(b) != null && s.audio(b) != null && !app.offline
-    if (!s.download && !paired) return
+    val sharing = if (!app.offline && s.uploadOptions?.optBoolean("Enabled") == true)
+        listOfNotNull(b, s.books[b.pair]).filter { it.hasSharing } else emptyList()
+    val manage = !app.offline || listOfNotNull(b, s.books[b.pair]).any { s.progressOptions(it, true).isNotEmpty() }
+    if (!s.download && !paired && sharing.isEmpty() && !manage) return
     var show by remember(b.id) { mutableStateOf(false) }
     Box {
         IconButton({ show = true }) { Icon(Icons.Default.MoreVert, "Book options") }
         DropdownMenu(expanded = show, onDismissRequest = { show = false }) {
-            if (s.download)
-                DropdownMenuItem(
-                    text = { Text("Downloads") },
-                    trailingIcon = {
-                        Icon(painterResource(R.drawable.downloads), null, Modifier.size(24.dp))
-                    },
-                    onClick = {
-                        show = false
-                        choose("Downloads")
-                    },
-                )
-            if (paired)
-                DropdownMenuItem(
-                    text = { Text(READ_ALONG_SETTINGS) },
-                    trailingIcon = {
-                        Icon(painterResource(R.drawable.narration), null, Modifier.size(24.dp))
-                    },
-                    onClick = {
-                        show = false
-                        choose(READ_ALONG_SETTINGS)
-                    },
-                )
+            for (ed in sharing) SharingChoices(s, ed, destructive = false) { show = false }
+            if (s.download) MenuAction("Downloads", R.drawable.downloads) {
+                show = false
+                choose("Downloads")
+            }
+            if (paired) MenuAction(READ_ALONG_SETTINGS, R.drawable.narration) {
+                show = false
+                choose(READ_ALONG_SETTINGS)
+            }
+            if (manage) MenuAction(EDITIONS, R.drawable.editions) {
+                show = false
+                choose(EDITIONS)
+            }
         }
     }
 }
@@ -187,10 +191,11 @@ private fun RowScope.FormatButton(
     title: String,
     icon: Int,
     primary: Boolean,
-    labels: Boolean,
+    width: Dp?,
     action: () -> Unit,
 ) {
-    Box(Modifier.weight(1f)) {
+    val labels = width != null
+    Box(Modifier.weight(width?.value ?: 1f)) {
         TooltipBox(
             positionProvider =
                 TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
@@ -199,10 +204,14 @@ private fun RowScope.FormatButton(
         ) {
             Surface(
                 onClick = action,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics { role = Role.Button },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).semantics {
+                    role = Role.Button
+                    selected = primary
+                },
+                enabled = app.lockedBooks.isEmpty() && !app.busy && !app.blocked,
                 shape = RoundedCornerShape(16.dp),
                 color = if (primary) colors.primary else colors.primary.copy(alpha = .10f),
-                contentColor = if (primary) colors.surface else colors.primary,
+                contentColor = if (primary) colors.onPrimary else colors.primary,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -337,15 +346,14 @@ private fun RatedCover(b: Book, width: Dp = 116.dp) {
                             trailingIcon = { if (value == rating) Icon(Icons.Default.Check, null) },
                         )
                     }
-                    if (rating > 0)
-                        DropdownMenuItem(
-                            text = { Text("Clear rating") },
-                            onClick = {
-                                open = false
-                                app.noteUse()
-                                app.edit(b.id, "rating")
-                            },
-                        )
+                    if (rating > 0) {
+                        HorizontalDivider()
+                        MenuAction("Clear rating", R.drawable.clear_rating) {
+                            open = false
+                            app.noteUse()
+                            app.edit(b.id, "rating")
+                        }
+                    }
                 }
             }
         }
@@ -357,110 +365,17 @@ private fun RatedCover(b: Book, width: Dp = 116.dp) {
 internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit) {
     val a = s.audio(b)
     val e = s.ebook(b)
-    var cancelJob by remember { mutableStateOf(false) }
-    if (cancelJob)
-        Confirm("Cancel analysis for everyone?", { cancelJob = false }) {
-            e?.let { app.edit(it.id, "analysis", "cancel") }
-        }
     var joining by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var separate by remember { mutableStateOf(false) }
-    val j = e?.job
-    val state = j?.getString("State")
-    LaunchedEffect(state, e?.id) {
-        if (state in listOf("queued", "running", "requested", "stopping"))
-            while (isActive) {
-                delay(6000)
-                app.perform { it.poll(e?.id ?: b.id) }
-            }
-    }
-    if (panel != "") {
-        ModalBottomSheet(
-            onDismissRequest = { choose("") },
-            containerColor = colors.surface,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                if (panel == "Downloads" && s.download) DownloadPanel(b.id)
-                else if (panel == READ_ALONG_SETTINGS && e != null && a != null) {
-                    Heading(panel, 22)
-                    app.client?.narrationHelp(e.id)?.takeIf { it.isNotBlank() }?.let { Text(it) }
-                    if (!app.offline) {
-                        if (state != null && state != "complete") {
-                            Text(
-                                when (state) {
-                                    "complete" -> "Analysis complete"
-                                    "requested" -> "Awaiting approval"
-                                    "running" -> "Preparing Read Along"
-                                    else -> state.replaceFirstChar { it.uppercase() }
-                                }
-                            )
-                            if (state == "running" || state == "paused") {
-                                val pct = j.getInt("Progress")
-                                LinearProgressIndicator({ pct / 100f }, Modifier.fillMaxWidth())
-                                Hint("$pct%")
-                            }
-                            j.optString("Note").takeIf { it.isNotBlank() }?.let { Hint(it) }
-                        }
-                        val mapped = e.raw.getString("MapID").isNotEmpty()
-
-                        FlowRow {
-                            val actions =
-                                when (state) {
-                                    null,
-                                    "canceled" -> listOf("start")
-                                    "running",
-                                    "queued" -> listOf("pause", "cancel")
-                                    "paused" -> listOf("resume", "cancel")
-                                    "failed" ->
-                                        if (j.optString("Cause") == "mismatch") listOf("again")
-                                        else listOf("retry", "again")
-                                    "requested" -> listOf("approve", "cancel")
-                                    "complete" -> listOf("again")
-                                    else -> emptyList()
-                                }
-                            actions
-                                .filter { s.analyze || it == "start" || it == "again" }
-                                .forEach { op ->
-                                    Action(
-                                        when (op) {
-                                            "start" ->
-                                                if (s.analyze) "Analyze editions"
-                                                else "Request analysis"
-                                            "again" -> "Analyze again"
-                                            else -> op.replaceFirstChar { it.uppercase() }
-                                        }
-                                    ) {
-                                        if (op == "cancel") cancelJob = true
-                                        else app.edit(e.id, "analysis", op)
-                                    }
-                                }
-                        }
-                        if (mapped) {
-                            val mode = e.raw.getString("Follow")
-                            Text("When switching formats")
-                            FlowRow {
-                                listOf(
-                                        "ask" to "Ask me",
-                                        "apart" to "Separate",
-                                        "together" to "Together",
-                                    )
-                                    .forEach { (value, label) ->
-                                        FilterChip(
-                                            mode == value,
-                                            { app.edit(e.id, "follow", value) },
-                                            { Text(label) },
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                    }
-                            }
-                        }
-                    }
-                }
-                Action("Done") { choose("") }
+    val job = e?.job?.takeIf { a != null }
+    if (e != null && a != null && panel != READ_ALONG_SETTINGS) watchAnalysis(e)
+    if (panel.isNotEmpty()) {
+        BookSheet({ choose("") }) {
+            when (panel) {
+                "Downloads" -> if (s.download) DownloadPanel(b.id)
+                READ_ALONG_SETTINGS -> if (e != null && a != null) NarrationSettings(s, e, a)
+                EDITIONS -> ManageEditions(s, b) { choose("") }
             }
         }
     }
@@ -474,9 +389,12 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
         }
     val expanded = app.synopsisExpanded
     val client = app.client ?: return
+    val scope = app.scopeFor(b.id)
     val rows by
-        produceState<List<JSONObject>?>(null, client, s, b.id) {
-            value = withContext(Dispatchers.Default) { JSONArray(client.related(b.id)).objects() }
+        produceState<List<JSONObject>?>(null, client, s, b.id, scope) {
+            value = withContext(Dispatchers.Default) {
+                JSONArray(client.relatedScoped(b.id, scope.branch, scope.audience)).objects()
+            }
         }
     val notice by
         produceState("", client, b.id) {
@@ -495,6 +413,9 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Heading(b.title, 28)
                     Hint(b.author)
+                    val private = listOfNotNull(e, a).filter { it.private }
+                    if (private.isNotEmpty())
+                        PrivateLabel("Private " + private.joinToString(" and ") { it.format.lowercase() })
                     val series = b.raw.getString("Series")
                     val number = b.raw.getString("Number")
                     if (series.isNotBlank())
@@ -527,6 +448,21 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                 }
         }
         item { BookButtons(s, b, unavailable = { choose(READ_ALONG_SETTINGS) }) }
+        if (b.private && b.pair !in s.books)
+            app.shelf?.books?.get(b.pair)?.takeIf { !it.private }?.let { other ->
+                item {
+                    EdgeAction("Open " + other.format.lowercase() + " in " + s.libraryName(other)) {
+                        app.open(other, related = true)
+                    }
+                }
+            }
+        s.otherCopiesOf(b).forEach { copy ->
+            item {
+                EdgeAction("Open " + copy.format.lowercase() + " in " + s.libraryName(copy)) {
+                    app.open(copy, related = true)
+                }
+            }
+        }
         if (!app.offline && listOfNotNull(e, a).any { it.raw.list("Held").isNotEmpty() })
             item { PlaceDecision(s, b) }
         if (e != null && !s.download)
@@ -535,9 +471,13 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                     "Reading requires download permission on Pagehound. Ask the server administrator for access."
                 )
             }
-        if (notice.isNotBlank()) item { Action(notice) { app.showDownloads() } }
-        if (!app.offline && state == "failed")
-            item { Action("Read Along needs attention") { choose(READ_ALONG_SETTINGS) } }
+        if (notice.isNotBlank()) item { EdgeAction(notice) { app.showDownloads() } }
+        if (!app.offline && job?.optString("State") == "failed")
+            item {
+                EdgeAction("Read Along · " + analysisStatus("failed", job.optString("Cause"))) {
+                    choose(READ_ALONG_SETTINGS)
+                }
+            }
         if (description.isNotBlank())
             item {
                 Column {
@@ -550,7 +490,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (description.length > 190)
-                        Action(if (expanded) "Less" else "More") {
+                        EdgeAction(if (expanded) "Show less" else "Full description") {
                             app.synopsisExpanded = !expanded
                         }
                 }
@@ -560,10 +500,10 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
             item {
                 var chapters by remember { mutableStateOf(false) }
                 Column {
-                    Action(if (chapters) "Hide chapters" else "Chapters") { chapters = !chapters }
+                    EdgeAction(if (chapters) "Hide chapters" else "Chapters", icon = R.drawable.contents) { chapters = !chapters }
                     if (chapters)
                         a.chapters.forEachIndexed { i, ch ->
-                            Action(ch.optString("Title").ifEmpty { "Chapter " + (i + 1) }) {
+                            EdgeAction(ch.optString("Title").ifEmpty { "Chapter " + (i + 1) }) {
                                 app.listen(a, ch.getDouble("Start"))
                             }
                         }
@@ -571,7 +511,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
             }
         if (app.offline) return@LazyColumn
         item { HorizontalDivider() }
-        item { Organize(s, b) }
+        item { Organize(s, b) { choose(EDITIONS) } }
         val marks = listOfNotNull(e, a).flatMap { book -> book.marks.map { book to it } }
         for (book in listOfNotNull(e, a)) item { UndoMark(book) }
         if (marks.isNotEmpty()) item { Heading("Bookmarks") }
@@ -600,108 +540,69 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                 NoteActions(s, book, m)
             }
         }
-        if (s.manage)
-            item {
-                if (b.pair.isNotEmpty()) {
-                    if (separate) {
-                        Text("Separate these editions for the whole library?")
-                        FlowRow {
-                            Action("Separate editions") {
-                                app.edit(b.id, "separate")
-                                separate = false
-                            }
-                            Action("Cancel") { separate = false }
-                        }
-                    } else Action("Separate editions") { separate = true }
-                } else {
-                    Action(if (joining) "Cancel" else "Join editions") { joining = !joining }
-                    if (joining)
-                        OutlinedTextField(
-                            search,
-                            { search = it },
-                            label = { Text("Find an edition") },
-                        )
-                }
-            }
-        if (joining && b.pair.isEmpty())
-            items(
-                s.works.filter {
-                    it.audio != b.audio && it.pair.isEmpty() && it.title.contains(search, true)
-                }
-            ) { candidate ->
+        val personal = b.private || s.books[b.pair]?.private == true
+        val candidates = s.books.values.filter {
+            it.audio != b.audio && it.id != b.pair &&
+                (b.private || it.private || s.manage && b.pair.isEmpty() && it.pair.isEmpty())
+        }
+        if (b.pair in s.books && (s.manage || personal)) item {
+            if (separate) {
                 Text(
-                    "Join with ${candidate.title} by ${candidate.author}",
-                    Modifier.fillMaxWidth()
-                        .clickable {
-                            app.edit(b.id, "join", candidate.id)
-                            joining = false
-                        }
-                        .padding(vertical = 12.dp),
-                    color = colors.primary,
+                    if (personal) "Separate these editions for your account?"
+                    else "Separate these editions for the whole library?"
                 )
+                FlowRow {
+                    Action("Separate editions") {
+                        app.edit(b.id, "separate")
+                        separate = false
+                    }
+                    Action("Cancel") { separate = false }
+                }
+            } else EdgeAction("Separate editions", icon = R.drawable.unlink_editions) { separate = true }
+        }
+        if (candidates.isNotEmpty()) item {
+            EdgeAction(
+                if (joining) "Cancel" else if (b.pair.isEmpty()) "Join editions" else "Change match",
+                icon = if (joining) null else R.drawable.link_editions,
+            ) {
+                joining = !joining
+            }
+            if (joining)
+                OutlinedTextField(
+                    search,
+                    { search = it },
+                    Modifier.fillMaxWidth(),
+                    label = { Text("Find an edition") },
+                )
+        }
+        if (joining)
+            items(candidates.filter { it.title.contains(search, true) }, key = { it.id }) { candidate ->
+                val replacing = b.pair.isNotEmpty() || candidate.pair.isNotEmpty()
+                var confirming by remember(b.pair, candidate.pair) { mutableStateOf(false) }
+                Column {
+                    Text(candidate.title, fontFamily = display)
+                    Text(candidate.author)
+                    if (candidate.private) PrivateLabel("Private " + candidate.format.lowercase())
+                    else Hint(candidate.format + " in " + s.libraryName(candidate))
+                    EdgeAction(if (replacing) "Review match" else "Join editions", icon = R.drawable.link_editions) {
+                        if (replacing) confirming = true
+                        else app.edit(b.id, "join", candidate.id)
+                    }
+                    if (confirming) AlertDialog(
+                        onDismissRequest = { confirming = false },
+                        title = { Heading("Use ${candidate.title} from ${s.libraryName(candidate)} instead?", 22) },
+                        text = { Text("Other readers keep their matches.") },
+                        confirmButton = {
+                            Action("Change match", true) {
+                                confirming = false
+                                app.edit(b.id, "join", candidate.id)
+                            }
+                        },
+                        dismissButton = { Action("Cancel") { confirming = false } },
+                    )
+                }
             }
     }
-}
-
-@Composable
-private fun Narration(
-    e: Book,
-    a: Book,
-    switching: Boolean,
-    choosing: MutableState<Boolean>,
-    unavailable: () -> Unit = {},
-    content: @Composable (() -> Unit) -> Unit = { action ->
-        val along = app.client?.canFollow(e.id) == true
-        TextButton({
-            app.noteUse()
-            action()
-        }) {
-            Icon(
-                painterResource(if (along) R.drawable.narration else R.drawable.read_book),
-                contentDescription = null,
-                modifier = Modifier.size(if (along) 24.dp else 21.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(if (along) "Read Along" else "Switch to reading")
-        }
-    },
-) {
-    content {
-        if (app.client?.canFollow(e.id) != true) {
-            if (switching) app.read(e) else unavailable()
-        } else if (
-            !app.offline &&
-                !e.raw.getBoolean("Tied") &&
-                e.place.optLong("Revision") > 0 &&
-                !e.place.isNull("Spine") &&
-                !e.place.optBoolean("Finished") &&
-                !a.place.optBoolean("Finished")
-        )
-            choosing.value = true
-        else {
-            app.read(e, along = true)
-            if (!switching) app.listen(a, stay = true)
-        }
-    }
-    if (choosing.value)
-        AlertDialog(
-            onDismissRequest = { choosing.value = false },
-            title = { Text("Where should Read Along start?") },
-            text = {
-                Column {
-                    Text("Pagehound will move the other edition to the matching passage.")
-                    Action("Start at reading position") {
-                        choosing.value = false
-                        app.startAlong(e.id, true)
-                    }
-                    Action("Start at listening position") {
-                        choosing.value = false
-                        app.startAlong(e.id, false)
-                    }
-                }
-            },
-            confirmButton = { Action("Cancel") { choosing.value = false } },
-        )
 }
 
 // A password manager can enable the system accessibility service without
@@ -746,6 +647,11 @@ internal fun Reader(s: Shelf, b: Book) {
     }
     val pinned = assisted || LocalInputModeManager.current.inputMode == InputMode.Keyboard
     var showing by remember { mutableStateOf(false) }
+    var settings by remember(b.id, b.pair) { mutableStateOf(false) }
+    var footer by remember { mutableIntStateOf(0) }
+    if (settings) s.audio(b)?.let { a ->
+        BookSheet({ settings = false }) { NarrationSettings(s, b, a) }
+    }
     var interaction by remember { mutableIntStateOf(0) }
     val touch = { interaction += 1 }
     val timeout =
@@ -755,8 +661,12 @@ internal fun Reader(s: Shelf, b: Book) {
             containsText = true,
             containsControls = true,
         ) ?: 5000L
-    LaunchedEffect(showing, pinned, app.type.menu, app.playing, interaction, timeout) {
-        if (showing && !pinned && !app.type.menu && app.playing) {
+    val audio = s.audio(b)
+    val along = app.along && audio?.id == app.current
+    val narrating = along && app.playing
+    var more by remember { mutableStateOf(false) }
+    LaunchedEffect(showing, pinned, settings, app.type.menu, narrating, interaction, timeout, more) {
+        if (showing && !pinned && !settings && !more && app.type.menu.isEmpty() && narrating) {
             delay(timeout)
             showing = false
         }
@@ -765,19 +675,28 @@ internal fun Reader(s: Shelf, b: Book) {
         ReaderPage(
             s,
             b,
+            footer = if (showing || pinned) with(LocalDensity.current) { footer.toDp() } else 0.dp,
             toggle = { if (!pinned) showing = !showing },
             scrolling = { showing = false },
         ) { loaded, waiting ->
             if (showing || pinned || waiting) {
-                ReaderBar(b, loaded, touch)
-                s.books[app.current]?.let { active ->
-                    Box(
-                        Modifier.align(Alignment.BottomCenter).semantics {
+                ReaderBar(b, loaded, touch, more) { more = it }
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .onSizeChanged { footer = it.height }
+                        .background(colors.surface).semantics {
                             isTraversalGroup = true
                             traversalIndex = -1f
-                        }
-                    ) {
-                        MiniPlayer(active, touch)
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (loaded) Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        BookButtons(s, b, active = if (along) Mode.ALONG else Mode.READ,
+                            unavailable = { settings = true })
+                    }
+                    app.shelf?.books?.get(app.current)?.let { active ->
+                        val other = active.id != audio?.id
+                        if (along || app.playing) MiniPlayer(active, touch, other)
                     }
                 }
             }
@@ -786,12 +705,12 @@ internal fun Reader(s: Shelf, b: Book) {
 }
 
 @Composable
-private fun ReaderBar(b: Book, loaded: Boolean, touch: () -> Unit) {
+private fun ReaderBar(b: Book, loaded: Boolean, touch: () -> Unit, more: Boolean, showMore: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .height(56.dp)
             .background(colors.surface)
-            .padding(horizontal = 12.dp)
+            .padding(horizontal = 8.dp)
             .semantics {
                 isTraversalGroup = true
                 traversalIndex = -2f
@@ -799,59 +718,107 @@ private fun ReaderBar(b: Book, loaded: Boolean, touch: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton({ app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-        Spacer(Modifier.weight(1f))
-        IconButton(
-            {
-                touch()
-                app.type.menu = true
-            },
-            enabled = loaded,
-        ) {
-            Text(
-                "Aa",
-                Modifier.semantics { contentDescription = "Reading options" },
-                fontFamily = display,
-                fontSize = 19.sp,
-            )
-        }
-        if (app.client?.canFollow(b.id) == true) {
-            val marker = app.marker
-            IconButton({
-                touch()
-                app.marker = !marker
-            }) {
-                val ink = if (marker) colors.primary else colors.onSurfaceVariant
-                Canvas(
-                    Modifier.size(24.dp).semantics {
-                        contentDescription = if (marker) "Hide marker" else "Show marker"
-                    }
-                ) {
-                    val stroke = 2.dp.toPx()
-                    for (y in listOf(0.25f, 0.5f, 0.75f)) drawLine(
-                        ink,
-                        Offset(size.width * .36f, size.height * y),
-                        Offset(size.width * (if (y > .7f) .74f else .94f), size.height * y),
-                        stroke,
-                    )
-                    if (marker)
-                        drawLine(
-                            ink,
-                            Offset(size.width * .1f, size.height * .12f),
-                            Offset(size.width * .1f, size.height * .88f),
-                            stroke,
+        LibraryShortcut()
+        BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            val marker = app.along && app.client?.canFollow(b.id) == true
+            val bookmarks = !app.offline || b.marks.isNotEmpty()
+            val count = 2 + (if (marker) 1 else 0) + (if (bookmarks) 1 else 0)
+            if (maxWidth >= 48.dp * count) {
+                LaunchedEffect(Unit) { showMore(false) }
+                ReaderTools(loaded, marker, bookmarks, touch)
+            } else {
+                fun select(value: String) {
+                    showMore(false)
+                    touch()
+                    app.type.menu = value
+                }
+                Box {
+                    IconButton({ showMore(true) }) { Icon(Icons.Default.MoreVert, "Reader options") }
+                    DropdownMenu(more, { showMore(false) }) {
+                        MenuAction("Contents", R.drawable.contents, enabled = loaded) { select("Contents") }
+                        DropdownMenuItem(
+                            text = { Text("Reading options") },
+                            leadingIcon = { TypeIcon() },
+                            enabled = loaded,
+                            onClick = { select("Reading options") },
                         )
+                        if (marker) DropdownMenuItem(
+                            text = { Text(if (app.marker) "Hide marker" else "Show marker") },
+                            leadingIcon = { MarkerIcon() },
+                            onClick = {
+                                showMore(false)
+                                touch()
+                                app.marker = !app.marker
+                            },
+                        )
+                        if (bookmarks) MenuAction("Bookmarks", R.drawable.bookmark, enabled = loaded) { select("Bookmarks") }
+                    }
                 }
             }
         }
-        if (!app.offline)
+    }
+}
+
+@Composable
+private fun TypeIcon() {
+    val size = with(LocalDensity.current) { 19.dp.toSp() }
+    Text("Aa", Modifier.clearAndSetSemantics {}, fontFamily = display, fontSize = size,
+        lineHeight = size, maxLines = 1)
+}
+
+@Composable
+private fun MarkerIcon() {
+    val marker = app.marker
+    val ink = if (marker) colors.primary else colors.onSurfaceVariant
+    Canvas(Modifier.size(24.dp)) {
+        val stroke = 2.dp.toPx()
+        for (y in listOf(0.25f, 0.5f, 0.75f)) drawLine(
+            ink,
+            Offset(size.width * .36f, size.height * y),
+            Offset(size.width * (if (y > .7f) .74f else .94f), size.height * y),
+            stroke,
+        )
+        if (marker)
+            drawLine(
+                ink,
+                Offset(size.width * .1f, size.height * .12f),
+                Offset(size.width * .1f, size.height * .88f),
+                stroke,
+            )
+    }
+}
+
+@Composable
+private fun ReaderTools(loaded: Boolean, canMark: Boolean, bookmarks: Boolean, touch: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton({
+            touch()
+            app.type.menu = "Contents"
+        }, enabled = loaded) { Icon(painterResource(R.drawable.contents), "Contents") }
+        IconButton(
+            {
+                touch()
+                app.type.menu = "Reading options"
+            },
+            Modifier.semantics { contentDescription = "Reading options" },
+            enabled = loaded,
+        ) { TypeIcon() }
+        if (canMark) {
+            val title = if (app.marker) "Hide marker" else "Show marker"
+            IconButton({
+                touch()
+                app.marker = !app.marker
+            }, Modifier.semantics { contentDescription = title }) { MarkerIcon() }
+        }
+        if (bookmarks)
             IconButton(
                 {
                     touch()
-                    app.edit(b.id, "bookmark", spine = app.section, paragraph = app.para)
+                    app.type.menu = "Bookmarks"
                 },
                 enabled = loaded,
             ) {
-                Icon(painterResource(R.drawable.bookmark), "Bookmark page")
+                Icon(painterResource(R.drawable.bookmark), "Bookmarks")
             }
     }
 }
@@ -860,6 +827,7 @@ private fun ReaderBar(b: Book, loaded: Boolean, touch: () -> Unit) {
 private fun ReaderPage(
     s: Shelf,
     b: Book,
+    footer: Dp,
     toggle: () -> Unit,
     scrolling: () -> Unit,
     overlay: @Composable (loaded: Boolean, waiting: Boolean) -> Unit,
@@ -867,7 +835,7 @@ private fun ReaderPage(
     val c = app.client ?: return
     val index = app.section
     val audio = s.audio(b)
-    val following = audio != null && audio.id == app.current && app.playing && c.canFollow(b.id)
+    val following = app.along && audio != null && audio.id == app.current && app.playing && c.canFollow(b.id)
     val cue = if (following) c.cue(app.current, app.at) else -1L
     val target = if (cue >= 0) (cue / 100001).toInt() else -1
     val line = if (cue >= 0) (cue % 100001).toInt() else -1
@@ -928,10 +896,12 @@ private fun ReaderPage(
     val state = key(index) { remember { LazyListState(app.para.coerceIn(0, rows.length())) } }
     val choice = app.type
     val scope = rememberCoroutineScope()
-    ReadOptions(data, b) { part, para ->
+    var manual by remember(state) { mutableStateOf(false) }
+    ReadOptions(data, b, audio) { part, para ->
+        manual = false
         app.noteUse()
-        choice.menu = false
-        app.service?.pause()
+        choice.menu = ""
+        if (audio?.id == app.current) app.service?.pause()
         app.para = para
         if (part == index) {
             scope.launch { state.scrollToItem(para) }
@@ -958,9 +928,8 @@ private fun ReaderPage(
                 }
             else -> reading
         }
-    var manual by remember(state) { mutableStateOf(false) }
     LaunchedEffect(ready, target, line, index, choice.menu) {
-        if (choice.menu || manual || state.isScrollInProgress) return@LaunchedEffect
+        if (choice.menu.isNotEmpty() || manual || state.isScrollInProgress) return@LaunchedEffect
         if (ready && target >= 0) {
             if (target != index) {
                 app.para = line
@@ -993,19 +962,27 @@ private fun ReaderPage(
                 }
             }
         }
+    // The idle callback and a navigation during a fling consume the same drag.
+    fun saveDrag() {
+        if (!manual) return
+        manual = false
+        if (c !== app.client || app.selected != b.id || app.section != index) return
+        val current = app.shelf?.books?.get(b.id) ?: return
+        if (!b.sameEdition(current) || b.raw.getString("MapID") != current.raw.getString("MapID")) return
+        val row = state.firstVisibleItemIndex
+        if (row != app.para && row < rows.length()) {
+            app.para = row
+            app.edit(b.id, "place", spine = index, paragraph = row)
+        }
+    }
+    DisposableEffect(state) { onDispose { saveDrag() } }
     LaunchedEffect(state) {
-        snapshotFlow { manual && !state.isScrollInProgress }
-            .collect { finished ->
-                if (finished) {
-                    app.noteUse()
-                    manual = false
-                    val row = state.firstVisibleItemIndex
-                    if (row != app.para && row < rows.length()) {
-                        app.para = row
-                        app.edit(b.id, "place", spine = index, paragraph = row)
-                    }
-                }
+        snapshotFlow { manual && !state.isScrollInProgress }.collect { finished ->
+            if (finished) {
+                app.noteUse()
+                saveDrag()
             }
+        }
     }
     BoxWithConstraints(
         Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { tap() } },
@@ -1017,15 +994,16 @@ private fun ReaderPage(
             with(LocalDensity.current) {
                 56.dp + (choice.size * if (choice.wide) 1.92 else 1.58).sp.toDp()
             }
-        val narrated = audio != null && audio.id == app.current && c.canFollow(b.id)
+        val narrated = app.along && audio != null && audio.id == app.current && c.canFollow(b.id)
         val preferred =
             if (narrated) maxOf(clearance, minOf(180.dp, maxHeight * 0.18f)) else clearance
         val readingLine = minOf(preferred, maxOf(56.dp, maxHeight * 0.35f))
         LazyColumn(
             Modifier.widthIn(max = choice.width.dp).fillMaxWidth().nestedScroll(input),
             state,
+            userScrollEnabled = b.id !in app.lockedBooks,
             contentPadding =
-                PaddingValues(start = 20.dp, end = 20.dp, top = readingLine, bottom = 96.dp),
+                PaddingValues(start = 20.dp, end = 20.dp, top = readingLine, bottom = maxOf(96.dp, footer + 8.dp)),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             items(rows.length()) { i ->
@@ -1051,14 +1029,9 @@ private fun ReaderPage(
             item {
                 Column {
                     Hint("Section ${index+1} of ${data.getInt("Count")}")
-                    if (!app.offline && ready && c.canFollow(b.id))
-                        Action("Use this reading position") {
-                            app.service?.pause()
-                            app.edit(b.id, "place", "consent", spine = index, paragraph = app.para)
-                        }
                     FlowRow {
                         fun move(n: Int) {
-                            app.service?.pause()
+                            if (audio?.id == app.current) app.service?.pause()
                             app.section = n
                             app.para = 0
                             app.saveJump = true
@@ -1068,14 +1041,19 @@ private fun ReaderPage(
                             Action("Next section") { move(index + 1) }
                         else
                             Action("Finish book") {
+                                // The footer follows the last paragraph. This is a
+                                // reading observation, distinct from a manual mark.
+                                manual = false
                                 app.edit(
                                     b.id,
                                     "place",
                                     "finished",
                                     spine = index,
                                     paragraph = maxOf(0, rows.length() - 1),
-                                )
-                                app.route = "book"
+                                ) {
+                                    if (app.route == "read" && app.selected == b.id)
+                                        app.route = "book"
+                                }
                             }
                     }
                 }
@@ -1132,7 +1110,9 @@ private fun Skip(forward: Boolean, touched: () -> Unit = {}) {
                 null,
                 Modifier.size(34.dp).graphicsLayer { scaleX = if (forward) 1f else -1f },
             )
-            Text("15", fontSize = 11.sp, modifier = Modifier.offset(y = 2.dp))
+            // These numerals are part of the 34dp glyph. The button speaks the full action.
+            val size = with(LocalDensity.current) { 11.dp.toSp() }
+            Text("15", fontSize = size, lineHeight = size, modifier = Modifier.offset(y = 2.dp))
         }
     }
 }
@@ -1141,43 +1121,58 @@ private fun Skip(forward: Boolean, touched: () -> Unit = {}) {
 private fun Timestamp(value: String) =
     Text(
         value,
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
         color = colors.onSurfaceVariant,
         style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
     )
 
 @Composable
-internal fun MiniPlayer(b: Book, touched: () -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth()
-            .background(colors.surfaceVariant)
-            .clickable {
-                if (app.route != "read") app.returnTo = if (app.route == "book") "book" else "home"
-                app.route = "player"
+internal fun MiniPlayer(b: Book, touched: () -> Unit = {}, other: Boolean = false) {
+    BoxWithConstraints {
+        // Keep the title, elapsed time and all three targets on narrow windows.
+        val tight = maxWidth < 320.dp || maxWidth < 260.dp * LocalDensity.current.fontScale
+        Row(
+            Modifier.fillMaxWidth()
+                .background(colors.surfaceVariant)
+                .clickable {
+                    if (app.route != "read") app.returnTo = if (app.route in listOf("book", "sharing")) app.route else "home"
+                    app.route = "player"
+                }
+                .padding(horizontal = if (tight) 8.dp else 20.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (tight) 4.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(b.title, fontFamily = display, maxLines = if (other) 2 else 1, overflow = TextOverflow.Ellipsis)
+                if (!other) {
+                    val elapsed = time(app.at)
+                    Timestamp(if (tight) elapsed else elapsed + " of " + time(b.duration))
+                }
             }
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(b.title, fontFamily = display, maxLines = 1)
-            Timestamp(time(app.at) + " of " + time(b.duration))
+            if (!other) Skip(false, touched)
+            Toggle(touched)
+            if (!other) Skip(true, touched)
         }
-        Skip(false, touched)
-        Toggle(touched)
-        Skip(true, touched)
     }
 }
 
 @Composable
 internal fun PlayerScreen(s: Shelf, b: Book) {
-    val choosing = remember(b.id, b.pair) { mutableStateOf(false) }
+    var bookmarks by remember(b.id) { mutableStateOf(false) }
+    if (bookmarks) BookSheet({ bookmarks = false }) {
+        Heading("Bookmarks")
+        Bookmarks(b, { bookmarks = false }) { m ->
+            bookmarks = false
+            app.service?.seek(m.getDouble("Seconds"))
+        }
+    }
     val controls: @Composable () -> Unit = {
         Column(
             Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Cover(b, Modifier.widthIn(max = 320.dp).fillMaxWidth(.76f))
+            Cover(b, Modifier.widthIn(max = 296.dp).fillMaxWidth(.67f))
             Heading(b.title, 26)
             Hint(b.author)
             var scrub by remember(b.id) { mutableStateOf<Double?>(null) }
@@ -1205,24 +1200,20 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
                                 app.service?.speed(rate)
                                 menu = false
                             },
+                            modifier = Modifier.semantics { selected = app.speed == rate },
+                            trailingIcon = { if (app.speed == rate) Icon(Icons.Default.Check, null) },
                         )
                     }
                 }
                 Skip(false)
                 Toggle()
                 Skip(true)
-                if (!app.offline)
-                    IconButton({ app.edit(b.id, "bookmark", time = app.at) }) {
-                        Icon(painterResource(R.drawable.bookmark), "Bookmark position")
+                if (!app.offline || b.marks.isNotEmpty())
+                    IconButton({ bookmarks = true }) {
+                        Icon(painterResource(R.drawable.bookmark), "Bookmarks")
                     }
             }
-            s.ebook(b)?.takeIf { s.download }?.let { e -> Narration(e, b, true, choosing) }
-            Action("Close player") {
-                app.service?.pause()
-                app.service?.clear()
-                app.current = ""
-                app.back()
-            }
+            BookButtons(s, b, active = Mode.LISTEN)
         }
     }
     BoxWithConstraints(pad.fillMaxSize()) {

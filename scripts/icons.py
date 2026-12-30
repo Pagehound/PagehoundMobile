@@ -12,8 +12,15 @@ for name in (
     "headphones", "read_book", "narration", "downloads",
     "volume", "author", "series", "genre",
     "account_settings", "appearance", "reconnect", "sign_out",
+    "covers", "filters", "bookmark", "contents", "refresh", "editions", "privacy",
+    "upload", "convert", "add_reader", "share", "lock", "withdraw", "trash",
+    "clear_rating", "add", "edit", "artwork", "lookup", "link_editions", "unlink_editions",
+    "finished", "unfinished", "reset_progress", "restore", "pause", "resume",
+    "stop_analysis", "retry", "narration_menu",
 ):
-    vector = ET.parse(android / (name + ".xml")).getroot()
+    # iOS menus use the intrinsic SVG size. Keep the larger hero icon intact.
+    source = "narration" if name == "narration_menu" else name
+    vector = ET.parse(android / (source + ".xml")).getroot()
     width = vector.attrib[namespace + "viewportWidth"]
     height = vector.attrib[namespace + "viewportHeight"]
     path, = vector.findall("path")
@@ -23,7 +30,8 @@ for name in (
         sys.exit(f"{name} must have round caps and joins and no fill")
     data = path.attrib[namespace + "pathData"]
     stroke = path.attrib[namespace + "strokeWidth"]
-    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
+    size = "24" if name == "narration_menu" else width
+    svg = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {width} {height}">
   <path d="{data}" stroke="black" stroke-width="{stroke}" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
 </svg>
 """

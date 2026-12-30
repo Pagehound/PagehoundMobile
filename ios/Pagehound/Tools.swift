@@ -52,9 +52,9 @@ struct ToolsScreen: View {
             ToolbarItem(placement: .topBarLeading) {
               Button("Reload", systemImage: "arrow.clockwise") { load() }.disabled(loading)
             }
-          }
-          ToolbarItem(placement: .confirmationAction) {
-            Button("Done") { app.finishTools() }.disabled(loading)
+            ToolbarItem(placement: .confirmationAction) {
+              Button("Done") { app.finishTools() }.disabled(loading)
+            }
           }
         }
     }
@@ -255,11 +255,6 @@ private struct ToolEditor: View {
     }
   }
 }
-private struct FileReview: Decodable {
-  let Title, Author: String
-  let Files, Colors: [String]?
-  let Restoring: Bool
-}
 private struct Pick: Encodable {
   let name: String
   let size: Int64
@@ -335,11 +330,19 @@ private func transferFiles(
 
 private struct FileScreen: View {
   @Environment(\.palette) private var palette
+  @Environment(\.dynamicTypeSize) private var size
   @EnvironmentObject var app: Library
   @Environment(\.scenePhase) var phase
   let client: MobileClient, s: Shelf, target: String
   @State private var urls: [URL] = []
   @State private var library = ""
+  @State private var initialized = false
+  @State private var options: UploadChoices?
+  @State private var failure = ""
+  @State private var matching = false
+  @FocusState private var keepFocused: Bool
+  @AccessibilityFocusState private var keepAnnounced: Bool
+  @FocusState private var reviewFocused: Bool
   @State private var licensed = false
   @State private var picking = false
   @State private var transfer: Task<Void, Never>?
@@ -350,6 +353,12 @@ private struct FileScreen: View {
   @State private var image: UIImage?
   var book: Bool { target == "/upload" }
   var theme: Bool { target == "/themes" }
+  var negotiated: Bool { book && s.PrivateLibrariesV1 == true }
+  var choices: [Destination] {
+    if negotiated { return options?.available ?? [] }
+    return (s.Libraries ?? []).map { Destination(ID: $0.ID, Name: $0.Name, Visibility: "shared") }
+  }
+  var destination: Destination? { choices.first { $0.ID == library } }
   var subject: String {
     if book { return "Upload book" }
     if theme { return "Import theme" }
@@ -361,59 +370,150 @@ private struct FileScreen: View {
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) {
-        Text(subject).font(.heading(28))
+        if result?.duplicate(at: destination) == nil {
+          Text(subject).font(.heading(28)).accessibilityAddTraits(.isHeader)
+        }
+        if !failure.isEmpty { Text(failure).foregroundStyle(.red) }
+        if book && (choices.count != 1 || result?.duplicate(at: destination) == nil) {
+          if transfer != nil || (result != nil && !negotiated) {
+            if let destination { Text("Add to " + destination.Name) }
+          } else {
+            VStack(alignment: .leading, spacing: 8) {
+              DestinationPicker(title: "Add to", choices: choices, current: library) { id in
+                library = id
+                if result != nil { submit(.change) }
+              }
+              if negotiated, let destination, result?.Existing == nil {
+                if let hint = destination.audienceHint {
+                  Text(hint).font(.subheadline).foregroundStyle(palette.ink.opacity(0.78))
+                }
+                if let options, options.Enabled, destination.personal, let usage = options.usage {
+                  Text(usage).monospacedDigit().font(.subheadline).foregroundStyle(palette.ink.opacity(0.78))
+                }
+              }
+            }
+          }
+        }
         if transfer != nil {
-          Text(
-            result != nil
-              ? "Saving…" : progress == 1 ? "Checking the files…" : "Sending to Pagehound…")
-          ProgressView(value: progress)
+          if app.savingUpload {
+            ProgressView("Saving…")
+          } else if result != nil || progress == 1 {
+            ProgressView("Checking the files…")
+          } else {
+            ProgressView("Sending to Pagehound…", value: progress)
+          }
         } else if let result {
           review(result)
         } else {
-          if book {
-            Picker("Library", selection: $library) {
-              if library.isEmpty { Text("Choose a library").tag("") }
-              ForEach(s.Libraries ?? []) { Text($0.Name).tag($0.ID) }
-            }.pickerStyle(.menu)
+          if urls.isEmpty {
+            Text(
+              book
+                ? "EPUB, M4B, M4A or numbered MP3 tracks"
+                : theme ? "VSIX or JSON, up to 8 MiB" : "JPEG, PNG or WebP, up to 8 MiB"
+            ).foregroundStyle(palette.ink.opacity(0.78))
           }
-          Text(
-            book
-              ? "One EPUB up to 128 MiB, one M4B or M4A, or up to 512 numbered MP3 tracks. Audiobooks can be up to 8 GiB."
-              : theme ? "VSIX or JSON, up to 8 MiB" : "JPEG, PNG or WebP, up to 8 MiB"
-          ).foregroundStyle(.secondary)
-          Button("Choose files") { picking = true }.buttonStyle(.bordered)
-          if !urls.isEmpty {
-            Text(urls.count == 1 ? "1 file selected" : "\(urls.count) files selected")
+          if book && urls.isEmpty {
+            Button("Choose files") { picking = true }
+              .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).controlSize(.large)
+          } else {
+            Button("Choose files") { picking = true }.buttonStyle(.bordered).controlSize(.large)
+          }
+          if let file = urls.first {
+            Text(urls.count == 1 ? file.lastPathComponent : "\(urls.count) files selected")
+              .lineLimit(2).truncationMode(.middle)
             if theme { Toggle("I have permission to use and share these colors.", isOn: $licensed) }
-            Button("Upload for review") { submit(false) }.buttonStyle(.borderedProminent)
+            Button("Upload for review") { submit(.transfer) }
+              .buttonStyle(.borderedProminent).controlSize(.large)
               .foregroundStyle(palette.paper).disabled(
-                (book && library.isEmpty) || (theme && !licensed))
+                (book && destination == nil) || (theme && !licensed))
           }
         }
-        Button("Cancel") { app.finishTools() }
       }.frame(maxWidth: 620, alignment: .leading).padding(20)
+    }.toolbar {
+      ToolbarItem(placement: .topBarTrailing) { cancelButton }
+    }.navigationDestination(isPresented: $matching) {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
+          if app.savingUpload {
+            ProgressView("Saving…")
+          } else if !failure.isEmpty {
+            Text(failure).foregroundStyle(.red)
+            backToReview
+          } else if let match = result?.Match {
+            matchDecision(match)
+          }
+        }.frame(maxWidth: 620, alignment: .leading).padding(20)
+      }.frame(maxWidth: .infinity).background(palette.paper)
+        .navigationBarBackButtonHidden(app.savingUpload)
+        .toolbar {
+          ToolbarItem(placement: .topBarTrailing) { cancelButton }
+        }
+    }.onChange(of: matching) { _, shown in
+      if !shown { reviewFocused = true }
     }.fileImporter(
       isPresented: $picking, allowedContentTypes: [.data], allowsMultipleSelection: book
     ) { selection in
       urls = (try? selection.get()) ?? []
-    }.onAppear { if s.Libraries?.count == 1 { library = s.Libraries?.first?.ID ?? "" } }
+    }.onAppear {
+      guard !initialized else { return }
+      initialized = true
+      options = s.UploadOptions
+      if negotiated { library = s.UploadOptions?.initial(app.uploadOrigin) ?? "" }
+      else if choices.count == 1 { library = choices[0].id }
+    }
       .onDisappear {
-        transfer?.cancel()
-        UIApplication.shared.isIdleTimerDisabled = false
+        if !matching && !app.savingUpload { transfer?.cancel() }
       }
       .onChange(of: phase) { _, p in
-        if p == .background && transfer != nil {
+        if p == .background && transfer != nil && !app.savingUpload {
           transfer?.cancel()
-          app.finishTools("Transfer stopped. Check the server for changes.")
+          app.finishTools("Transfer stopped.")
         }
       }
   }
+  private var cancelButton: some View {
+    Button(book ? "Cancel upload" : "Cancel") {
+      guard !app.savingUpload, app.client === client, app.grant?.file == target else { return }
+      transfer?.cancel()
+      app.finishTools()
+    }.disabled(app.savingUpload)
+  }
   @ViewBuilder func review(_ value: FileReview) -> some View {
     if book {
-      if value.Restoring { Text("Restore an existing edition") }
-      TextField("Title", text: $title).textFieldStyle(.roundedBorder).disabled(value.Restoring)
-      TextField("Author", text: $author).textFieldStyle(.roundedBorder).disabled(value.Restoring)
-      ForEach(value.Files ?? [], id: \.self) { Text($0) }
+      if let destination, let duplicate = value.duplicate(at: destination) {
+        Text(duplicate.heading).font(.heading(26)).accessibilityAddTraits(.isHeader)
+        edition(duplicate, scope: destination.Visibility)
+        Button(destination.openEditionLabel) { app.finishTools(open: duplicate.Item) }
+          .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).controlSize(.large)
+      } else {
+        let restoring = value.Restoring && (!negotiated || value.Library == library)
+        VStack(alignment: .leading, spacing: 8) {
+          Text("Title")
+          TextField("", text: $title, axis: .vertical).accessibilityLabel("Title")
+          Text("Author")
+          TextField("", text: $author, axis: .vertical).accessibilityLabel("Author")
+        }.textFieldStyle(.roundedBorder).disabled(restoring)
+        let files = value.Files ?? []
+        if files.count > 3 {
+          DisclosureGroup("Track order (\(files.count))") {
+            ForEach(files.indices, id: \.self) { index in
+              Text("\(index + 1). \(files[index])")
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+          }
+        } else if files.count > 1 {
+          ForEach(files, id: \.self) { Text($0) }
+        }
+        if let destination {
+          let verb = value.Restoring ? "Restore in " : "Add to "
+          let label = negotiated ? verb + destination.Name :
+            (value.Restoring ? "Restore book" : "Add to library")
+          Button(label) { submit(.confirm) }
+            .buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
+            .focused($reviewFocused)
+            .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+      }
     } else {
       if let image { Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 300) }
       if let colors = value.Colors {
@@ -428,41 +528,131 @@ private struct FileScreen: View {
           }
         }
       }
-      Text("This change is shared with everyone in the library.")
+      if !target.hasPrefix("/covers/") || s.book(String(target.dropFirst("/covers/".count)))?.personal != true {
+        Text("This change is shared with everyone in the library.")
+      }
+      Button(theme ? "Install theme" : "Use image") { submit(.confirm) }
+        .buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
     }
-    Button(
-      book
-        ? (value.Restoring ? "Restore book" : "Add to library")
-        : theme ? "Install theme" : "Use image"
-    ) { submit(true) }.buttonStyle(.borderedProminent).foregroundStyle(palette.paper).disabled(
-      book && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
   }
-  @MainActor func submit(_ publish: Bool) {
-    guard transfer == nil, app.client === client,
+
+  private func edition(_ match: UploadMatch, scope: String) -> some View {
+    let filters = Filters(branch: match.Library, scope: scope)
+    let copy = s.scoped(filters).book(match.Item)
+    let title = match.Title.isEmpty ? copy?.Title ?? "" : match.Title
+    let author = match.Author.isEmpty ? copy?.byline ?? "" : match.Author
+    let layout = size.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+      : AnyLayout(HStackLayout(spacing: 16))
+    return layout {
+      if let copy {
+        Cover(b: copy).frame(width: 96).environment(\.browseFilters, filters)
+      }
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title).font(.heading(match.Duplicate ? 26 : 22)).fixedSize(horizontal: false, vertical: true)
+          .accessibilityAddTraits(.isHeader)
+        if !author.isEmpty { Text(author) }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+
+  @ViewBuilder private func matchDecision(_ match: UploadMatch) -> some View {
+    Text(match.heading).font(.heading(26)).accessibilityAddTraits(.isHeader)
+    edition(match, scope: "shared")
+    Button("Keep private") { submit(.choice("keep_private")) }
+      .buttonStyle(.borderedProminent).foregroundStyle(palette.paper).controlSize(.large)
+      .focused($keepFocused).accessibilityFocused($keepAnnounced)
+      .keyboardShortcut(.defaultAction)
+      .onAppear {
+        keepFocused = true
+        keepAnnounced = true
+      }
+    if let action = match.alternative(in: options?.shared ?? []) {
+      Button(match.alternativeLabel) {
+        submit(.choice(action))
+      }.buttonStyle(.bordered).controlSize(.large).foregroundStyle(palette.spruce)
+    }
+    backToReview
+  }
+
+  private var backToReview: some View {
+    Button("Back to review") { matching = false }
+      .keyboardShortcut(.cancelAction).foregroundStyle(palette.spruce).frame(minHeight: 44)
+  }
+
+  private enum Outcome {
+    case review(FileReview, match: Bool)
+    case finished(String)
+  }
+
+  @MainActor private func submit(_ operation: UploadOperation) {
+    guard transfer == nil, app.uploadOperation == nil, app.grant?.file == target,
+      app.client === client, !book || destination != nil,
       let loader = app.upload ?? client.uploader(target, transport: nil)
     else { return }
     app.upload = loader
-    UIApplication.shared.isIdleTimerDisabled = true
+    app.uploadOperation = operation
     let files = urls
     let lib = library
     let license = licensed
     let name = title
     let writer = author
+    let previous = result
+    let destination = self.destination
+    let negotiated = self.negotiated
+    let shared = options?.shared ?? []
+    let owner = client
+    failure = ""
+    // Keep the commit alive through a lock or scene transition. Go persists
+    // the exact choice before sending, including if iOS terminates the app.
+    let lifetime = operation.saving ? ActivityLifetime() : nil
     transfer = Task {
       defer {
+        lifetime?.finish()
         if app.upload === loader {
           transfer = nil
-          UIApplication.shared.isIdleTimerDisabled = false
+          app.uploadOperation = nil
+          if app.toolOwner == nil { app.finishTools(failure) }
         }
       }
       do {
-        let worker = Task.detached { () -> FileReview? in
-          if publish {
-            try loader.publish(name, author: writer)
-            return nil
+        let worker = Task.detached { () throws -> Outcome in
+          func commit(_ value: FileReview, _ action: String) throws -> Outcome {
+            try Task.checkCancellation()
+            guard let decision = value.DecisionID, !decision.isEmpty, value.Library == lib
+            else { throw URLError(.badServerResponse) }
+            var issue: NSError?
+            let item = loader.commitDecision(decision, action: action, error: &issue)
+            if let issue { throw issue }
+            return .finished(item)
           }
-          return try transferFiles(files, loader, library: lib, licensed: license) { amount in
-            DispatchQueue.main.async { if app.upload === loader { progress = amount } }
+          switch operation {
+          case .transfer:
+            let value = try transferFiles(files, loader, library: lib, licensed: license) { amount in
+              DispatchQueue.main.async { if app.upload === loader { progress = amount } }
+            }
+            return .review(value, match: false)
+          case .choice(let action):
+            guard let previous, let match = previous.Match, destination?.personal == true,
+              action == "keep_private" || action == match.alternative(in: shared)
+            else { throw URLError(.badServerResponse) }
+            return try commit(previous, action)
+          case .change, .confirm:
+            guard negotiated else {
+              try loader.publish(name, author: writer)
+              return .finished("")
+            }
+            guard let previous, let destination else { throw URLError(.badServerResponse) }
+            var issue: NSError?
+            let json = loader.decide(name, author: writer, library: lib, error: &issue)
+            if let issue { throw issue }
+            let next = try JSONDecoder().decode(FileReview.self, from: Data(json.utf8))
+            if case .change = operation { return .review(next, match: false) }
+            switch next.step(for: destination, previous: previous, shared: shared) {
+            case .review: return .review(next, match: false)
+            case .match: return .review(next, match: true)
+            case .publish(let action): return try commit(next, action)
+            }
           }
         }
         let value = try await withTaskCancellationHandler(
@@ -472,23 +662,54 @@ private struct FileScreen: View {
             loader.stop()
           })
         guard app.upload === loader else { return }
-        if let value {
-          result = value
-          title = value.Title
-          author = value.Author
+        switch value {
+        case .review(let review, let prompt):
+          result = review
+          // A matching decision is a detour from the same editable draft.
+          if !prompt {
+            title = review.Title
+            author = review.Author
+          }
+          matching = prompt
           urls = []
+          if negotiated && review.Library != lib {
+            library = ""
+            failure = "Choose an available destination."
+            await refreshOptions(loader)
+          }
           if let data = loader.image() { image = UIImage(data: data) }
-        } else {
-          app.finishTools()
+        case .finished(let item):
+          app.finishTools(open: item)
         }
       } catch {
-        if app.upload === loader {
+        guard app.upload === loader else { return }
+        let uncertain = await Task.detached { owner.pendingDecision() }.value
+        guard app.upload === loader else { return }
+        if negotiated && previous != nil && uncertain.isEmpty && !client.closed() {
+          // Keep a rejected choice visible where it was made. Returning to
+          // review obtains a fresh decision before the next submission.
+          if !matching { library = "" }
+          failure = error.localizedDescription
+          await refreshOptions(loader)
+        } else {
           app.finishTools(
             (error as NSError).domain == NSCocoaErrorDomain
               ? "Check the selected file and try again." : error.localizedDescription)
         }
       }
     }
+  }
+
+  private func refreshOptions(_ loader: MobileUpload) async {
+    let updated = await Task.detached { () -> UploadChoices? in
+      var issue: NSError?
+      let reply = loader.refreshOptions(&issue)
+      guard issue == nil else { return nil }
+      return try? JSONDecoder().decode(UploadChoices.self, from: Data(reply.utf8))
+    }.value
+    guard app.upload === loader else { return }
+    if let updated { options = updated }
+    if client.closed() { app.finishTools() }
   }
 }
 

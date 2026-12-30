@@ -10,9 +10,18 @@ type shelfRow struct {
 // Related uses the same membership, pairing and ordering as the selected
 // directory. In offline mode the entire catalog consists of completed saves.
 func (c *Client) Related(id string) string {
+	return c.RelatedScoped(id, "", "")
+}
+func (c *Client) RelatedScoped(id, branch, scope string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	s := &c.shelf
+	if c.AccessChanged() {
+		return "[]"
+	}
+	s, aliases := c.shelf.project(branch, scope)
+	if key, ok := aliases[id]; ok {
+		id = key
+	}
 	b := s.find(id)
 	if b == nil {
 		return "[]"
@@ -103,10 +112,13 @@ func (c *Client) NarrationHelp(id string) string {
 		return "Sign in to check the reading mode and download Read Along timing for both editions."
 	}
 	if e.MapID == "" {
+		if !c.shelf.Analyze && (e.Visibility == "private" || a.Visibility == "private") && e.Analysis == nil {
+			return "You need analysis permission to match a private edition for Read Along."
+		}
 		return "Pagehound needs to match the ebook and audiobook before you can use Read Along."
 	}
 	if e.Follow == "apart" || a.Follow == "apart" {
-		return "Choose Ask me or Together to use Read Along."
+		return "Choose Ask me or Keep together to use Read Along."
 	}
 	return "Refresh the library to check the match between editions."
 }

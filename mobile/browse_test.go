@@ -36,7 +36,7 @@ func TestGroupedSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, test := range []struct{ kind, id, q, format, state, lib, want string }{
-		{"Books", "", "", "", "", "", "bec"}, {"Books", "", "drama", "epub", "current", "one", "e"}, {"Books", "", "Rainy days", "audio", "finished", "two", "e"},
+		{"Books", "", "", "", "", "", "bec"}, {"Books", "", "drama", "epub", "current", "one", ""}, {"Books", "", "Rainy days", "audio", "finished", "two", "e"},
 		{"Books", "", "shore", "both", "", "", "e"}, {"Books", "", "voices", "", "new", "", ""},
 		{"Series", "series", "", "", "", "", "cbe"}, {"Series", "voice", "", "", "", "", "e"},
 		{"Authors", "y", "", "", "", "", "bec"}, {"Authors", "x", "", "", "", "two", "e"},
@@ -52,12 +52,12 @@ func TestGroupedSnapshot(t *testing.T) {
 		}
 	}
 	for _, kind := range []string{"Genres", "Authors", "Series", "Collections"} {
-		groups := c.shelf.browse(kind, "", "shore", "audio", "current", "", "two")
+		groups := c.shelf.browse(kind, "", "shore", "audio", "finished", "", "two")
 		if len(groups) == 0 {
 			t.Fatal("missing filtered directory", kind)
 		}
 		for _, group := range groups {
-			members := c.shelf.browse(kind, group.ID, "shore", "audio", "current", "", "two")
+			members := c.shelf.browse(kind, group.ID, "shore", "audio", "finished", "", "two")
 			if len(members) != group.Count || group.Count != 1 || members[0].ID != "e" {
 				t.Fatal("filtered stack", group)
 			}
@@ -78,12 +78,12 @@ func TestGroupedSnapshot(t *testing.T) {
 			}
 		}
 	}
-	if got := c.shelf.browse("Books", "", "", "", "current", "", "")[0].RecentID; got != "a" {
+	if got := c.shelf.browse("Books", "", "", "", "continue", "", "")[0].RecentID; got != "a" {
 		t.Fatal(got)
 	}
 	c.shelf.find("a").Place.Finished = true
 	c.shelf.find("e").Place = place{Paragraph: 2, Updated: 1}
-	if got := c.shelf.browse("Books", "", "", "", "current", "", "")[0].RecentID; got != "e" {
+	if got := c.shelf.browse("Books", "", "", "", "continue", "", "")[0].RecentID; got != "e" {
 		t.Fatal(got)
 	}
 }
@@ -188,5 +188,165 @@ func TestFollowEligibility(t *testing.T) {
 				t.Fatal("accepted a blocked pair", id)
 			}
 		}
+	}
+}
+
+func TestWorkStatusAndContinueAreIndependent(t *testing.T) {
+	c := new(Client)
+	testShelf(c)
+	s := &c.shelf
+	s.PrivateLibrariesV1 = true
+	e, a := s.find("e"), s.find("a")
+	e.Visibility, e.Library = "private", "personal"
+	a.Visibility, a.Library = "shared", "house"
+	s.Items = append(s.Items, edition{ID: "other", Kind: "audio", Visibility: "shared", Library: "house", Generation: "g", Place: place{Seconds: 30, Updated: 7}})
+	s.byID["other"] = 2
+	e, a = s.find("e"), s.find("a")
+	browse := func(scope, state string) []tile {
+		t.Helper()
+		var rows []tile
+		if err := json.Unmarshal([]byte(c.BrowseScoped("Books", "", "", "", state, "recent", "", scope)), &rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	for _, step := range []struct {
+		ebook, sound place
+		status, last string
+	}{
+		{place{}, place{}, "new", ""},
+		{place{Paragraph: 1, Updated: 3}, place{Seconds: 6, Updated: 4}, "current", "a"},
+		{place{Paragraph: 1, Updated: 6}, place{Seconds: 6, Updated: 4}, "current", "e"},
+		{place{Finished: true, Updated: 10}, place{Seconds: 5, Updated: 4}, "finished", "a"},
+		{place{Paragraph: 2, Updated: 3}, place{Finished: true, Updated: 9}, "finished", "e"},
+		{place{Finished: true}, place{Finished: true}, "finished", ""},
+	} {
+		e.Place, a.Place = step.ebook, step.sound
+		for _, state := range []string{"new", "current", "finished"} {
+			rows := browse("", state)
+			var count int
+			for _, row := range rows {
+				if row.ID == "e" {
+					count++
+				}
+			}
+			if (state == step.status && count != 1) || (state != step.status && count != 0) {
+				t.Fatalf("%+v in %s: %+v", step, state, rows)
+			}
+		}
+		rows := browse("", "continue")
+		if rows[0].ID != "other" || step.last == "" && len(rows) != 1 || step.last != "" && (len(rows) != 2 || rows[1].RecentID != step.last) {
+			t.Fatalf("Continue ordered by finished place: %+v: %+v", step, rows)
+		}
+		if step.sound.Finished && !step.ebook.Finished && (len(browse("private", "current")) != 1 || len(browse("private", "finished")) != 0) {
+			t.Fatal("hidden companion affected private status")
+		}
+	}
+	for _, branch := range []string{"unknown", "revoked"} {
+		if c.BrowseScoped("Books", "", "", "", "", "", branch, "shared") != "[]" {
+			t.Fatal("unavailable library changed scope")
+		}
+	}
+}
+
+func TestActivityKeepsJobIdentity(t *testing.T) {
+	for _, fallback := range []bool{false, true} {
+		c := testClient(t, func(path, body, token, span, tag string) (*Reply, error) {
+			if path != "activity" {
+				t.Fatal(path)
+			}
+			if fallback {
+				return &Reply{Code: 404}, nil
+			}
+			return ok(`{"jobs":[{"id":"same","item":"a","ebook":"e","kind":"align","revision":7,"cause":"mismatch","state":"failed"},{"id":"hidden","item":"a","ebook":"gone","kind":"align"}]}`)
+		})
+		testShelf(c)
+		c.shelf.find("a").Analysis = &job{ID: "same", Revision: 8, Cause: "mismatch", State: "failed"}
+		raw, err := c.Activity()
+		var rows []activity
+		want := int64(7)
+		if fallback {
+			want = 8
+		}
+		if err != nil || json.Unmarshal([]byte(raw), &rows) != nil || len(rows) != 1 || rows[0].Revision == nil || *rows[0].Revision != want || rows[0].Cause != "mismatch" || rows[0].ID != "same" {
+			t.Fatalf("fallback=%t: %s %v", fallback, raw, err)
+		}
+	}
+}
+
+func TestActivityAfterRejectedCancellation(t *testing.T) {
+	c := testClient(t, func(path, _, _, _, _ string) (*Reply, error) {
+		switch path {
+		case "items/e":
+			return ok(encode(edition{ID: "e", Kind: "epub", Pair: "a", Generation: "genE",
+				PairRevision: 4, MapID: "m", Analysis: &job{ID: "request", State: "running", Revision: 8, CanCancel: new(true)}}))
+		case "activity":
+			return ok(`{"jobs":[{"id":"request","kind":"align","item":"a","ebook":"e","state":"running","revision":8}]}`)
+		default:
+			t.Fatal("must not cancel a different revision", path)
+			return nil, invalid
+		}
+	})
+	testShelf(c)
+	c.shelf.Analyze = false
+	for i := range c.shelf.Items {
+		c.shelf.Items[i].Analysis = &job{ID: "request", Revision: 7, State: "requested", CanCancel: new(true)}
+	}
+	if err := c.AnalysisAction("e", "cancel", "request", 7); err != conflict || c.NeedsReload() {
+		t.Fatal("expected stale confirmation without blocking the library", err)
+	}
+	// Native clients reinstall this listing even when the action fails.
+	var listing library
+	var rows []activity
+	raw, err := c.Activity()
+	if err != nil || json.Unmarshal([]byte(c.View()), &listing) != nil ||
+		json.Unmarshal([]byte(raw), &rows) != nil || len(rows) != 1 || rows[0].Refresh || rows[0].Revision == nil || len(listing.Items) != 2 {
+		t.Fatal("expected a reconciled activity row", err)
+	}
+	for i, item := range listing.Items {
+		if !item.Analysis.matches(rows[0].ID, *rows[0].Revision) || item.Analysis.State != "running" ||
+			!canAnalyze(item, listing.Items[1-i], "cancel", listing.Analyze) {
+			t.Fatal("missing updated cancellation action on", item.ID)
+		}
+	}
+}
+
+func TestActivityRefreshesChangedAnalysisWithoutReplacingProgress(t *testing.T) {
+	next := &job{ID: "request", State: "running", Revision: 9, CanCancel: new(true)}
+	c := testClient(t, func(path, body, token, span, tag string) (*Reply, error) {
+		switch path {
+		case "activity":
+			return ok(`{"jobs":[{"id":"request","kind":"align","item":"a","ebook":"e","state":"running","revision":9},
+				{"id":"old","kind":"align","item":"a","ebook":"e","state":"complete","revision":1,"refresh":true}]}`)
+		case "items/e":
+			return ok(encode(edition{ID: "e", Kind: "epub", Pair: "a", Generation: "genE",
+				PairRevision: 4, MapID: "m", Analysis: next}))
+		default:
+			t.Fatal(path)
+			return nil, invalid
+		}
+	})
+	testShelf(c)
+	for i := range c.shelf.Items {
+		c.shelf.Items[i].Analysis = &job{ID: "request", Revision: 7, State: "requested"}
+	}
+	c.shelf.find("e").Place.Paragraph = 24
+	check := func(refresh bool) {
+		raw, err := c.Activity()
+		var rows []activity
+		if err != nil || json.Unmarshal([]byte(raw), &rows) != nil || len(rows) != 2 ||
+			rows[0].Refresh != refresh || rows[1].Refresh {
+			t.Fatalf("activity refresh=%v: %s %v", refresh, raw, err)
+		}
+	}
+	check(true)
+	if err := c.Poll("e"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	e, a := c.shelf.find("e"), c.shelf.find("a")
+	if !e.Analysis.matches(next.ID, next.Revision) || e.Analysis.State != "running" ||
+		!canAnalyze(*e, *a, "cancel", false) || e.Place.Paragraph != 24 {
+		t.Fatal("expected current cancellation rights and original place")
 	}
 }

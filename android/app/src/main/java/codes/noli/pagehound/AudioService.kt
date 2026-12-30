@@ -76,7 +76,10 @@ class AudioService : MediaLibraryService(), Player.Listener {
     private var last: Pair<String, Double>? = null
     private val lib = Library
     private val audio
-        get() = lib.shelf?.recordings.orEmpty()
+        get() =
+            if (lib.accessLost || lib.client?.accessChanged() != false || lib.client?.closed() == true)
+                emptyList()
+            else lib.shelf?.carRecordings(lib.browser.filter).orEmpty()
 
     override fun onCreate() {
         super.onCreate()
@@ -105,6 +108,11 @@ class AudioService : MediaLibraryService(), Player.Listener {
             while (isActive) {
                 if (player.isPlaying) {
                     tick()
+                    if (lib.client?.accessChanged() == true) {
+                        lib.client?.let { lib.checkAccess(it) }
+                        delay(1000)
+                        continue
+                    }
                     if (lib.client?.accessEnded() == true) {
                         lib.leaveDownloads(expired = true)
                         delay(1000)
@@ -153,9 +161,9 @@ class AudioService : MediaLibraryService(), Player.Listener {
 
     private fun queue(b: Book, at: Double?): MediaItemsWithStartPosition? {
         val client = lib.client ?: return null
-        if (lib.busy || lib.grant != null || lib.blocked || client.closed()) return null
+        if (b.id in lib.lockedBooks || lib.busy || lib.grant != null || lib.blocked || client.closed()) return null
         val seconds =
-            (at ?: if (b.place.optBoolean("Finished")) 0.0 else b.seconds).coerceIn(0.0, b.duration)
+            (at ?: b.resumeSeconds).coerceIn(0.0, b.duration)
         val index = client.trackAt(b.id, seconds).toInt()
         if (index !in b.tracks.indices || client.closed()) return null
         val ms = ((seconds - b.tracks[index].getDouble("Offset")) * 1000).toLong().coerceAtLeast(0)
@@ -264,8 +272,13 @@ class AudioService : MediaLibraryService(), Player.Listener {
             if (b == null || lib.blocked || lib.busy || lib.grant != null)
                 return Futures.immediateFailedFuture(IllegalArgumentException())
             save()
+            val start = when {
+                lib.current != b.id -> null
+                player.playbackState == Player.STATE_ENDED -> 0.0
+                else -> lib.at
+            }
             val requested =
-                queue(b, if (lib.current == b.id) lib.at else null)
+                queue(b, start)
                     ?: return Futures.immediateFailedFuture(IllegalStateException("Session ended"))
             lib.noteUse()
             return Futures.immediateFuture(requested)
@@ -305,7 +318,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
     }
 
     internal fun resume() {
-        if (lib.blocked || lib.busy || lib.grant != null || lib.client?.closed() != false) return
+        if (lib.current in lib.lockedBooks || lib.blocked || lib.busy || lib.grant != null || lib.client?.closed() != false) return
         if (player.playbackState == Player.STATE_ENDED) player.seekTo(0, 0)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
@@ -335,6 +348,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
         if (
             adopting ||
                 player.currentMediaItem == null ||
+                player.currentMediaItem?.mediaId in lib.lockedBooks ||
                 lib.client == null ||
                 lib.blocked ||
                 lib.busy
@@ -363,6 +377,10 @@ class AudioService : MediaLibraryService(), Player.Listener {
     }
 
     override fun onIsPlayingChanged(active: Boolean) {
+        if (active && player.currentMediaItem?.mediaId in lib.lockedBooks) {
+            player.pause()
+            return
+        }
         lib.playing = active
         if (active) savedAt = android.os.SystemClock.elapsedRealtime()
         else if (player.playbackState == Player.STATE_READY) save()
@@ -374,6 +392,7 @@ class AudioService : MediaLibraryService(), Player.Listener {
 
     override fun onPlayerError(error: PlaybackException) {
         if (lib.client?.closed() == true) lib.logout("Your session ended. Sign in again.")
+        else if (lib.client?.accessChanged() == true) lib.client?.let { lib.checkAccess(it) }
         else lib.error = "Playback stopped. Check your connection and press play."
     }
 

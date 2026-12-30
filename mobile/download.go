@@ -182,7 +182,8 @@ func (c *Client) Download(key string, save bool) error {
 		delete(s.Skip, key)
 	} else {
 		if key == id {
-			if _, pending := s.Pending[id]; pending {
+			companion := s.Pending[b.Pair].Progress
+			if _, pending := s.Pending[id]; pending || companion != nil && companion.Both {
 				return errors.New("Review this book’s offline place before removing the download.")
 			}
 			delete(s.Books, id)
@@ -248,7 +249,7 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 		err := c.step(s, t)
 		var cover []byte
 		if err == nil && t.index == len(t.b.Tracks) && t.key == t.b.ID {
-			cover, _ = c.Cover(t.b.ID)
+			cover, _ = c.CoverScoped(t.b.ID, t.b.Library, t.b.Visibility)
 		}
 		// Use the newest place and pairing, even when a save landed during a download.
 		c.mu.RLock()
@@ -453,6 +454,9 @@ type downloadView struct {
 }
 
 func (c *Client) Downloads(id string) string {
+	if c.AccessChanged() {
+		return ""
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	disk.Lock()
@@ -470,8 +474,10 @@ func (c *Client) Downloads(id string) string {
 	}
 	if id == "" {
 		for key, p := range s.Pending {
-			if b := c.shelf.find(key); b != nil {
-				v.Pending = append(v.Pending, comparePlaces(s.Books[key].Book, c.shelf.find(b.Pair), p))
+			if b := c.shelf.find(key); p.matches(b) {
+				v.Pending = append(v.Pending, s.comparison(*b, c.shelf.find(b.Pair), p))
+			} else if !s.local {
+				v.Pending = append(v.Pending, s.unavailablePlace(key, p))
 			}
 		}
 		sort.Slice(v.Pending, func(i, j int) bool { return v.Pending[i].ID < v.Pending[j].ID })

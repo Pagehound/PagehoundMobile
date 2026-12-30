@@ -44,9 +44,16 @@ func (a person) key() string {
 // Browse projects a complete snapshot. A work is a reciprocal pair or a single edition.
 // Group rows and their destination filters use exactly the same membership rules.
 func (c *Client) Browse(kind, group, search, format, state, order, branch string) string {
+	return c.BrowseScoped(kind, group, search, format, state, order, branch, "")
+}
+func (c *Client) BrowseScoped(kind, group, search, format, state, order, branch, scope string) string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return encode(c.shelf.browse(kind, group, search, format, state, order, branch))
+	if c.AccessChanged() {
+		return "[]"
+	}
+	s, _ := c.shelf.project(branch, scope)
+	return encode(s.browse(kind, group, search, format, state, order, ""))
 }
 func (s *library) browse(kind, group, search, format, state, order, branch string) []tile {
 	needle := fold(search)
@@ -92,7 +99,11 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 			continue
 		}
 		pair := s.find(b.Pair)
-		if pair == nil && format != "" && format != b.Kind {
+		if format == "missing_epub" || format == "missing_audio" {
+			if pair != nil || format == "missing_"+b.Kind {
+				continue
+			}
+		} else if pair == nil && format != "" && format != b.Kind {
 			continue
 		}
 		if branch != "" && b.Library != branch && (pair == nil || pair.Library != branch) {
@@ -101,6 +112,7 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 		row := tile{ID: b.ID, Name: b.Title, title: fold(b.Title), author: fold(b.Author), Status: "Not started"}
 		matched := map[string]tile{}
 		match := needle == ""
+		var lastOpened int64
 		current, finished := false, false
 		add := func(id, name, number string) {
 			if _, ok := matched[id]; name == "" || ok {
@@ -116,6 +128,7 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 				continue
 			}
 			p := ed.Place
+			lastOpened = max(lastOpened, p.Updated)
 			active := !p.Finished && (p.Seconds > 0 || p.Paragraph > 0 || p.Spine != nil && *p.Spine > 0)
 			if active && (!current || p.Updated > row.recent) {
 				row.RecentID = ed.ID
@@ -123,9 +136,6 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 			}
 			current = current || active
 			finished = finished || p.Finished
-			if !current {
-				row.recent = max(row.recent, p.Updated)
-			}
 			row.added = max(row.added, ed.Added)
 			test := func(v string) {
 				if !match && strings.Contains(fold(v), needle) {
@@ -172,12 +182,19 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 				}
 			}
 		}
-		if current {
-			row.Status = "In progress"
-		} else if finished {
-			row.Status = "Finished"
+		// Home follows the last unfinished edition. Library categorizes a
+		// work once, even if only one of its two editions is finished.
+		if state != "continue" {
+			row.recent = lastOpened
 		}
-		if !match || state == "current" && !current || state == "finished" && !finished || state == "new" && (current || finished) {
+		switch {
+		case finished:
+			row.Status = "Finished"
+		case current:
+			row.Status = "In progress"
+		}
+		if !match || state == "continue" && !current || state == "current" && (!current || finished) ||
+			state == "finished" && !finished || state == "new" && (current || finished) {
 			continue
 		}
 		member, ok := matched[group]
@@ -246,7 +263,7 @@ func before(a, b tile, kind, order string) bool {
 }
 
 func (c *Client) isAuthor(id string) bool {
-	if !keyPattern.MatchString(id) {
+	if c.AccessChanged() || !keyPattern.MatchString(id) {
 		return false
 	}
 	c.mu.RLock()
@@ -283,13 +300,32 @@ func (c *Client) Biography(id string) (string, error) {
 }
 
 type activity struct {
-	ID, Item, Ebook, Kind, State string
-	Progress                     int
-	Updated                      int64
-	Expired                      bool
+	ID, Item, Ebook, Kind, State, Cause string
+	Progress                            int
+	Updated                             int64
+	Revision                            *int64
+	Expired                             bool
+	Refresh                             bool
+}
+
+// A visible activity change invalidates the controls computed from the last
+// item response. Fetch that item, never infer permission from the activity.
+func (j activity) refreshJob(b *edition) bool {
+	if j.Kind != "align" || j.Expired || j.Revision == nil || *j.Revision < 0 ||
+		b.Kind != "audio" || j.Ebook == "" || j.Ebook != b.Pair {
+		return false
+	}
+	if old := b.Analysis; old != nil && old.ID == j.ID {
+		return *j.Revision > old.Revision || *j.Revision == old.Revision && j.State != old.State
+	}
+	// Completed jobs from earlier matches remain in Activity.
+	return (&job{State: j.State}).accepts("cancel")
 }
 
 func (c *Client) Activity() (string, error) {
+	if c.AccessChanged() {
+		return "", denied
+	}
 	var res struct{ Jobs []activity }
 	err := c.get("/v1/activity", 1<<20, &res)
 	if err != nil && err != missing {
@@ -298,15 +334,20 @@ func (c *Client) Activity() (string, error) {
 	jobs := []activity{}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.AccessChanged() {
+		return "", denied
+	}
 	if err == missing {
 		for _, b := range c.shelf.Items {
 			if j := b.Analysis; b.Kind == "audio" && j != nil {
-				jobs = append(jobs, activity{ID: j.ID, Item: b.ID, Ebook: b.Pair, Kind: "align", State: j.State, Progress: j.Progress})
+				jobs = append(jobs, activity{ID: j.ID, Item: b.ID, Ebook: b.Pair, Kind: "align", State: j.State,
+					Progress: j.Progress, Cause: j.Cause, Revision: &j.Revision})
 			}
 		}
 	} else {
 		for _, j := range res.Jobs {
 			if b := c.shelf.find(j.Item); b != nil && keyPattern.MatchString(j.ID) && (j.Ebook == "" || b.Pair == j.Ebook) {
+				j.Refresh = j.refreshJob(b)
 				jobs = append(jobs, j)
 			}
 		}

@@ -123,6 +123,9 @@ func (c *Client) word(e edition, spine, para int) (int64, bool) {
 // clock callbacks. A negative value means no narration at this time.
 // Only a section returned as Ready may paint the paragraph.
 func (c *Client) Cue(audio string, seconds float64) int64 {
+	if c.AccessChanged() {
+		return -1
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	m := c.active
@@ -150,6 +153,9 @@ func (b edition) unheld(m edition) bool {
 }
 
 func (c *Client) CanFollow(id string) bool {
+	if c.AccessChanged() {
+		return false
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	e := c.shelf.find(id)
@@ -158,6 +164,98 @@ func (c *Client) CanFollow(id string) bool {
 	}
 	a := c.shelf.find(e.Pair)
 	return a != nil && !e.Place.Finished && !a.Place.Finished && a.duration() > 15 && a.Pair == id && a.MapID == e.MapID && a.Follow != "apart" && e.unheld(*a)
+}
+
+var noMatch = errors.New("There’s no matching passage here. Try another position.")
+
+// Keep the saved position exact. Changing status never changes the server's
+// end window used to decide whether to replay the recording.
+func (a edition) replayFromStart() bool {
+	d := a.duration()
+	return a.Place.Seconds >= d || d > 15 && d-a.Place.Seconds <= 10
+}
+
+// AlongChoices checks the saved places after the native player drains. Each
+// bit describes a move we can verify, with no write or implied consent.
+// 1 starts from the page, 2 from the audio, 3 offers both starting places.
+// 4 means an untied pair is already on the same verified paragraph.
+func (c *Client) AlongChoices(id string) int {
+	c.writes.Lock()
+	defer c.writes.Unlock()
+	if c.Offline() || c.stale.Load() || !c.CanFollow(id) {
+		return 0
+	}
+	e, _ := c.item(id)
+	a, ok := c.item(e.Pair)
+	if !ok || e.Tied && a.Tied || c.hasPending(id) || c.hasPending(a.ID) {
+		return 0
+	}
+	text := e.Place.Spine != nil && (*e.Place.Spine != 0 || e.Place.Paragraph != 0)
+	audio := a.Place.Seconds > 0 && !a.replayFromStart()
+	if !text && !audio || c.prepare(e, a) != nil {
+		return 0
+	}
+	choices := 0
+	if audio {
+		index, para, err := c.alongPoint(e, a, false)
+		if err == nil {
+			if text && index == *e.Place.Spine && para == e.Place.Paragraph {
+				return 4
+			}
+			choices |= 2
+		}
+	}
+	if text {
+		if _, _, err := c.alongPoint(e, a, true); err == nil {
+			choices |= 1
+		}
+	}
+	return choices
+}
+
+// Verify the same exact paragraph and timing bounds on preview and save.
+func (c *Client) alongPoint(e, a edition, fromText bool) (int, int, error) {
+	index, para := 0, e.Place.Paragraph
+	if fromText {
+		if e.Place.Spine == nil {
+			return 0, 0, noMatch
+		}
+		index = *e.Place.Spine
+	} else {
+		if a.replayFromStart() {
+			return 0, 0, noMatch
+		}
+		cue := c.Cue(a.ID, a.Place.Seconds)
+		if cue < 0 {
+			return 0, 0, noMatch
+		}
+		index, para = int(cue/100001), int(cue%100001)
+	}
+	c.mu.RLock()
+	ready := c.active != nil && c.active.ID == e.MapID && c.active.validated[index]
+	c.mu.RUnlock()
+	if !ready {
+		if _, err := c.Section(e.ID, index); err != nil {
+			return 0, 0, err
+		}
+	}
+	word, ok := c.word(e, index, para)
+	if !ok {
+		return 0, 0, noMatch
+	}
+	if fromText {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		m := c.active
+		if m == nil || m.ID != e.MapID {
+			return 0, 0, noMatch
+		}
+		i := sort.Search(len(m.Anchors), func(i int) bool { return m.Anchors[i][1] >= word })
+		if i == len(m.Anchors) || m.Anchors[i][1] != word || a.duration()-float64(m.Anchors[i][0])/1000 < 15 {
+			return 0, 0, noMatch
+		}
+	}
+	return index, para, nil
 }
 
 // StartAlong is explicit consent to move the other edition. Read the selected
@@ -173,42 +271,14 @@ func (c *Client) StartAlong(id string, fromText bool) error {
 	}
 	e, _ := c.item(id)
 	a, _ := c.item(e.Pair)
-	noMatch := errors.New("There’s no matching passage here. Try another position.")
 	if err := c.prepare(e, a); err != nil {
 		return err
 	}
-	index, para := 0, e.Place.Paragraph
-	if fromText {
-		if e.Place.Spine == nil {
-			return noMatch
-		}
-		index = *e.Place.Spine
-	} else {
-		cue := c.Cue(a.ID, a.Place.Seconds)
-		if cue < 0 {
-			return noMatch
-		}
-		index, para = int(cue/100001), int(cue%100001)
-	}
-	if _, err := c.Section(id, index); err != nil {
+	index, para, err := c.alongPoint(e, a, fromText)
+	if err != nil {
 		return err
 	}
-	word, ok := c.word(e, index, para)
-	if !ok {
-		return noMatch
-	}
-	var err error
 	if fromText {
-		c.mu.RLock()
-		mapped := false
-		if m := c.active; m != nil && m.ID == e.MapID {
-			i := sort.Search(len(m.Anchors), func(i int) bool { return m.Anchors[i][1] >= word })
-			mapped = i < len(m.Anchors) && m.Anchors[i][1] == word && a.duration()-float64(m.Anchors[i][0])/1000 >= 15
-		}
-		c.mu.RUnlock()
-		if !mapped {
-			return noMatch
-		}
 		err = c.change(e.ID, "place", "consent", 0, index, para)
 	} else {
 		err = c.change(a.ID, "place", "consent", a.Place.Seconds, 0, 0)

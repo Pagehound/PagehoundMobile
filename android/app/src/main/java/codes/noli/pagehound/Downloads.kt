@@ -34,6 +34,11 @@ internal fun DownloadWorker() {
                 context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val power = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
             while (isActive && app.client === client) {
+                if (client.accessChanged()) {
+                    app.checkAccess(client)
+                    delay(1000)
+                    continue
+                }
                 val idle = !app.playing && app.route != "read" && !app.busy && app.grant == null
                 val more =
                     try {
@@ -52,7 +57,8 @@ internal fun DownloadWorker() {
                         throw e
                     } catch (e: Exception) {
                         if (app.client !== client) return@repeatOnLifecycle
-                        if (client.accessEnded()) {
+                        if (client.accessChanged()) app.checkAccess(client)
+                        else if (client.accessEnded()) {
                             if (!app.busy) {
                                 app.leaveDownloads(expired = true)
                                 return@repeatOnLifecycle
@@ -91,7 +97,7 @@ internal fun SavedSignIn(reconnecting: Boolean = false) {
             OutlinedButton({ app.useDownloads() }, Modifier.fillMaxWidth()) { Text("Open downloads") }
         if (!reconnecting) Hint(
             "Signing in to another account removes these downloads" +
-                if (pending > 0) " and any unsynced places." else "."
+                if (pending > 0) ". Unsynced places stay with that account." else "."
         )
     }
 }
@@ -109,6 +115,13 @@ internal fun DownloadSettings() {
         DownloadPanel("")
     }
 }
+
+internal val JSONObject.deviceAction: ProgressAction?
+    get() = optString("ProgressAction").takeIf { it in listOf("finish", "unfinished", "reset") }
+        ?.let { ProgressAction(it, optBoolean("Both")) }
+
+internal val JSONObject.canUseDevicePlace: Boolean
+    get() = !optBoolean("Held") && !optBoolean("PairChanged") && !optBoolean("Unavailable")
 
 @Composable
 internal fun DownloadPanel(id: String) {
@@ -132,7 +145,7 @@ internal fun DownloadPanel(id: String) {
         Text(
             "Downloads are paused. Free up space and sign in again. If the problem continues you can remove the local copies."
         )
-        Action("Remove downloads") { reset = true }
+        EdgeAction("Remove downloads") { reset = true }
         if (reset)
             Confirm(
                 "Remove all downloads and unsynced places from this device and sign out?",
@@ -144,6 +157,7 @@ internal fun DownloadPanel(id: String) {
     }
     val d = info ?: return
     val local = d.getBoolean("Offline")
+    val assets = app.shelf?.downloadAssets(id, app.scopeFor(id), d.list("Assets")).orEmpty()
     fun size(n: Long) = Formatter.formatFileSize(context, n)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (id.isEmpty()) {
@@ -174,54 +188,68 @@ internal fun DownloadPanel(id: String) {
                     )
                 }
             }
-            Hint(
-                "Automatic downloads run while Pagehound is open and idle on unmetered Wi-Fi. Read Along timing also needs both files and a charger."
-            )
-            Hint(
-                "Turn a switch off to use the server on demand. Saved copies stay on this device until you remove them from the book."
-            )
+            Hint("Downloads run on unmetered Wi-Fi while Pagehound is idle.")
+            if (prefs.getBoolean("Timing")) Hint("Read Along timing needs both files and a charger.")
             val pending = d.list("Pending")
             if (pending.isNotEmpty()) {
                 HorizontalDivider()
                 Heading("Places on this device", 22)
                 for (p in pending) {
                     Text(p.getString("Title"), style = MaterialTheme.typography.titleMedium)
+                    val action = p.deviceAction
                     Text("This device · " + p.getString("Device"))
+                    if (action != null) Text(action.label)
                     if (!local) {
+                        val pairChanged = p.optBoolean("PairChanged")
                         val uncertain = p.getBoolean("Uncertain")
                         val review = p.getString("Review")
+                        if (p.optBoolean("Unavailable")) {
+                            EdgeAction("Discard device place") { app.resolve(p.getString("ID"), "server", review) }
+                            continue
+                        }
                         Text(
                             (if (uncertain) "Last confirmed · " else "Pagehound · ") +
                                 p.getString("Server")
                         )
-                        if (uncertain)
+                        if (pairChanged)
+                            Hint("The companion changed. Your place stays on this device.")
+                        else if (p.optBoolean("Held"))
+                            Hint("Pagehound can’t apply this change to the current editions. It will stay on this device.")
+                        else if (p.optBoolean("AudienceChanged"))
+                            Hint("This book changed libraries.")
+                        else if (uncertain)
                             Hint(
                                 if (p.getBoolean("Later"))
                                     "Retry the first save, then review your newer place."
-                                else "The last save is unconfirmed. Retry sends the same save."
+                                else "Pagehound didn’t confirm the last save."
                             )
                         else if (p.getBoolean("Changed"))
-                            Hint("The server place or pairing changed. Choose which place to keep.")
-                        FlowRow {
-                            Action(if (uncertain) "Retry same save" else "Use device place") {
-                                app.resolve(
-                                    p.getString("ID"),
-                                    if (uncertain) "retry" else "device",
-                                    review,
-                                )
-                            }
-                            Action(if (uncertain) "Discard device place" else "Keep server place") {
+                            Hint("The place on Pagehound changed.")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            if (p.canUseDevicePlace)
+                                EdgeAction(if (uncertain) "Retry same save" else if (action != null) "Apply change" else "Use device place") {
+                                    app.resolve(
+                                        p.getString("ID"),
+                                        if (uncertain) "retry" else "device",
+                                        review,
+                                    )
+                                }
+                            EdgeAction(when {
+                                action != null -> "Discard device change"
+                                pairChanged || uncertain -> "Discard device place"
+                                else -> "Keep server place"
+                            }) {
                                 app.resolve(p.getString("ID"), "server", review)
                             }
                         }
                     }
                 }
             }
-            if (local) Action(app.reconnectLabel) { app.leaveDownloads() }
-            else if (d.getInt("Count") > 0) Action("Open downloads") { app.useDownloads() }
+            if (local) EdgeAction(app.reconnectLabel) { app.leaveDownloads() }
+            else if (d.getInt("Count") > 0) EdgeAction("Open downloads") { app.useDownloads() }
         } else Heading("On this device", 22)
         if (d.optString("Notice").isNotBlank()) Hint(d.getString("Notice"))
-        for (a in d.list("Assets")) {
+        for (a in assets) {
             val state = a.getString("State")
             val reason = a.getString("Reason")
             val n = a.getLong("Size")
@@ -262,7 +290,7 @@ internal fun DownloadPanel(id: String) {
                 )
         }
     }
-    selected?.let { a ->
+    selected?.takeIf { picked -> assets.any { it.getString("Key") == picked.getString("Key") } }?.let { a ->
         val title = a.getString("Title")
         val key = a.getString("Key")
         val n = a.getLong("Size")
