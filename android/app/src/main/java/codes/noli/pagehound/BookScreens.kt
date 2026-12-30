@@ -33,7 +33,6 @@ import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
-import kotlin.math.*
 import kotlinx.coroutines.*
 import mobile.Mobile
 import org.json.JSONArray

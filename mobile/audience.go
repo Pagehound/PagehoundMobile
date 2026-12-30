@@ -367,8 +367,11 @@ func (c *Client) CheckLibraryAccessFor(reading, playing string) {
 		b := &next.Items[i]
 		if row := s.find(b.ID); row != nil && row.Waveform != b.Waveform {
 			row.Waveform = b.Waveform
-			c.waves.forget(b.Generation)
+			c.waves.announced(b.ID, b.Generation)
 		}
+	}
+	if full {
+		c.waves.retry()
 	}
 	if next.snapshot != "" {
 		s.checked = next.snapshot

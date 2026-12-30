@@ -64,52 +64,71 @@ func bars(levels []byte, n int) []float64 {
 // WaveformBars exposes the reduction to the native test suites.
 func WaveformBars(levels []byte, count int) string { return encode(bars(levels, count)) }
 
-// Answers with no file on disk. An empty shape is a retry limit, so a view
-// or the download worker can ask on every poll without repeating a request.
+// Answers with no file on disk. Shapes belong to a recording, whichever
+// library its copies are in. A failure belongs to the edition that was asked
+// for, and stops a view or the download worker from repeating it on every
+// poll. The round changes when the catalog may have made a failure outdated.
 type waveMemory struct {
 	sync.Mutex
-	entries map[string]waveEntry
+	shapes map[string]waveShape
+	misses map[string]int64
+	round  int
 }
-type waveEntry struct {
-	shape string
-	until int64
+type waveShape struct {
+	heights string
+	until   int64
 }
 
 const always = math.MaxInt64
 
-func (m *waveMemory) get(generation string) (string, bool) {
+func missKey(id, generation string) string { return id + "\n" + generation }
+
+func (m *waveMemory) get(id, generation string) (shape string, live bool, round int) {
 	m.Lock()
 	defer m.Unlock()
-	e, ok := m.entries[generation]
-	return e.shape, ok && time.Now().Unix() < e.until
+	now := time.Now().Unix()
+	if s, ok := m.shapes[generation]; ok && now < s.until {
+		return s.heights, true, m.round
+	}
+	return "", now < m.misses[missKey(id, generation)], m.round
 }
-func (m *waveMemory) put(generation, shape string, until int64) {
+func (m *waveMemory) hold(generation, heights string, until int64) {
 	m.Lock()
 	defer m.Unlock()
-	// Two views can ask at once. A late failure never replaces a shape.
-	if e := m.entries[generation]; shape == "" && e.shape != "" && time.Now().Unix() < e.until {
-		return
+	if m.shapes == nil {
+		m.shapes = map[string]waveShape{}
 	}
-	if m.entries == nil {
-		m.entries = map[string]waveEntry{}
-	}
-	m.entries[generation] = waveEntry{shape, until}
+	m.shapes[generation] = waveShape{heights, until}
 }
 func (m *waveMemory) forget(generation string) {
 	m.Lock()
 	defer m.Unlock()
-	delete(m.entries, generation)
+	delete(m.shapes, generation)
 }
 
-// The complete catalog may name a waveform again after an earlier failure.
+// A failure that arrives after the catalog announced something new is stale.
+func (m *waveMemory) miss(id, generation string, until int64, round int) {
+	m.Lock()
+	defer m.Unlock()
+	if m.round != round {
+		return
+	}
+	if m.misses == nil {
+		m.misses = map[string]int64{}
+	}
+	m.misses[missKey(id, generation)] = until
+}
+func (m *waveMemory) announced(id, generation string) {
+	m.Lock()
+	defer m.Unlock()
+	m.round++
+	delete(m.misses, missKey(id, generation))
+}
 func (m *waveMemory) retry() {
 	m.Lock()
 	defer m.Unlock()
-	for generation, e := range m.entries {
-		if e.shape == "" {
-			delete(m.entries, generation)
-		}
-	}
+	m.round++
+	m.misses = nil
 }
 
 func (b *edition) wavePath() string {
@@ -127,7 +146,8 @@ func (c *Client) Waveform(id, generation string) string {
 	if shape != "" || path == "" {
 		return shape
 	}
-	if shape, live := c.waves.get(generation); live {
+	shape, live, round := c.waves.get(id, generation)
+	if live {
 		return shape
 	}
 	r, err := c.request(path, "", "", "", waveLimit)
@@ -140,10 +160,10 @@ func (c *Client) Waveform(id, generation string) string {
 	case cancelled, expired, accessPending:
 		return ""
 	case missing, denied, invalid:
-		c.waves.put(generation, "", always)
+		c.waves.miss(id, generation, always, round)
 		return ""
 	default:
-		c.waves.put(generation, "", time.Now().Unix()+60)
+		c.waves.miss(id, generation, time.Now().Unix()+60, round)
 		return ""
 	}
 	shape = encode(bars(w.Levels, waveBars))
@@ -156,12 +176,12 @@ func (c *Client) Waveform(id, generation string) string {
 	case b == nil:
 		return "" // access or the recording changed while waiting
 	case s == nil:
-		c.waves.put(generation, shape, always)
+		c.waves.hold(generation, shape, always)
 	case s.saveWaveform(&w):
 		c.waves.forget(generation)
 	default:
 		// Still draw it, but don't download it again for every view.
-		c.waves.put(generation, shape, time.Now().Unix()+300)
+		c.waves.hold(generation, shape, time.Now().Unix()+300)
 	}
 	return shape
 }
@@ -253,10 +273,11 @@ func (s *store) reconcileWaveforms(lib *library) {
 		}
 	}
 	for _, f := range files {
-		if !keep[f.Name()] {
+		if f.Name() == "new" || hexDigest.MatchString(f.Name()) && !keep[f.Name()] {
 			os.Remove(filepath.Join(s.waveDir(), f.Name()))
 		}
 	}
+	s.trimWaveforms()
 }
 
 // One downloaded audiobook that still needs its waveform, because it was
@@ -268,7 +289,7 @@ func (c *Client) missingWaveform(s *store) *edition {
 		if b == nil || b.Generation != saved.Book.Generation || b.wavePath() == "" {
 			continue
 		}
-		if _, waiting := c.waves.get(b.Generation); waiting {
+		if _, waiting, _ := c.waves.get(id, b.Generation); waiting {
 			continue
 		}
 		if _, err := os.Stat(s.wavePath(b.Generation)); err != nil {

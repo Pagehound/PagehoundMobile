@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// The same values run through the native binding in WaveformTest.kt and
+// The same values run through the native binding in SharedWaveformTest.kt and
 // WaveformTests.swift, and in the other Pagehound apps.
 func waveLevels() []byte {
 	levels := make([]byte, 1000)
@@ -144,7 +144,7 @@ func TestWaveformRejectsUnusableAnswers(t *testing.T) {
 			}
 			// A temporary failure is retried soon, a permanent one is not.
 			temporary := name == "failing" || name == "conflict"
-			if until := c.waves.entries["genA"].until; (until != always) != temporary {
+			if until := c.waves.misses[missKey("a", "genA")]; (until != always) != temporary {
 				t.Fatal(until)
 			}
 			c.waves.retry()
@@ -252,7 +252,7 @@ func TestWaveformWithoutDownloadPermission(t *testing.T) {
 		}
 	}
 	// A second view's late failure cannot erase the picture.
-	c.waves.put("genA", "", always)
+	c.waves.miss("a", "genA", always, c.waves.round)
 	c.waves.retry()
 	if !shaped(c.Waveform("a", "genA")) {
 		t.Fatal("lost")
@@ -347,7 +347,7 @@ func TestWaveformArrivesByDelta(t *testing.T) {
 	a.Timeline, a.Place.Seconds = 23, 7
 	next = slices.Clone(c.shelf.Items)
 	next[0].Waveform, next[0].Place.Seconds, next[0].Place.Revision = "/v1/waveforms/a", 55, 9
-	c.waves.put("genA", "", always)
+	c.waves.miss("a", "genA", always, 0)
 	if c.Waveform("a", "genA") != "" {
 		t.Fatal("early")
 	}
@@ -493,16 +493,16 @@ func TestWaveformBackfillIsBounded(t *testing.T) {
 		t.Fatal("full storage", requests)
 	}
 	os.Remove(s.waveDir())
-	for generation, e := range c.waves.entries {
+	for generation, e := range c.waves.shapes {
 		if e.until > time.Now().Unix()+300 {
 			t.Fatal("kept too long")
 		}
-		c.waves.entries[generation] = waveEntry{e.shape, 0}
+		c.waves.shapes[generation] = waveShape{e.heights, 0}
 	}
 	for range 3 {
 		pump(t, c, true, true, true)
 	}
-	if files, _ := os.ReadDir(s.waveDir()); len(files) != 2 || len(c.waves.entries) != 0 {
+	if files, _ := os.ReadDir(s.waveDir()); len(files) != 2 || len(c.waves.shapes) != 0 {
 		t.Fatal("did not recover", files)
 	}
 }
@@ -537,5 +537,97 @@ func TestWaveformCacheLimit(t *testing.T) {
 	_, pinned := os.Stat(s.wavePath("saved-0"))
 	if len(files) != 80+waveCount || first == nil || last != nil || pinned != nil {
 		t.Fatal(len(files), first, last, pinned)
+	}
+	// Removed downloads count towards the limit again, at once and after a
+	// refresh. Files that aren't ours stay.
+	keep(t, c, "a")
+	save("genA")
+	os.Chtimes(s.wavePath("genA"), old.Add(-time.Hour), old.Add(-time.Hour))
+	if err := c.Download("a", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.wavePath("genA")); err == nil {
+		t.Fatal("kept a removed download over the limit")
+	}
+	if err := os.WriteFile(filepath.Join(s.waveDir(), "notes"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := library{Download: true, byID: map[string]int{}}
+	for i := range 80 {
+		name := fmt.Sprint("saved-", i)
+		next.byID[name] = i
+		next.Items = append(next.Items, edition{ID: name, Kind: "audio", Generation: name, Tracks: []track{{Bytes: 1}}})
+	}
+	if err := c.refreshDownloads(&next); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := os.ReadDir(s.waveDir()); len(files) != waveCount+1 {
+		t.Fatal("refresh kept too many", len(files))
+	}
+}
+
+func TestLateFailureDoesNotHideNewWaveform(t *testing.T) {
+	for _, change := range []string{"refresh", "announced", "announced copy", "none"} {
+		t.Run(change, func(t *testing.T) {
+			started, finish := make(chan bool), make(chan bool)
+			calls := 0
+			c := waveClient(t, t.TempDir(), func(string, string, string, string, string) (*Reply, error) {
+				if calls++; calls > 1 {
+					return waveReply("genA")
+				}
+				started <- true
+				<-finish
+				return &Reply{Code: 404}, nil
+			})
+			twin := *c.shelf.find("a")
+			twin.ID, twin.Pair, twin.Waveform = "twin", "", "/v1/waveforms/twin"
+			c.shelf.byID["twin"] = len(c.shelf.Items)
+			c.shelf.Items = append(c.shelf.Items, twin)
+			result := make(chan string)
+			go func() { result <- c.Waveform("a", "genA") }()
+			<-started
+			switch change {
+			case "refresh":
+				c.waves.retry()
+			case "announced":
+				c.waves.announced("a", "genA")
+			}
+			close(finish)
+			if <-result != "" {
+				t.Fatal("shape from a failure")
+			}
+			id := "a"
+			if change == "announced copy" {
+				// The same recording in another library has its own access.
+				id = "twin"
+			}
+			if want := change != "none"; shaped(c.Waveform(id, "genA")) != want {
+				t.Fatal(calls)
+			}
+		})
+	}
+}
+
+func TestDownloadSavesWaveformAfterFullStorage(t *testing.T) {
+	c := chunkFixture(t, t.TempDir(), []byte("x"), func(path, _, _, _, tag string) (*Reply, error) {
+		switch path {
+		case "waveforms/a":
+			return waveReply("genA")
+		case "files/a/1":
+			return &Reply{206, []byte("x"), "bytes 0-0/1", tag}, nil
+		}
+		return &Reply{Code: 404}, nil
+	})
+	c.shelf.find("a").Waveform = "/v1/waveforms/a"
+	s := c.cache.Load()
+	if os.WriteFile(s.waveDir(), nil, 0600) != nil || !shaped(c.Waveform("a", "genA")) || os.Remove(s.waveDir()) != nil {
+		t.Fatal("setup")
+	}
+	if err := c.Download("a", true); err != nil {
+		t.Fatal(err)
+	}
+	pump(t, c, false, false, false)
+	if _, err := os.Stat(s.wavePath("genA")); err != nil {
+		t.Fatal(err)
 	}
 }

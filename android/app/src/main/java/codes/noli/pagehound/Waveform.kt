@@ -78,6 +78,7 @@ internal fun Wave(
         drag?.toDouble() ?: if (book.duration > 0) (seconds / book.duration).coerceIn(0.0, 1.0) else 0.0
     val accent = colors.primary
     val text = colors.onSurface
+    val chapters = remember(book) { book.chapters.map { it.getDouble("Start") } }
     Box(
         Modifier.fillMaxWidth().height(if (seek == null) 32.dp else 64.dp),
         contentAlignment = Alignment.Center,
@@ -86,6 +87,8 @@ internal fun Wave(
             // Chapter marks have their own strip, clear of the tallest bar.
             val top = if (seek == null) 0f else 8.dp.toPx()
             val area = size.height - top
+            val line = 2.dp.toPx()
+            if (size.width <= line || area <= 0) return@Canvas
             for (i in 0 until WaveShape.COUNT) {
                 val bar = WaveShape.bar(i, heights.getOrElse(i) { 0.0 }, size.width, area, 2.dp.toPx())
                 drawRoundRect(
@@ -96,10 +99,8 @@ internal fun Wave(
                 )
             }
             if (seek == null) return@Canvas
-            val starts = book.chapters.map { it.getDouble("Start") }
-            for (x in WaveShape.marks(starts, book.duration, size.width, 8.dp.toPx(), 3.dp.toPx()))
+            for (x in WaveShape.marks(chapters, book.duration, size.width, 8.dp.toPx(), 3.dp.toPx()))
                 drawCircle(text.copy(alpha = .55f), 1.5.dp.toPx(), Offset(x, 2.5.dp.toPx()))
-            val line = 2.dp.toPx()
             val x = (size.width * progress.toFloat()).coerceIn(line / 2, size.width - line / 2)
             drawRoundRect(accent, Offset(x - line / 2, top), Size(line, area), CornerRadius(line / 2))
         }

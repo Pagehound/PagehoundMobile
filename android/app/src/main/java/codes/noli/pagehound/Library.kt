@@ -854,7 +854,8 @@ internal object Library {
                 val reading = if (route == "read") selected else ""
                 val audio = current
                 withContext(Dispatchers.IO) { c.checkLibraryAccessFor(reading, audio) }
-                if (client === c && c.closed()) logout("Your session ended. Sign in again.")
+                if (client !== c) break
+                if (c.closed()) logout("Your session ended. Sign in again.")
                 else {
                     checkAccess(c)
                     waveChecks++
