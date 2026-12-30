@@ -191,8 +191,9 @@ func (s *Sessions) RemoveDownloads() error {
 	disk.Lock()
 	defer disk.Unlock()
 	root := storeRoot(s.dir)
-	if err := (&store{root: root}).purge(); err != nil {
-		return err
+	waves := sweepWaves(root, "")
+	if err := (&store{root: root}).purge(); waves != nil || err != nil {
+		return storageError
 	}
 	if err := removeHeld(root, s.account); err != nil {
 		return err

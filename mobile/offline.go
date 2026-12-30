@@ -22,7 +22,9 @@ import (
 var disk = struct {
 	sync.Mutex
 	owners map[string]*store
-}{owners: map[string]*store{}}
+	waves  map[string]*Client // who may use the waveforms beside a store
+	logins map[string]int     // the newest login that attached to it
+}{owners: map[string]*store{}, waves: map[string]*Client{}, logins: map[string]int{}}
 var locked = errors.New("Connect to Pagehound to renew offline access.")
 var storageError = errors.New("Couldn’t save on this device. Check available storage.")
 var onlineOnly = errors.New("Sign in to Pagehound to use this feature.")
@@ -73,7 +75,6 @@ type store struct {
 	deferred             map[string]bool
 	deadline             atomic.Int64
 	lastSeen             atomic.Int64
-	work                 sync.Mutex
 	current              *transfer
 	notice               string
 	retry                time.Time
@@ -205,13 +206,16 @@ func (c *Client) EraseDownloads() error {
 	}
 	disk.Lock()
 	defer disk.Unlock()
-	if s := c.recovery.Load(); s.owns() {
-		return s.purge()
+	err := c.eraseWaves()
+	for _, s := range []*store{c.recovery.Load(), c.cache.Load()} {
+		if s.owns() {
+			if failed := s.purge(); err == nil {
+				err = failed
+			}
+			break
+		}
 	}
-	if s := c.cache.Load(); s.owns() {
-		return s.purge()
-	}
-	return nil
+	return err
 }
 func (c *Client) lockDownloads() {
 	disk.Lock()
@@ -242,6 +246,7 @@ func (c *Client) FailedPlace(id string) bool {
 
 func (c *Client) StoragePaused() bool { return c.recovery.Load() != nil }
 func (c *Client) pauseStorage(s *store) {
+	c.releaseWaves()
 	if s.root != "" {
 		s.quarantine()
 		s.claim()
@@ -314,16 +319,34 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 	if c.AccessChanged() || c.Closed() {
 		return denied
 	}
+	root := storeRoot(dir)
+	c.attachWaves(root)
+	if sweepWaves(root, account) != nil {
+		return storageError
+	}
 	s, err := readStore(dir)
 	if err != nil {
-		return c.pauseLoginStorage(&store{root: storeRoot(dir)})
+		// Nobody can tell whose these are.
+		if os.RemoveAll(filepath.Join(root, "waveforms")) != nil {
+			return storageError
+		}
+		return c.pauseLoginStorage(&store{root: root})
 	}
 	c.recovery.Store(nil)
+	if prepared || s.account() != account {
+		if err := s.moveWaves(account); err != nil {
+			return err
+		}
+	}
 	if !c.shelf.Download || s.account() != account {
 		if s.holdPlaces() != nil || s.purge() != nil {
 			return c.pauseLoginStorage(s)
 		}
 		if !c.shelf.Download {
+			if prepared {
+				c.claimWaves(root, account)
+				c.reconcileWaves(&c.shelf)
+			}
 			return nil
 		}
 		s.manifest = manifest{Account: account, Scope: scope, Settings: policy{EPUB: true, Timing: true}, Books: map[string]savedBook{}, Maps: map[string]savedMap{}, Pending: map[string]localPlace{}, Skip: map[string]bool{}, Manual: map[string]bool{}}
@@ -351,9 +374,11 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 	s.Locked = false
 	s.claim()
 	c.cache.Store(s)
+	c.claimWaves(root, account)
 	if err = s.refresh(&c.shelf); err != nil {
 		return c.pauseLoginStorage(s)
 	}
+	c.reconcileWaves(&c.shelf)
 	_ = os.Remove(s.pendingFile())
 	return nil
 }
@@ -372,6 +397,10 @@ func (c *Client) refreshDownloads(lib *library) error {
 func (c *Client) reconcileDownloads(lib *library, completeCatalog bool) error {
 	disk.Lock()
 	defer disk.Unlock()
+	if completeCatalog {
+		// Streaming accounts have waveforms too, without a store.
+		defer c.reconcileWaves(lib)
+	}
 	s := c.cache.Load()
 	if !s.owns() || s.local {
 		return nil
@@ -482,7 +511,6 @@ func (s *store) refresh(lib *library) error {
 			return storageError
 		}
 	}
-	s.reconcileWaveforms(lib)
 	if lib.PrivateLibrariesV1 {
 		if err := s.reconcilePictures(lib); err != nil {
 			return err
@@ -604,6 +632,10 @@ func OpenDownloads(dir string) (*Client, error) {
 	ctx, stop := context.WithCancel(context.Background())
 	c := &Client{ctx: ctx, stop: stop, http: &http.Client{}, shelf: lib, timeline: 1}
 	c.cache.Store(s)
+	// This is only the list of downloads. Never clean up against it.
+	c.attachWaves(s.root)
+	_ = s.moveWaves(s.account()) // always its own
+	c.claimWaves(s.root, s.account())
 	return c, nil
 }
 func (c *Client) localRange(b edition, index int, start, size int64) ([]byte, error) {

@@ -81,6 +81,10 @@ type Client struct {
 	waveCheck           *waveCheckup // guarded by mu, cleared by a complete catalog
 	waveRetries         atomic.Int64 // odd while a retry is on its way
 	retrying            sync.Mutex   // one waveform retry at a time
+	waveRoot, waveDir   string       // guarded by disk, valid while disk.waves names this client
+	waveLogin           int          // guarded by disk, this client's number in disk.logins
+	waveFull            bool         // guarded by disk, no room for background fetches
+	work                sync.Mutex   // one background transfer at a time
 }
 
 var (
@@ -203,6 +207,9 @@ func (c *Client) close(revoke bool) {
 	c.shelf = library{}
 	c.active = nil
 	c.mu.Unlock()
+	disk.Lock()
+	c.releaseWaves()
+	disk.Unlock()
 	if revoke && login.AccessToken != "" && !c.unverified.Load() {
 		ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
 		defer stop()

@@ -187,7 +187,7 @@ func (c *Client) Download(key string, save bool) error {
 				return errors.New("Review this book’s offline place before removing the download.")
 			}
 			delete(s.Books, id)
-			s.trimWaveforms()
+			c.trimWaves()
 			if os.RemoveAll(s.path(stageKey(*b))) != nil {
 				return storageError
 			}
@@ -219,11 +219,16 @@ func (c *Client) Download(key string, save bool) error {
 // time, with no network work under the storage or library lock. The native
 // lifecycle refreshes power, Wi-Fi and usage before scheduling another batch.
 func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
-	s := c.cache.Load()
-	if s == nil || s.local || !s.work.TryLock() {
+	if c.Offline() || !c.work.TryLock() {
 		return false
 	}
-	defer s.work.Unlock()
+	defer c.work.Unlock()
+	s := c.cache.Load()
+	if s == nil {
+		// Streaming accounts save no books, only their waveforms.
+		c.fetchMissingWave(wifi && idle)
+		return false
+	}
 	deadline := time.Now().Add(400 * time.Millisecond)
 	for n := 0; n < 16; n++ {
 		c.mu.RLock()
@@ -235,16 +240,10 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 			return false
 		}
 		t := s.next(&c.shelf)
-		var quiet *edition
-		if t == nil && wifi && idle {
-			quiet = c.missingWaveform(s)
-		}
 		c.mu.RUnlock()
 		if t == nil {
 			disk.Unlock()
-			if quiet != nil {
-				c.Waveform(quiet.ID, quiet.Generation)
-			}
+			c.fetchMissingWave(wifi && idle)
 			return false
 		}
 		if t.done == 0 && !s.roomForBook(s.remaining(t)) {
@@ -308,6 +307,7 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 				s.retry = time.Now().Add(30 * time.Second)
 			}
 			s.current = nil
+			c.waveFull = false // a downloaded one no longer counts
 			disk.Unlock()
 			if err == nil && t.key == t.b.ID && t.b.Kind == "audio" {
 				// Storage may have been full when this was last opened.

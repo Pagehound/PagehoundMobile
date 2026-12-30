@@ -78,7 +78,7 @@ Pagehound reserves at least 1 GiB of free space for transfers and checks each tr
 
 On iPhone and iPad, Pagehound loads nearby covers and portraits as you scroll. With download permission, it keeps up to 512 thumbnails or 64 MiB, whichever comes first. It removes older thumbnails to make room for books. **Refresh library** checks for changed artwork. A cached cover alone won’t put the book in your offline library.
 
-A downloaded audiobook keeps its waveform for offline use. With download permission, the app also keeps the waveforms of up to 64 other recordings you’ve opened. Without it, they stay in memory until you close the app.
+A downloaded audiobook keeps its waveform for offline use. The app also saves the waveforms of audiobooks you open or have in progress, even if your account can only stream. They take up to 200 MB, enough for about 2,000 long books. After that, the ones you haven’t opened for longest go first.
 
 ## Sync your place
 
