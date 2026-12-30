@@ -1,3 +1,4 @@
+import Combine
 import Mobile
 import SwiftUI
 
@@ -365,6 +366,8 @@ final class Library: ObservableObject {
   private var retryUntil: ContinuousClock.Instant?
   private var nextAccessCheck: ContinuousClock.Instant?
   private var checkingClient: MobileClient?
+  // Not published, so a poll never redraws the whole app.
+  let waveChecks = PassthroughSubject<Void, Never>()
   var openingLibrary: Bool { pending != nil }
   @Published var revision = 0
   @Published private(set) var catalogGeneration = 0
@@ -830,7 +833,7 @@ final class Library: ObservableObject {
         guard self.client === c else { return }
         self.checkingClient = nil
         if c.closed() { self.logout("Your session ended. Sign in again.") }
-        else { self.recheckAccess(c) }
+        else if !self.recheckAccess(c) { self.waveChecks.send() }
       }
     }
   }
@@ -953,6 +956,7 @@ final class Library: ObservableObject {
       reload: true, discard: blocked,
       done: {
         self.artRevision += 1
+        self.waveChecks.send()
         self.appearance.refresh()
         self.readPreferences()
       }

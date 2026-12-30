@@ -76,6 +76,7 @@ type Client struct {
 	cache               atomic.Pointer[store]
 	recovery            atomic.Pointer[store]
 	failedPlaces        map[string]bool // guarded by mu, separate from durable pending places
+	waves               waveMemory
 }
 
 var (

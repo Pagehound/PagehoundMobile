@@ -361,6 +361,18 @@ func (c *Client) CheckLibraryAccessFor(reading, playing string) {
 			return
 		}
 	}
+	// A waveform can finish while the book is open. It is only a picture, so
+	// install it without touching the row's position or player timeline.
+	for i := range next.Items {
+		b := &next.Items[i]
+		if row := s.find(b.ID); row != nil && row.Waveform != b.Waveform {
+			row.Waveform = b.Waveform
+			c.waves.announced(b.ID, b.Generation)
+		}
+	}
+	if full {
+		c.waves.retry()
+	}
 	if next.snapshot != "" {
 		s.checked = next.snapshot
 	}

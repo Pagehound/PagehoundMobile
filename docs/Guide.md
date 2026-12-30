@@ -24,7 +24,7 @@ Open a title and tap the book to read or the headphones to listen. Long press a 
 
 Tap the text to show or hide the reader controls. Scrolling hides them. During Read Along they disappear after five seconds. With a screen reader active, the controls stay available. Tap the books beside Back to go straight to **Library**. Leaving the reader or player keeps audio playing or paused as you left it. **Stop listening** closes the player.
 
-Open **Contents** to find text or jump to a section. In the player, drag across the waveform to seek or choose a chapter. Tap the bookmark ribbon in either view to revisit a saved place or choose **Add bookmark here**.
+Open **Contents** to find text or jump to a section. In the player, drag across the waveform to seek or choose a chapter. The waveform shows how loud the recording is from start to finish. Until your server has measured a book, and on servers older than 0.1.3, you’ll see an even line that works the same way. Tap the bookmark ribbon in either view to revisit a saved place or choose **Add bookmark here**.
 
 ## Read Along
 
@@ -72,6 +72,8 @@ Pagehound reserves at least 1 GiB of free space for transfers and checks each tr
 
 On iPhone and iPad, Pagehound loads nearby covers and portraits as you scroll. With download permission, it keeps up to 512 thumbnails or 64 MiB, whichever comes first. It removes older thumbnails to make room for books. **Refresh library** checks for changed artwork. A cached cover alone won’t put the book in your offline library.
 
+A downloaded audiobook keeps its waveform for offline use. With download permission, the app also keeps the waveforms of up to 64 other recordings you’ve opened. Without it, they stay in memory until you close the app.
+
 ## Sync your place
 
 Open **Manage editions** to mark an edition finished or unfinished while keeping your place. Older servers may move playback to the end. The app warns you before that happens. **Reset progress** clears one edition’s place. **Reset both editions** clears both places. Either way, your bookmarks stay.
@@ -96,7 +98,7 @@ The app batches activity updates. The session activity request carries no book i
 
 The app stores your server address, account identifiers and rotating session tokens. It never saves your password. Apple devices use a device-only Keychain item available after first unlock. Android protects an encrypted file with a Keystore key. If the device misses a replacement token or the server revokes the session, sign in again.
 
-The full catalog stays in memory. The app keeps saved editions, artwork, timing, download settings and pending progress in private storage excluded from backups.
+The full catalog stays in memory. The app keeps saved editions, artwork, waveforms, timing, download settings and pending progress in private storage excluded from backups.
 
 **Sync before signing out.** Signing out, switching accounts or losing download permission removes saved books and pending progress. A disconnected device learns about revoked access when it reconnects. Its offline access also expires at the end of the seven-day window.
 

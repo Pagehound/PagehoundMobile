@@ -83,7 +83,8 @@ def populate(state, ca):
             items = request('catalog')['items']
             audio = next(b for b in items if b['kind'] == 'audio' and b['title'] == 'Bracken')
             ebook = next(b for b in items if b['kind'] == 'epub' and b['title'] == 'Bracken')
-            if 'textProfile' in ebook:
+            # Older servers omit the waveform. Newer ones measure it shortly after starting.
+            if 'textProfile' in ebook and audio.get('waveform', True):
                 break
             time.sleep(1)
         common = dict(item=ebook['id'], generation=ebook['generation'], otherGeneration=audio['generation'])
@@ -133,11 +134,13 @@ def start(folder):
     if RICH:
         for title,author,base,ink,*_ in rich.WORKS[3:-1]:
             book(shelf,title,author,base,ink,'<h1>The arrival</h1><p>When the last ferry left, the wind changed.</p><p>The road wound between two tall hedges.</p>')
-    run('ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc=channel_layout=mono:sample_rate=44100',
+    # A soft hum that rises and falls, so Bracken has a waveform to look at. Signals stays silent.
+    hum = ('aevalsrc=.4*sin(1130*t)*exp(-2.6*(.5+.5*sin(1.3*t+%s)*cos(.37*t)))*(.55+.45*sin(4.1*t)):s=44100')
+    run('ffmpeg','-loglevel','error','-f','lavfi','-i',hum % 0,
         '-t','34','-metadata','title=Bracken','-metadata','artist=June Lane','-metadata','album=Bracken',
         '-b:a','64k',recording/'01.mp3')
     # Keep the second section's 25s cue outside Pagehound's final 15s guard.
-    run('ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=channel_layout=mono:sample_rate=44100',
+    run('ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', hum % 2,
         '-t', '36', '-metadata', 'title=Low tide', '-metadata', 'artist=June Lane', '-metadata', 'album=Bracken',
         '-b:a', '64k', recording/'02.mp3')
     other = shelf/'Signals'

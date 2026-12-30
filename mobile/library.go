@@ -101,6 +101,7 @@ type edition struct {
 	Tied, MigrationHeld, ListeningHeld                              bool
 	Analysis                                                        *job
 	TextProfile                                                     *profile
+	Waveform                                                        string
 }
 
 func (b edition) duration() float64 {
@@ -264,6 +265,7 @@ func (c *Client) walkCatalog() error {
 	c.preview = nil
 	c.stale.Store(false)
 	c.failedPlaces = nil
+	c.waves.retry()
 	c.rejected = nil
 	c.active = nil
 	return nil

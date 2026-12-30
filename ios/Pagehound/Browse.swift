@@ -677,7 +677,8 @@ struct Directory: View {
             if let ch = recent.chapter(recent.resumeTime), ch != recent.Title {
               Text(ch).font(.subheadline)
             }
-            Wave(progress: recent.resumeTime / recent.duration).frame(height: 32)
+            Wave(book: recent, progress: recent.duration > 0 ? recent.resumeTime / recent.duration : 0)
+              .frame(height: 32)
           }
           Text(recent.location).font(.subheadline).monospacedDigit().foregroundStyle(
             palette.spruce)

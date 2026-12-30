@@ -33,7 +33,6 @@ import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import codes.noli.pagehound.Library as app
-import kotlin.math.*
 import kotlinx.coroutines.*
 import mobile.Mobile
 import org.json.JSONArray
@@ -43,69 +42,6 @@ internal fun time(t: Double): String {
     val n = t.toInt().coerceAtLeast(0)
     return (if (n >= 3600) "%d:%02d:%02d".format(n / 3600, n / 60 % 60, n % 60)
     else "%d:%02d".format(n / 60, n % 60))
-}
-
-@Composable
-internal fun Wave(
-    progress: Double,
-    book: Book? = null,
-    preview: (Double?) -> Unit = {},
-    seek: ((Double) -> Unit)? = null,
-) {
-    var drag by remember { mutableStateOf<Float?>(null) }
-    val shade = colors.primary
-    Box(
-        Modifier.fillMaxWidth().height(if (seek == null) 32.dp else 56.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            val count = (size.width / 4.dp.toPx()).toInt().coerceAtLeast(1)
-            for (i in 0 until count) {
-                val x = (i + .5f) * size.width / count
-                val height =
-                    (.11 +
-                            .54 *
-                                abs(sin(i * .18) + .37 * cos(i * .41)) *
-                                (.6 + .4 * abs(sin(i * .76))))
-                        .toFloat() * size.height / 2
-                drawLine(
-                    if (i < (drag?.toDouble() ?: progress) * count) shade
-                    else shade.copy(alpha = .25f),
-                    Offset(x, center.y - height),
-                    Offset(x, center.y + height),
-                    2.dp.toPx(),
-                    StrokeCap.Round,
-                )
-            }
-            if (book != null)
-                for (chapter in book.chapters) {
-                    val x = size.width * (chapter.getDouble("Start") / book.duration).toFloat()
-                    drawLine(
-                        shade,
-                        Offset(x, size.height - 6.dp.toPx()),
-                        Offset(x, size.height),
-                        2.dp.toPx(),
-                    )
-                }
-        }
-        if (seek != null) {
-            Slider(
-                drag ?: progress.toFloat(),
-                {
-                    drag = it
-                    preview(it.toDouble())
-                },
-                Modifier.fillMaxWidth()
-                    .graphicsLayer { alpha = 0f }
-                    .semantics { contentDescription = "Playback position" },
-                onValueChangeFinished = {
-                    drag?.let { seek(it.toDouble()) }
-                    drag = null
-                    preview(null)
-                },
-            )
-        }
-    }
 }
 
 @Composable
@@ -1174,7 +1110,7 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
             val at = scrub?.times(b.duration) ?: app.at
             val chapter = b.chapter(at)
             if (!chapter.isNullOrBlank() && chapter != b.title) Text(chapter)
-            Wave(app.at / b.duration, b, { scrub = it }) { app.service?.seek(it * b.duration) }
+            Wave(b, app.at, { scrub = it }) { app.service?.seek(it * b.duration) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Timestamp(time(at))
                 Timestamp("−" + time(b.duration - at))

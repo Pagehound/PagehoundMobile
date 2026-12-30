@@ -1,45 +1,66 @@
 import Mobile
 import SwiftUI
 
+/// A recording's measured loudness. The player adds chapter marks in their
+/// own strip above the bars, and a line at the exact position.
 struct Wave: View {
   @Environment(\.palette) private var palette
+  @EnvironmentObject private var app: Library
+  let book: Book
   let progress: Double
-  var chapters: [Chapter] = []
-  var duration: Double = 0
+  var player = false
+  @State private var loaded: (key: Key, heights: [Double])?
+  @State private var attempt = 0
+
+  private struct Key: Hashable {
+    let client: ObjectIdentifier?
+    let book, generation: String
+  }
+  private struct Request: Hashable {
+    let key: Key
+    let attempt: Int
+  }
+
   var body: some View {
+    let key = Key(client: app.client.map(ObjectIdentifier.init), book: book.ID, generation: book.Generation)
+    let heights = loaded?.key == key ? loaded?.heights ?? [] : []
     Canvas { context, size in
-      let count = max(1, Int(size.width / 4))
-      for i in 0..<count {
-        let x = (Double(i) + 0.5) * size.width / Double(count)
-        let sample = abs(sin(Double(i) * 0.18) + 0.37 * cos(Double(i) * 0.41))
-        let height =
-          (0.11 + 0.54 * sample * (0.6 + 0.4 * abs(sin(Double(i) * 0.76)))) * size.height / 2
-        var path = Path()
-        path.move(to: CGPoint(x: x, y: size.height / 2 - height))
-        path.addLine(to: CGPoint(x: x, y: size.height / 2 + height))
-        let amount = Double(i) < progress * Double(count) ? 1.0 : 0.25
-        context.stroke(
-          path, with: .color(palette.spruce.opacity(amount)),
-          style: StrokeStyle(lineWidth: 2, lineCap: .round))
-      }
-      if duration > 0 {
-        var last = -12.0
-        for chapter in chapters where chapter.Start > 0 {
-          let x = chapter.Start / duration * size.width
-          if x - last < 8 || x > size.width - 3 { continue }
-          last = x
-          context.fill(
-            Path(ellipseIn: CGRect(x: x - 1.5, y: 1, width: 3, height: 3)),
-            with: .color(palette.ink.opacity(0.55)))
-        }
-        let x = min(size.width - 1, max(1, size.width * progress))
+      let top = player ? 8.0 : 0
+      let area = size.height - top
+      for i in 0..<WaveShape.count {
+        let bar = WaveShape.bar(i, value: heights.isEmpty ? 0 : heights[i], width: size.width, area: area)
+          .offsetBy(dx: 0, dy: top)
         context.fill(
-          Path(
-            roundedRect: CGRect(x: x - 1, y: 6, width: 2, height: size.height - 12), cornerRadius: 1
-          ),
-          with: .color(palette.spruce))
+          Path(roundedRect: bar, cornerRadius: bar.width / 2),
+          with: .color(WaveShape.played(i, progress: progress) ? palette.spruce : palette.ink.opacity(WaveShape.muted)))
       }
-    }.accessibilityHidden(true)
+      guard player else { return }
+      let starts = (book.Chapters ?? []).map(\.Start)
+      for x in WaveShape.marks(starts, duration: book.duration, width: size.width) {
+        context.fill(
+          Path(ellipseIn: CGRect(x: x - 1.5, y: 1, width: 3, height: 3)),
+          with: .color(palette.ink.opacity(0.55)))
+      }
+      let x = min(size.width - 1, max(1, size.width * progress))
+      context.fill(
+        Path(roundedRect: CGRect(x: x - 1, y: top, width: 2, height: area), cornerRadius: 1),
+        with: .color(palette.spruce))
+    }
+    .accessibilityHidden(true)
+    .task(id: Request(key: key, attempt: attempt)) {
+      guard heights.isEmpty, let client = app.client else { return }
+      let text = await Task.detached { client.waveform(book.ID, generation: book.Generation) }.value
+      guard !Task.isCancelled, app.client === client else { return }
+      if client.closed() {
+        app.logout("Your session ended. Sign in again.")
+      } else {
+        let heights = WaveShape.parse(text)
+        if !heights.isEmpty { loaded = (key, heights) }
+      }
+    }
+    // The server can finish measuring while this is on screen. Ask again
+    // after each catalog check, but only until there is something to draw.
+    .onReceive(app.waveChecks) { if heights.isEmpty { attempt += 1 } }
   }
 }
 
@@ -216,7 +237,7 @@ struct PlayerScreen: View {
       }.multilineTextAlignment(.center)
       VStack(spacing: 4) {
         GeometryReader { box in
-          Wave(progress: at / b.duration, chapters: b.Chapters ?? [], duration: b.duration)
+          Wave(book: b, progress: b.duration > 0 ? min(1, max(0, at / b.duration)) : 0, player: true)
             .contentShape(Rectangle())
             .gesture(
               DragGesture(minimumDistance: 0).onChanged {
@@ -226,7 +247,7 @@ struct PlayerScreen: View {
                 if let drag { audio.seek(drag * b.duration) }
                 drag = nil
               })
-        }.frame(height: 56)
+        }.frame(height: 64)
           .accessibilityElement().accessibilityLabel("Playback position").accessibilityValue(
             clock(at)
           )

@@ -874,6 +874,30 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(home.wait(for: \.isSelected, toEqual: true, timeout: 5))
   }
 
+  // The seek control keeps its spoken name, time and steps over the waveform.
+  @MainActor func testWaveformSeeking() {
+    let app = signIn()
+    tap(app.buttons["Bracken"].firstMatch)
+    selectFollow("Keep separate", in: app)
+    tap(app.buttons["Listen"].firstMatch)
+    XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 10))
+    tap(app.buttons["Pause"].firstMatch)
+    let position = app.descendants(matching: .any)["Playback position"].firstMatch
+    XCTAssertTrue(position.waitForExistence(timeout: 5))
+    position.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.6)).tap()
+    XCTAssertTrue(app.staticTexts["Low tide"].firstMatch.waitForExistence(timeout: 3))
+    let time = NSPredicate(format: "value BEGINSWITH '0:5'")
+    expectation(for: time, evaluatedWith: position)
+    waitForExpectations(timeout: 5)
+    capture("Player waveform")
+    position.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.6)).tap()
+    expectation(for: NSPredicate(format: "value BEGINSWITH '0:0'"), evaluatedWith: position)
+    waitForExpectations(timeout: 5)
+    for _ in 0..<2 { tap(app.navigationBars.buttons.firstMatch) }
+    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' left'")).firstMatch.waitForExistence(timeout: 5))
+    capture("Home waveform")
+  }
+
   @MainActor func testPlayerReadingModes() {
     let app = signIn()
     tap(app.buttons["Bracken"].firstMatch)

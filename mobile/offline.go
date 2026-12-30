@@ -482,6 +482,7 @@ func (s *store) refresh(lib *library) error {
 			return storageError
 		}
 	}
+	s.reconcileWaveforms(lib)
 	if lib.PrivateLibrariesV1 {
 		if err := s.reconcilePictures(lib); err != nil {
 			return err
