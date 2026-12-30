@@ -276,7 +276,7 @@ func (c *Client) eraseWaves() error {
 }
 
 // The first release with waveforms kept them inside the store.
-// A file that can't be moved stays there and is tried again next time.
+// A file that can't be moved stays while the store does, and is tried again.
 // Another account's files must go, or the switch can't continue.
 func (s *store) moveWaves(account string) error {
 	old, folder := filepath.Join(s.root, "waveforms"), waveFolder(s.root, account)
