@@ -87,7 +87,7 @@ For the full suite, create a folder named `Probe` in the simulator’s Files app
 
 Both apps check the same input and bar heights as the web player, through the compiled Go client. The test is `SharedWaveformTest` on Android and `WaveformTests` on iOS. The bar sizes in `Waveform.kt` and `Waveform.swift` must stay equal.
 
-To see a waveform arrive during playback, stop the app and delete `PagehoundOffline/waveforms` from its private storage. In the fixture’s `library.sqlite`, set `levels` to null in the `native_waveforms` row for *Bracken*. Start playing it, then put the levels back. The bars should replace the even line within 30 seconds, without moving the playhead.
+To see a waveform arrive during playback, stop the app and delete the `PagehoundOffline.waves-…` folder from its private storage. In the fixture’s `library.sqlite`, set `levels` to null in the `native_waveforms` row for *Bracken*. Start playing it, then put the levels back. The bars should replace the even line within 30 seconds, without moving the playhead.
 
 Servers after 0.1.3 also report waveform progress. To see each state in **Activity** and the player, edit the fixture’s `library.sqlite` while the app is open. A null `levels` with the current time in `tried` is a failure. Zero in `tried` puts the book back in the queue. Set `hours` to `night` or `late` in `server_options`, whichever excludes the current UTC hour, to pause the queue.
 

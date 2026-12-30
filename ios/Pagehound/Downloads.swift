@@ -245,10 +245,6 @@ final class DownloadWorker {
       while !Task.isCancelled && app.client === client {
         if app.recheckAccess(client) { return }
         app.pollAccess(client)
-        if app.shelf?.Download != true {
-          try? await Task.sleep(for: .seconds(2))
-          continue
-        }
         let path = monitor.currentPath
         let wifi =
           path.status == .satisfied && path.usesInterfaceType(.wifi) && !path.isExpensive

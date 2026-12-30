@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,8 +14,10 @@ import (
 const (
 	waveBars  = 96 // the same width in every Pagehound app
 	waveLimit = 2 << 20
-	waveCount = 64 // files kept for recordings that aren't downloaded
 )
+
+// For recordings that aren't downloaded, about 2,000 ten-hour books.
+var waveBudget int64 = 200 << 20
 
 // The server's measured loudness. The same generation and version always
 // has the same levels, so copies in two libraries share one file.
@@ -171,13 +174,12 @@ func (c *Client) Waveform(id, generation string) string {
 	defer c.mu.RUnlock()
 	disk.Lock()
 	defer disk.Unlock()
-	b, s := c.waveOwner(id, generation)
 	switch {
-	case b == nil:
+	case c.waveRow(id, generation) == nil:
 		return "" // access or the recording changed while waiting
-	case s == nil:
+	case !c.ownsWaves():
 		c.waves.hold(generation, shape, always)
-	case s.saveWaveform(&w):
+	case c.saveWave(&w):
 		c.waves.forget(generation)
 	default:
 		// Still draw it, but don't download it again for every view.
@@ -186,14 +188,15 @@ func (c *Client) Waveform(id, generation string) string {
 	return shape
 }
 
-// Call with c.mu and disk held. The store is nil without download permission.
-func (c *Client) waveOwner(id, generation string) (*edition, *store) {
+// Call with c.mu and disk held. An offline login only opens what it saved,
+// and a download store also needs its lease.
+func (c *Client) waveRow(id, generation string) *edition {
 	b, s := c.shelf.find(id), c.cache.Load()
 	if b == nil || b.Kind != "audio" || b.Generation != generation || c.Closed() || c.AccessChanged() ||
 		s != nil && (!s.valid(time.Now().Unix()) || s.local && s.Books[id].Book.Generation != generation) {
-		return nil, nil
+		return nil
 	}
-	return b, s
+	return b
 }
 
 func (c *Client) savedWaveform(id, generation string) (shape, path string) {
@@ -201,15 +204,19 @@ func (c *Client) savedWaveform(id, generation string) (shape, path string) {
 	defer c.mu.RUnlock()
 	disk.Lock()
 	defer disk.Unlock()
-	b, s := c.waveOwner(id, generation)
+	b := c.waveRow(id, generation)
 	if b == nil {
 		return "", ""
 	}
-	if s != nil {
+	if c.ownsWaves() {
 		var w waveform
-		name := s.wavePath(generation)
+		name := c.waveFile(generation)
 		if st, err := os.Stat(name); err == nil && st.Size() <= waveLimit {
 			if data, err := os.ReadFile(name); err == nil && json.Unmarshal(data, &w) == nil && w.valid(generation) {
+				// Books in use outlive ones nobody opened lately.
+				if now := time.Now(); now.Sub(st.ModTime()) > time.Hour {
+					_ = os.Chtimes(name, now, now)
+				}
 				return encode(bars(w.Levels, waveBars)), ""
 			}
 		}
@@ -217,85 +224,192 @@ func (c *Client) savedWaveform(id, generation string) (shape, path string) {
 	return "", b.wavePath()
 }
 
-// A sibling of the saved editions, like artwork. Sign-out, an account
-// switch and lost download permission remove it with everything else.
-func (s *store) waveDir() string { return filepath.Join(s.root, "waveforms") }
-func (s *store) wavePath(generation string) string {
-	return filepath.Join(s.waveDir(), hashName("waveform:"+generation))
+// Waveforms live beside the store, not in it, because an account that can
+// only stream has no store. One client owns the folder at a time. Every
+// function below needs disk held.
+func waveFolder(root, account string) string { return root + ".waves-" + account }
+
+func (c *Client) ownsWaves() bool { return c.waveDir != "" && disk.waves[c.waveRoot] == c }
+func (c *Client) claimWaves(root, account string) {
+	c.waveRoot, c.waveDir = root, waveFolder(root, account)
+	disk.waves[root] = c
+}
+func (c *Client) releaseWaves() {
+	if c.ownsWaves() {
+		delete(disk.waves, c.waveRoot)
+	}
 }
 
-func (s *store) saveWaveform(w *waveform) bool {
+// Remove every account's folder except one. No client can write to them
+// afterwards without a new claim, even if its request is still running.
+func sweepWaves(root, keep string) error {
+	delete(disk.waves, root)
+	files, err := os.ReadDir(filepath.Dir(root))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return storageError
+	}
+	for _, f := range files {
+		path := filepath.Join(filepath.Dir(root), f.Name())
+		if strings.HasPrefix(path, waveFolder(root, "")) && (keep == "" || path != waveFolder(root, keep)) && os.RemoveAll(path) != nil {
+			err = storageError
+		}
+	}
+	return err
+}
+
+// A client that lost the folder to a newer login must not erase its files,
+// even while the session still names the older one.
+func (c *Client) eraseWaves() error {
+	root := c.waveRoot
+	if s := c.sessions; root == "" && s != nil && filepath.IsAbs(s.dir) {
+		root = storeRoot(s.dir)
+	}
+	if owner := disk.waves[root]; root == "" || owner != nil && owner != c {
+		return nil
+	}
+	return sweepWaves(root, "")
+}
+
+// The first release with waveforms kept them inside the store.
+func (s *store) moveWaves(account string) {
+	old := filepath.Join(s.root, "waveforms")
+	if s.Scope == "" || s.account() != account || os.Rename(old, waveFolder(s.root, account)) != nil {
+		_ = os.RemoveAll(old)
+	}
+}
+
+func (c *Client) waveFile(generation string) string {
+	return filepath.Join(c.waveDir, hashName("waveform:"+generation))
+}
+
+func (c *Client) saveWave(w *waveform) bool {
 	data := []byte(encode(w))
-	if !hasRoom(s.root, int64(len(data))) {
+	if !hasRoom(filepath.Dir(c.waveDir), int64(len(data))) {
 		return false
 	}
-	if err := os.Mkdir(s.waveDir(), 0700); err != nil && !os.IsExist(err) {
+	if err := os.Mkdir(c.waveDir, 0700); err != nil && !os.IsExist(err) {
 		return false
 	}
-	tmp := filepath.Join(s.waveDir(), "new")
-	if os.WriteFile(tmp, data, 0600) != nil || os.Rename(tmp, s.wavePath(w.Generation)) != nil {
+	tmp := filepath.Join(c.waveDir, "new")
+	if os.WriteFile(tmp, data, 0600) != nil || os.Rename(tmp, c.waveFile(w.Generation)) != nil {
 		os.Remove(tmp)
 		return false
 	}
-	s.trimWaveforms()
+	c.trimWaves()
 	return true
 }
 
-func (s *store) trimWaveforms() {
+// The files of recordings that aren't downloaded, newest first.
+func (c *Client) looseWaves() (loose []os.FileInfo, total int64) {
 	saved := map[string]bool{}
-	for _, b := range s.Books {
-		saved[filepath.Base(s.wavePath(b.Book.Generation))] = true
+	if s := c.cache.Load(); s != nil {
+		for _, b := range s.Books {
+			saved[filepath.Base(c.waveFile(b.Book.Generation))] = true
+		}
 	}
-	files, _ := os.ReadDir(s.waveDir())
-	var loose []os.FileInfo
+	files, _ := os.ReadDir(c.waveDir)
 	for _, f := range files {
 		if st, err := f.Info(); err == nil && hexDigest.MatchString(f.Name()) && !saved[f.Name()] {
 			loose = append(loose, st)
+			total += st.Size()
 		}
 	}
 	slices.SortFunc(loose, func(a, b os.FileInfo) int { return b.ModTime().Compare(a.ModTime()) })
-	for _, st := range loose[min(waveCount, len(loose)):] {
-		os.Remove(filepath.Join(s.waveDir(), st.Name()))
+	return loose, total
+}
+
+func (c *Client) trimWaves() {
+	if !c.ownsWaves() {
+		return
+	}
+	loose, total := c.looseWaves()
+	for i := len(loose) - 1; i >= 0 && total > waveBudget; i-- {
+		if os.Remove(filepath.Join(c.waveDir, loose[i].Name())) == nil {
+			total -= loose[i].Size()
+		}
 	}
 }
 
-// Called with disk held and the complete catalog. A file that can't be
-// removed is tried again next time. It must never pause the downloads.
-func (s *store) reconcileWaveforms(lib *library) {
-	files, _ := os.ReadDir(s.waveDir())
+// Call with a complete catalog. A file that can't be removed is tried again
+// next time. It must never pause the downloads.
+func (c *Client) reconcileWaves(lib *library) {
+	if !c.ownsWaves() {
+		return
+	}
+	files, _ := os.ReadDir(c.waveDir)
 	if len(files) == 0 {
 		return
 	}
 	keep := map[string]bool{}
 	for i := range lib.Items {
 		if b := &lib.Items[i]; b.Kind == "audio" {
-			keep[filepath.Base(s.wavePath(b.Generation))] = true
+			keep[filepath.Base(c.waveFile(b.Generation))] = true
 		}
 	}
 	for _, f := range files {
 		if f.Name() == "new" || hexDigest.MatchString(f.Name()) && !keep[f.Name()] {
-			os.Remove(filepath.Join(s.waveDir(), f.Name()))
+			os.Remove(filepath.Join(c.waveDir, f.Name()))
 		}
 	}
-	s.trimWaveforms()
+	c.trimWaves()
 }
 
-// One downloaded audiobook that still needs its waveform, because it was
-// saved by an earlier version or before the server had measured it. Call
-// with c.mu and disk held.
-func (c *Client) missingWaveform(s *store) *edition {
-	for id, saved := range s.Books {
-		b := c.shelf.find(id)
-		if b == nil || b.Generation != saved.Book.Generation || b.wavePath() == "" {
-			continue
+// Called by the download worker, one recording at a time.
+func (c *Client) fetchMissingWave(allowed bool) {
+	if !allowed || c.stale.Load() {
+		return
+	}
+	c.mu.RLock()
+	disk.Lock()
+	b := c.missingWave()
+	disk.Unlock()
+	c.mu.RUnlock()
+	if b != nil {
+		c.Waveform(b.ID, b.Generation)
+	}
+}
+
+// Downloads first, because they must work offline. Then the books that Home
+// shows in progress, latest first. Stop before the limit, so the worker never
+// fetches something that saving it would remove. Call with c.mu held too.
+func (c *Client) missingWave() *edition {
+	if !c.ownsWaves() || c.Closed() || c.AccessChanged() {
+		return nil
+	}
+	missing := func(b *edition) bool {
+		if b == nil || b.wavePath() == "" {
+			return false
 		}
-		if _, waiting, _ := c.waves.get(id, b.Generation); waiting {
-			continue
+		if _, waiting, _ := c.waves.get(b.ID, b.Generation); waiting {
+			return false
 		}
-		if _, err := os.Stat(s.wavePath(b.Generation)); err != nil {
-			row := *b
-			return &row
+		_, err := os.Stat(c.waveFile(b.Generation))
+		return err != nil
+	}
+	if s := c.cache.Load(); s != nil {
+		for id, saved := range s.Books {
+			if b := c.shelf.find(id); b != nil && b.Generation == saved.Book.Generation && missing(b) {
+				row := *b
+				return &row
+			}
 		}
 	}
-	return nil
+	var next *edition
+	for i := range c.shelf.Items {
+		b := &c.shelf.Items[i]
+		if !b.Place.Finished && b.Place.Seconds > 0 && (next == nil || b.Place.Updated > next.Place.Updated) && missing(b) {
+			next = b
+		}
+	}
+	if next == nil {
+		return nil
+	}
+	if _, total := c.looseWaves(); total > waveBudget/10*9 {
+		return nil
+	}
+	row := *next
+	return &row
 }

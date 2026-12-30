@@ -8,7 +8,7 @@ Pagehound Mobile lets you read and listen to books from your Pagehound server on
 
 The app saves your server address, account identifiers and session tokens to keep you signed in. Android encrypts this record with a Keystore key. iPhone and iPad use a device-only Keychain entry. The app doesn’t save passwords.
 
-The full catalog stays in memory. Downloads include covers and book details such as titles, authors, descriptions and narrators. The app keeps these files, Read Along timing, download settings and saved places in private storage excluded from backups. With download permission, the apps also cache the waveforms of audiobooks you open, and iPhone and iPad cache covers and author photos as you browse.
+The full catalog stays in memory. Downloads include covers and book details such as titles, authors, descriptions and narrators. The app keeps these files, Read Along timing, download settings and saved places in private storage excluded from backups. The apps also save the waveforms of audiobooks you open or have in progress, even if your account can only stream. With download permission, iPhone and iPad cache covers and author photos as you browse.
 
 By default, the app downloads EPUBs when permitted and streams audiobooks. Automatic downloads run while the app is open and idle on unmetered Wi-Fi. The app automatically saves Read Along timing once both editions are on the device and it’s charging. Change these defaults in **Account → Downloads**.
 
@@ -38,7 +38,7 @@ The server receives files you upload, including their names and sizes. Interrupt
 
 Choose **Remove** in a book’s downloads to delete a local copy. Seven days after the server last verified your account, the app locks downloads but leaves the files on your device.
 
-**Sync before signing out.** Signing out clears the saved login, downloads, cached artwork and waveforms, and unsynced places. Switching accounts or losing download permission also clears downloads and unsynced places once the app confirms the change. If the app can’t reach your server at sign-out, the session there can remain active until revoked or expired.
+**Sync before signing out.** Signing out clears the saved login, downloads, cached artwork and waveforms, and unsynced places. Switching accounts also clears downloads, waveforms and unsynced places once the app confirms the change. Losing download permission clears downloads and unsynced places, but keeps waveforms while you can still stream. If the app can’t reach your server at sign-out, the session there can remain active until revoked or expired.
 
 Sign out before deleting the app. A Keychain entry can remain on iPhone or iPad after deletion. A new installation ignores it.
 
