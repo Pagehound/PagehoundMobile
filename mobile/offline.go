@@ -333,8 +333,10 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 		return c.pauseLoginStorage(&store{root: root})
 	}
 	c.recovery.Store(nil)
-	if prepared {
-		s.moveWaves(account)
+	if prepared || s.account() != account {
+		if err := s.moveWaves(account); err != nil {
+			return err
+		}
 	}
 	if !c.shelf.Download || s.account() != account {
 		if s.holdPlaces() != nil || s.purge() != nil {
@@ -632,7 +634,7 @@ func OpenDownloads(dir string) (*Client, error) {
 	c.cache.Store(s)
 	// This is only the list of downloads. Never clean up against it.
 	c.attachWaves(s.root)
-	s.moveWaves(s.account())
+	_ = s.moveWaves(s.account()) // always its own
 	c.claimWaves(s.root, s.account())
 	return c, nil
 }

@@ -307,13 +307,11 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 				s.retry = time.Now().Add(30 * time.Second)
 			}
 			s.current = nil
+			c.waveFull = false // a downloaded one no longer counts
 			disk.Unlock()
 			if err == nil && t.key == t.b.ID && t.b.Kind == "audio" {
 				// Storage may have been full when this was last opened.
 				c.waves.forget(t.b.Generation)
-				disk.Lock()
-				c.waveFull = false // this one no longer counts
-				disk.Unlock()
 				c.Waveform(t.b.ID, t.b.Generation)
 			}
 			return err == nil

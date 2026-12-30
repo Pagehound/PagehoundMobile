@@ -792,6 +792,10 @@ func TestAccountSwitchAndWaveforms(t *testing.T) {
 		root := storeRoot(dir)
 		os.MkdirAll(filepath.Join(root, "waveforms"), 0700)
 		os.WriteFile(filepath.Join(root, "index"), []byte("{"), 0600)
+		foreign := waveFolder(root, strings.Repeat("b", 64))
+		if os.Mkdir(foreign, 0700) != nil || os.WriteFile(filepath.Join(foreign, "file"), nil, 0600) != nil || waveFolders(t, dir) != 1 {
+			t.Fatal("setup")
+		}
 		e := waveClient(t, "", serveWave)
 		e.login.UserID = broken
 		if broken == "unprepared" {
@@ -822,16 +826,24 @@ func TestSwitchStopsWhenWaveformsCannotBeRemoved(t *testing.T) {
 	if err := d.EnableDownloads(dir); err != storageError || d.ownsWaves() {
 		t.Fatal("shared a device with another account's files", err)
 	}
-	// The same for the old folder when a damaged index hides its account.
-	dir = t.TempDir()
-	old := filepath.Join(storeRoot(dir), "waveforms")
-	if os.MkdirAll(old, 0700) != nil || os.WriteFile(filepath.Join(old, "file"), nil, 0600) != nil ||
-		os.WriteFile(filepath.Join(storeRoot(dir), "index"), []byte("{"), 0600) != nil || os.Chmod(old, 0500) != nil {
-		t.Fatal("setup")
-	}
-	defer os.Chmod(old, 0700)
-	if err := waveClient(t, "", serveWave).EnableDownloads(dir); err != storageError {
-		t.Fatal("left files of an unknown account", err)
+	// The same for the old folder, whether the index names another account or
+	// is damaged and names nobody.
+	for _, index := range []string{"another account", "damaged"} {
+		dir := t.TempDir()
+		waveClient(t, dir, serveWave).Disconnect()
+		old := filepath.Join(storeRoot(dir), "waveforms")
+		if os.Mkdir(old, 0700) != nil || os.WriteFile(filepath.Join(old, "file"), nil, 0600) != nil ||
+			index == "damaged" && os.WriteFile(filepath.Join(storeRoot(dir), "index"), []byte("{"), 0600) != nil || os.Chmod(old, 0500) != nil {
+			t.Fatal("setup")
+		}
+		defer os.Chmod(old, 0700)
+		for _, prepared := range []bool{true, false} {
+			e := waveClient(t, "", serveWave)
+			e.login.UserID = "third"
+			if err := e.enableDownloads(dir, prepared); err != storageError || e.ownsWaves() {
+				t.Fatal("left files of another account", index, prepared, err)
+			}
+		}
 	}
 }
 

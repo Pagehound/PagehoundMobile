@@ -277,14 +277,17 @@ func (c *Client) eraseWaves() error {
 
 // The first release with waveforms kept them inside the store.
 // A file that can't be moved stays there and is tried again next time.
-func (s *store) moveWaves(account string) {
+// Another account's files must go, or the switch can't continue.
+func (s *store) moveWaves(account string) error {
 	old, folder := filepath.Join(s.root, "waveforms"), waveFolder(s.root, account)
 	if s.Scope == "" || s.account() != account {
-		_ = os.RemoveAll(old)
-		return
+		if os.RemoveAll(old) != nil {
+			return storageError
+		}
+		return nil
 	}
 	if os.Rename(old, folder) == nil {
-		return
+		return nil
 	}
 	files, _ := os.ReadDir(old)
 	for _, f := range files {
@@ -292,7 +295,9 @@ func (s *store) moveWaves(account string) {
 			_ = os.Rename(filepath.Join(old, f.Name()), filepath.Join(folder, f.Name()))
 		}
 	}
+	_ = os.Remove(filepath.Join(old, "new"))
 	_ = os.Remove(old)
+	return nil
 }
 
 func (c *Client) waveFile(generation string) string {
