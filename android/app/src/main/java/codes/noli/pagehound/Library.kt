@@ -209,6 +209,9 @@ internal object Library {
         private set
 
     var artRevision by mutableIntStateOf(0)
+    // Read only by a waveform that has nothing to draw yet.
+    var waveChecks by mutableIntStateOf(0)
+        private set
     var appearance by mutableStateOf(Appearance())
     var shelf by mutableStateOf<Shelf?>(null)
     var error by mutableStateOf("")
@@ -702,6 +705,7 @@ internal object Library {
             discard = blocked,
             done = {
                 artRevision++
+                waveChecks++
                 appearance.refresh()
                 readPreferences()
             },
@@ -851,7 +855,10 @@ internal object Library {
                 val audio = current
                 withContext(Dispatchers.IO) { c.checkLibraryAccessFor(reading, audio) }
                 if (client === c && c.closed()) logout("Your session ended. Sign in again.")
-                else checkAccess(c)
+                else {
+                    checkAccess(c)
+                    waveChecks++
+                }
             }
         }
     }

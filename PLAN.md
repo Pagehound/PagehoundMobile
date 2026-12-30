@@ -30,7 +30,7 @@ Use the final theme overrides and published screenshots in Pagehound 16ad84a. Pa
       next paragraph                waveform seek
       [audio when following]        speed   -15   play   +15   mark
 
-Design critique: remove generic dashboard tiles, decorative badges and repeated format labels. Lead with one real in-progress edition and pair its two actions. Use the site's waveform silhouette as an interactive time scale (no local audio analysis), subdued end times, cover geometry by edition and a single optional gutter mark beside the narrated paragraph. Cap reading measure on tablets. Review rendered screens with the unslop-ui checklist including narrow, dark, loading, empty and larger layouts where available.
+Design critique: remove generic dashboard tiles, decorative badges and repeated format labels. Lead with one real in-progress edition and pair its two actions. Use the server's measured waveform as an interactive time scale (no local audio analysis), subdued end times, cover geometry by edition and a single optional gutter mark beside the narrated paragraph. Cap reading measure on tablets. Review rendered screens with the unslop-ui checklist including narrow, dark, loading, empty and larger layouts where available.
 
 ## Contract and behavior
 

@@ -234,9 +234,16 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 			return false
 		}
 		t := s.next(&c.shelf)
+		var quiet *edition
+		if t == nil && wifi && idle {
+			quiet = c.missingWaveform(s)
+		}
 		c.mu.RUnlock()
 		if t == nil {
 			disk.Unlock()
+			if quiet != nil {
+				c.Waveform(quiet.ID, quiet.Generation)
+			}
 			return false
 		}
 		if t.done == 0 && !s.roomForBook(s.remaining(t)) {
@@ -301,6 +308,9 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 			}
 			s.current = nil
 			disk.Unlock()
+			if err == nil && t.key == t.b.ID && t.b.Kind == "audio" {
+				c.Waveform(t.b.ID, t.b.Generation)
+			}
 			return err == nil
 		}
 		disk.Unlock()

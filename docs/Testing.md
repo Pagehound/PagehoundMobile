@@ -18,7 +18,7 @@ python3 scripts/fixture.py /absolute/path/to/pagehound-server --library
 
 The script starts a temporary HTTPS server at `127.0.0.1:29432` and prints its working directory. The sample account is `reader` with password `synthetic-fixture`. Press Ctrl-C when finished to stop the server and remove its temporary state.
 
-The expanded library has 14 EPUBs, two silent audiobooks, author profiles, series, shelves and a stream-only guest. The two-track recording of *Bracken* has Read Along timing data. Omit `--library` for the smaller three-EPUB library when testing basic playback. Use the expanded library for browsing and the commands below.
+The expanded library has 14 EPUBs, two audiobooks, author profiles, series, shelves and a stream-only guest. The two-track recording of *Bracken* is a hum that rises and falls, so it has a waveform on Pagehound Server 0.1.3 and later. *Signals* is silent and shows an even line. *Bracken* also has Read Along timing data. Omit `--library` for the smaller three-EPUB library when testing basic playback. Use the expanded library for browsing and the commands below.
 
 ## Check the server connection
 
@@ -71,6 +71,8 @@ xcodebuild -project ios/Pagehound.xcodeproj -scheme Pagehound \
   -destination "platform=iOS Simulator,id=$SIM" -derivedDataPath build/sim \
   -parallel-testing-enabled NO -collect-test-diagnostics never \
   -only-testing:FlowTests/ArtworkTests \
+  -only-testing:FlowTests/WaveformTests \
+  -only-testing:FlowTests/FlowTests/testWaveformSeeking \
   -only-testing:FlowTests/FlowTests/testNavigationAndBookOptions \
   -only-testing:FlowTests/FlowTests/testPlayerReadingModes \
   -only-testing:FlowTests/FlowTests/testLibrary \
@@ -80,6 +82,12 @@ xcodebuild -project ios/Pagehound.xcodeproj -scheme Pagehound \
 ```
 
 For the full suite, create a folder named `Probe` in the simulator’s Files app. Put a new test EPUB named `Paperboat.epub` and a test JPEG named `Sunlight.jpg` in it. The EPUB must be distinct from those on the server. Remove the `-only-testing` options and leave `test` at the end of the command. The picker tests cancel at the server preview. Delete the dedicated simulator when you finish.
+
+## Waveforms
+
+Both apps check the same input and bar heights as the web player, through the compiled Go client. The test is `SharedWaveformTest` on Android and `WaveformTests` on iOS. The bar sizes in `Waveform.kt` and `Waveform.swift` must stay equal.
+
+To see a waveform arrive during playback, stop the app and delete `PagehoundOffline/waveforms` from its private storage. In the fixture’s `library.sqlite`, set `levels` to null in the `native_waveforms` row for *Bracken*. Start playing it, then put the levels back. The bars should replace the even line within 30 seconds, without moving the playhead.
 
 ## Changing window size
 

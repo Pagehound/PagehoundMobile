@@ -635,7 +635,7 @@ private fun Lead(s: Shelf, b: Book, row: JSONObject, wide: Boolean) {
             Hint(b.author)
             if (a != null && row.optString("RecentID") == a.id) {
                 a.chapter(a.seconds)?.takeIf { it != a.title }?.let { Hint(it) }
-                Wave((a.seconds / a.duration).coerceIn(0.0, 1.0))
+                Wave(a, a.seconds)
                 Hint(time(a.duration - a.seconds) + " left")
             } else
                 Hint(
