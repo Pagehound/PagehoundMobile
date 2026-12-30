@@ -272,11 +272,12 @@ func (c *Client) Activity(reading, playing string) (string, error) {
 	if !clear {
 		return "", nil
 	}
+	paths := c.WavePaths()
 	jobs, w, err := c.fetchActivity()
 	if err != nil {
 		return "", err
 	}
-	v := activityView{Entries: []activityEntry{}}
+	v := activityView{Entries: []activityEntry{}, Paths: paths}
 	if w == nil {
 		for _, j := range jobs {
 			key := j.ID
@@ -416,18 +417,20 @@ func (c *Client) WaveformNote(id, generation, reading, playing string) (string, 
 		}
 		return nil
 	}
+	// Every answer carries the count. Without it the apps would see an
+	// arrival each time and ask again at once.
+	paths := c.WavePaths()
 	b := row()
 	if b == nil || c.Offline() {
-		return encode(waveNote{}), nil
+		return encode(waveNote{Paths: paths}), nil
 	}
 	if b.wavePath() != "" {
-		return encode(waveNote{Ready: true}), nil
+		return encode(waveNote{Ready: true, Paths: paths}), nil
 	}
 	retries, clear := c.retryRound()
 	if !clear {
 		return "", overtaken
 	}
-	paths := c.WavePaths()
 	_, w, err := c.fetchActivity()
 	if err != nil {
 		return "", err
@@ -453,10 +456,10 @@ func (c *Client) WaveformNote(id, generation, reading, playing string) (string, 
 			return "", denied
 		}
 		if b = row(); b == nil {
-			return encode(waveNote{}), nil
+			return encode(waveNote{Paths: paths}), nil
 		}
 		if b.wavePath() != "" {
-			return encode(waveNote{Ready: true}), nil
+			return encode(waveNote{Ready: true, Paths: paths}), nil
 		}
 		n.Poll = w.moving()
 		if w.Waiting > 0 && known || slices.Contains(w.Retrying, id) {

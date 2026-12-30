@@ -199,7 +199,7 @@ func noteOf(t *testing.T, c *Client) waveNote {
 	t.Helper()
 	raw, err := c.WaveformNote("a", "genA", "", "a")
 	var n waveNote
-	if err != nil || json.Unmarshal([]byte(raw), &n) != nil || !n.Ready && n.Paths != c.WavePaths() {
+	if err != nil || json.Unmarshal([]byte(raw), &n) != nil || n.Paths != c.WavePaths() {
 		t.Fatal(raw, err)
 	}
 	n.Paths = 0
@@ -441,6 +441,30 @@ func TestOldActivityAfterRetry(t *testing.T) {
 					t.Fatal(n)
 				}
 			})
+		}
+	}
+}
+
+// The apps refresh at once when the count differs from the answer's. Every
+// kind of answer needs it, or they would never stop asking.
+func TestAnswersCarryThePathCount(t *testing.T) {
+	for name, reply := range map[string]*Reply{
+		"older server":   {Code: 200, Data: []byte(`{` + statusJobs + `}`)},
+		"no activity":    {Code: 404},
+		"current server": {Code: 200, Data: []byte(`{"jobs":[],"waveforms":{"ready":2,"total":7,"waiting":5}}`)},
+	} {
+		c := statusClient(t, func(string, string) (*Reply, error) { return reply, nil })
+		c.wavePaths.Store(3)
+		if v := viewOf(t, c); v.Paths != 3 {
+			t.Fatal(name, v)
+		}
+		noteOf(t, c)
+		for _, generation := range []string{"genA", "replaced"} {
+			raw, err := c.WaveformNote("a", generation, "", "a")
+			var n waveNote
+			if err != nil || json.Unmarshal([]byte(raw), &n) != nil || n.Paths != 3 {
+				t.Fatal(name, generation, raw, err)
+			}
 		}
 	}
 }
