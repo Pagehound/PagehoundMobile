@@ -22,8 +22,9 @@ import (
 var disk = struct {
 	sync.Mutex
 	owners map[string]*store
-	waves  map[string]*Client // whose waveforms are in the folder beside a store
-}{owners: map[string]*store{}, waves: map[string]*Client{}}
+	waves  map[string]*Client // who may use the waveforms beside a store
+	logins map[string]int     // the newest login that attached to it
+}{owners: map[string]*store{}, waves: map[string]*Client{}, logins: map[string]int{}}
 var locked = errors.New("Connect to Pagehound to renew offline access.")
 var storageError = errors.New("Couldn’t save on this device. Check available storage.")
 var onlineOnly = errors.New("Sign in to Pagehound to use this feature.")
@@ -319,12 +320,16 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 		return denied
 	}
 	root := storeRoot(dir)
+	c.attachWaves(root)
 	if sweepWaves(root, account) != nil {
 		return storageError
 	}
 	s, err := readStore(dir)
 	if err != nil {
-		_ = os.RemoveAll(filepath.Join(root, "waveforms"))
+		// Nobody can tell whose these are.
+		if os.RemoveAll(filepath.Join(root, "waveforms")) != nil {
+			return storageError
+		}
 		return c.pauseLoginStorage(&store{root: root})
 	}
 	c.recovery.Store(nil)
@@ -626,6 +631,7 @@ func OpenDownloads(dir string) (*Client, error) {
 	c := &Client{ctx: ctx, stop: stop, http: &http.Client{}, shelf: lib, timeline: 1}
 	c.cache.Store(s)
 	// This is only the list of downloads. Never clean up against it.
+	c.attachWaves(s.root)
 	s.moveWaves(s.account())
 	c.claimWaves(s.root, s.account())
 	return c, nil

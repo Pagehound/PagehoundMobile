@@ -82,6 +82,8 @@ type Client struct {
 	waveRetries         atomic.Int64 // odd while a retry is on its way
 	retrying            sync.Mutex   // one waveform retry at a time
 	waveRoot, waveDir   string       // guarded by disk, valid while disk.waves names this client
+	waveLogin           int          // guarded by disk, this client's number in disk.logins
+	waveFull            bool         // guarded by disk, no room for background fetches
 	work                sync.Mutex   // one background transfer at a time
 }
 

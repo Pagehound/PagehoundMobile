@@ -230,8 +230,15 @@ func (c *Client) savedWaveform(id, generation string) (shape, path string) {
 func waveFolder(root, account string) string { return root + ".waves-" + account }
 
 func (c *Client) ownsWaves() bool { return c.waveDir != "" && disk.waves[c.waveRoot] == c }
+
+// Number the logins. Only the newest one may erase the files, even after it
+// gave up the folder or never had working storage.
+func (c *Client) attachWaves(root string) {
+	disk.logins[root]++
+	c.waveRoot, c.waveLogin = root, disk.logins[root]
+}
 func (c *Client) claimWaves(root, account string) {
-	c.waveRoot, c.waveDir = root, waveFolder(root, account)
+	c.waveDir, c.waveFull = waveFolder(root, account), false
 	disk.waves[root] = c
 }
 func (c *Client) releaseWaves() {
@@ -260,25 +267,32 @@ func sweepWaves(root, keep string) error {
 	return err
 }
 
-// A client that lost the folder to a newer login must not erase its files,
-// even while the session still names the older one.
+// The session can still name an older login for a moment after a switch.
 func (c *Client) eraseWaves() error {
-	root := c.waveRoot
-	if s := c.sessions; root == "" && s != nil && filepath.IsAbs(s.dir) {
-		root = storeRoot(s.dir)
-	}
-	if owner := disk.waves[root]; root == "" || owner != nil && owner != c {
+	if c.waveRoot == "" || c.waveLogin != disk.logins[c.waveRoot] {
 		return nil
 	}
-	return sweepWaves(root, "")
+	return sweepWaves(c.waveRoot, "")
 }
 
 // The first release with waveforms kept them inside the store.
+// A file that can't be moved stays there and is tried again next time.
 func (s *store) moveWaves(account string) {
-	old := filepath.Join(s.root, "waveforms")
-	if s.Scope == "" || s.account() != account || os.Rename(old, waveFolder(s.root, account)) != nil {
+	old, folder := filepath.Join(s.root, "waveforms"), waveFolder(s.root, account)
+	if s.Scope == "" || s.account() != account {
 		_ = os.RemoveAll(old)
+		return
 	}
+	if os.Rename(old, folder) == nil {
+		return
+	}
+	files, _ := os.ReadDir(old)
+	for _, f := range files {
+		if hexDigest.MatchString(f.Name()) {
+			_ = os.Rename(filepath.Join(old, f.Name()), filepath.Join(folder, f.Name()))
+		}
+	}
+	_ = os.Remove(old)
 }
 
 func (c *Client) waveFile(generation string) string {
@@ -312,7 +326,10 @@ func (c *Client) looseWaves() (loose []os.FileInfo, total int64) {
 	}
 	files, _ := os.ReadDir(c.waveDir)
 	for _, f := range files {
-		if st, err := f.Info(); err == nil && hexDigest.MatchString(f.Name()) && !saved[f.Name()] {
+		if !hexDigest.MatchString(f.Name()) || saved[f.Name()] {
+			continue
+		}
+		if st, err := f.Info(); err == nil {
 			loose = append(loose, st)
 			total += st.Size()
 		}
@@ -325,6 +342,7 @@ func (c *Client) trimWaves() {
 	if !c.ownsWaves() {
 		return
 	}
+	c.waveFull = false
 	loose, total := c.looseWaves()
 	for i := len(loose) - 1; i >= 0 && total > waveBudget; i-- {
 		if os.Remove(filepath.Join(c.waveDir, loose[i].Name())) == nil {
@@ -339,6 +357,7 @@ func (c *Client) reconcileWaves(lib *library) {
 	if !c.ownsWaves() {
 		return
 	}
+	c.waveFull = false
 	files, _ := os.ReadDir(c.waveDir)
 	if len(files) == 0 {
 		return
@@ -376,7 +395,7 @@ func (c *Client) fetchMissingWave(allowed bool) {
 // shows in progress, latest first. Stop before the limit, so the worker never
 // fetches something that saving it would remove. Call with c.mu held too.
 func (c *Client) missingWave() *edition {
-	if !c.ownsWaves() || c.Closed() || c.AccessChanged() {
+	if !c.ownsWaves() || c.Closed() || c.AccessChanged() || !hasRoom(filepath.Dir(c.waveDir), waveLimit) {
 		return nil
 	}
 	missing := func(b *edition) bool {
@@ -397,6 +416,11 @@ func (c *Client) missingWave() *edition {
 			}
 		}
 	}
+	// Measuring takes a while, so remember that it was full until something
+	// changes in the folder.
+	if c.waveFull {
+		return nil
+	}
 	var next *edition
 	for i := range c.shelf.Items {
 		b := &c.shelf.Items[i]
@@ -408,6 +432,7 @@ func (c *Client) missingWave() *edition {
 		return nil
 	}
 	if _, total := c.looseWaves(); total > waveBudget/10*9 {
+		c.waveFull = true
 		return nil
 	}
 	row := *next

@@ -8,7 +8,7 @@ Pagehound Mobile lets you read and listen to books from your Pagehound server on
 
 The app saves your server address, account identifiers and session tokens to keep you signed in. Android encrypts this record with a Keystore key. iPhone and iPad use a device-only Keychain entry. The app doesn’t save passwords.
 
-The full catalog stays in memory. Downloads include covers and book details such as titles, authors, descriptions and narrators. The app keeps these files, Read Along timing, download settings and saved places in private storage excluded from backups. The apps also save the waveforms of audiobooks you open or have in progress, even if your account can only stream. With download permission, iPhone and iPad cache covers and author photos as you browse.
+The full catalog stays in memory. Downloads include covers and book details such as titles, authors, descriptions and narrators. The app keeps these files, Read Along timing, download settings and saved places in private storage excluded from backups. The apps also save the waveforms of audiobooks you open or have in progress, even if your account can only stream. They fetch the ones in progress on unmetered Wi-Fi while idle. With download permission, iPhone and iPad cache covers and author photos as you browse.
 
 By default, the app downloads EPUBs when permitted and streams audiobooks. Automatic downloads run while the app is open and idle on unmetered Wi-Fi. The app automatically saves Read Along timing once both editions are on the device and it’s charging. Change these defaults in **Account → Downloads**.
 

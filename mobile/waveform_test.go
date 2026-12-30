@@ -730,6 +730,20 @@ func TestSignOutLeavesNoWaveforms(t *testing.T) {
 	if sessions.Forget() != nil || sessions.RemoveDownloads() != nil || waveFolders(t, dir) != 0 {
 		t.Fatal("kept files of an unknown account")
 	}
+	// Storage that paused at sign-in keeps the folder. Signing out clears it.
+	c = waveClient(t, dir, serveWave)
+	if !shaped(c.Waveform("a", "genA")) {
+		t.Fatal("setup")
+	}
+	c.Disconnect()
+	if os.WriteFile(filepath.Join(storeRoot(dir), "index"), []byte("{"), 0600) != nil {
+		t.Fatal("setup")
+	}
+	c = waveClient(t, "", serveWave)
+	c.EnableDownloads(dir)
+	if !c.StoragePaused() || waveFolders(t, dir) != 1 || c.EraseDownloads() != nil || waveFolders(t, dir) != 0 {
+		t.Fatal("paused storage kept waveforms after sign-out")
+	}
 	// Without a session at all.
 	c = streaming(t, dir, serveWave)
 	if !shaped(c.Waveform("a", "genA")) || c.EraseDownloads() != nil || waveFolders(t, dir) != 0 {
@@ -765,6 +779,14 @@ func TestAccountSwitchAndWaveforms(t *testing.T) {
 	if _, err := os.Stat(d.waveFile("genA")); err != nil || !d.ownsWaves() || waveFolders(t, dir) != 1 {
 		t.Fatal("an old login touched the new one", err)
 	}
+	// Not even once the new one has let go of the folder.
+	d.Disconnect()
+	if c.EraseDownloads() != nil || waveFolders(t, dir) != 1 {
+		t.Fatal("erased files of a newer login")
+	}
+	if d.EraseDownloads() != nil || waveFolders(t, dir) != 0 {
+		t.Fatal("the newest login can still erase")
+	}
 	// Unprepared or damaged storage still removes the other account.
 	for _, broken := range []string{"unprepared", "damaged"} {
 		root := storeRoot(dir)
@@ -799,6 +821,43 @@ func TestSwitchStopsWhenWaveformsCannotBeRemoved(t *testing.T) {
 	d.login.UserID, d.shelf.Download = "second", false
 	if err := d.EnableDownloads(dir); err != storageError || d.ownsWaves() {
 		t.Fatal("shared a device with another account's files", err)
+	}
+	// The same for the old folder when a damaged index hides its account.
+	dir = t.TempDir()
+	old := filepath.Join(storeRoot(dir), "waveforms")
+	if os.MkdirAll(old, 0700) != nil || os.WriteFile(filepath.Join(old, "file"), nil, 0600) != nil ||
+		os.WriteFile(filepath.Join(storeRoot(dir), "index"), []byte("{"), 0600) != nil || os.Chmod(old, 0500) != nil {
+		t.Fatal("setup")
+	}
+	defer os.Chmod(old, 0700)
+	if err := waveClient(t, "", serveWave).EnableDownloads(dir); err != storageError {
+		t.Fatal("left files of an unknown account", err)
+	}
+}
+
+func TestMoveKeepsWhatItCannotMove(t *testing.T) {
+	dir := t.TempDir()
+	c := waveClient(t, dir, serveWave)
+	keep(t, c, "a")
+	if !shaped(c.Waveform("a", "genA")) {
+		t.Fatal("setup")
+	}
+	folder, old := c.waveDir, filepath.Join(storeRoot(dir), "waveforms")
+	name := filepath.Base(c.waveFile("genA"))
+	c.Disconnect()
+	// The new folder already has another file, and the old one has ours.
+	other := filepath.Join(folder, strings.Repeat("a", 64))
+	if os.Mkdir(old, 0700) != nil || os.Rename(filepath.Join(folder, name), filepath.Join(old, name)) != nil || os.WriteFile(other, nil, 0600) != nil {
+		t.Fatal("setup")
+	}
+	saved, err := OpenDownloads(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Close()
+	_, gone := os.Stat(old)
+	if _, err := os.Stat(other); err != nil || gone == nil || !shaped(saved.Waveform("a", "genA")) {
+		t.Fatal("lost a waveform while moving", err)
 	}
 }
 
@@ -897,8 +956,13 @@ func TestPausedStorageAndOfflineListKeepWaveforms(t *testing.T) {
 	disk.Lock()
 	c.pauseStorage(c.cache.Load())
 	disk.Unlock()
-	if !shaped(c.Waveform("a", "genA")) || c.ownsWaves() {
+	c.shelf.find("a").Generation = "genC"
+	c.transport = fixture(func(string, string, string, string, string) (*Reply, error) { return waveReply("genC") })
+	if !shaped(c.Waveform("a", "genC")) || c.ownsWaves() {
 		t.Fatal("paused storage")
+	}
+	if files, _ := os.ReadDir(folder); len(files) != 1 {
+		t.Fatal("wrote while paused", len(files))
 	}
 	if _, err := os.Stat(filepath.Join(folder, hashName("waveform:genA"))); err != nil {
 		t.Fatal("removed while paused", err)
