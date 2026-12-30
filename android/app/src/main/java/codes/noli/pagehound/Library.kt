@@ -212,6 +212,8 @@ internal object Library {
     // Read only by a waveform that has nothing to draw yet.
     var waveChecks by mutableIntStateOf(0)
         private set
+
+    fun drawWaves() { waveChecks++ }
     var appearance by mutableStateOf(Appearance())
     var shelf by mutableStateOf<Shelf?>(null)
     var error by mutableStateOf("")
@@ -1168,7 +1170,7 @@ internal object Library {
     fun analyze(book: Book, action: String, done: () -> Unit = {}) {
         if (!book.sameEdition(shelf?.books?.get(book.id))) return
         val job = book.job
-        perform(write = true, editions = listOf(book.id), done = done, reconcileOnFailure = true) {
+        perform(write = true, editions = listOf(book.id), done = done, failed = done, reconcileOnFailure = true) {
             it.analysisAction(book.id, action, job?.optString("ID").orEmpty(), job?.optLong("Revision") ?: 0)
         }
     }

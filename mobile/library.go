@@ -266,6 +266,7 @@ func (c *Client) walkCatalog() error {
 	c.stale.Store(false)
 	c.failedPlaces = nil
 	c.waves.retry()
+	c.waveCheck = nil
 	c.rejected = nil
 	c.active = nil
 	return nil

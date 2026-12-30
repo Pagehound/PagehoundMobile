@@ -434,7 +434,11 @@ final class Library: ObservableObject {
   @Published var appearance = Appearance()
   // Resigning active for a system overlay is not a trip to the background.
   private var foregroundScenes = Set<String>()
-  private var activeScenes = Set<String>()
+  private var activeScenes = Set<String>() {
+    didSet { if inFront == activeScenes.isEmpty { inFront.toggle() } }
+  }
+  // UIKit owns the windows, so SwiftUI's scenePhase stays inactive here.
+  @Published private(set) var inFront = false
   private var appearanceTimer: Timer?
   let audio = Audio()
   private let worker = DownloadWorker()
@@ -815,6 +819,13 @@ final class Library: ObservableObject {
     }
   }
 
+  var readingItem: String {
+    path.reversed().compactMap { route -> String? in
+      if case .reader(let id, _, _, _, _) = route { return id }
+      return nil
+    }.first ?? ""
+  }
+
   // The playback clock also drives this check when the phone is locked.
   func pollAccess(_ c: MobileClient) {
     guard client === c, !busy, grant == nil, checkingClient == nil,
@@ -823,10 +834,7 @@ final class Library: ObservableObject {
     checkingClient = c
     nextAccessCheck = .now + .seconds(30)
     let playing = audio.current
-    let reading = path.reversed().compactMap { route -> String? in
-      if case .reader(let id, _, _, _, _) = route { return id }
-      return nil
-    }.first ?? ""
+    let reading = readingItem
     DispatchQueue.global(qos: .utility).async {
       c.checkLibraryAccess(for: reading, playing: playing)
       DispatchQueue.main.async {
@@ -1205,7 +1213,7 @@ final class Library: ObservableObject {
 
   func edit(
     _ b: Book, _ kind: String, _ value: String = "", time: Double = 0,
-    spine: Int = 0, paragraph: Int = 0, companion: Book? = nil
+    spine: Int = 0, paragraph: Int = 0, companion: Book? = nil, done: @escaping () -> Void = {}
   ) {
     let pairing = kind == "join" || kind == "separate"
     if pairing || ["analysis", "follow", "rating", "place", "bookmark"].contains(kind) {
@@ -1229,6 +1237,7 @@ final class Library: ObservableObject {
         if kind == "place", self.unsaved[b.id] != nil, self.client?.failedPlace(b.id) == false {
           self.unsaved[b.id] = nil
         }
+        done()
       },
       failed: {
         if kind == "place" && value != "consent" {
@@ -1236,6 +1245,7 @@ final class Library: ObservableObject {
             b.audio
             ? "Unsaved time " + clock(time) : "Unsaved section \(spine+1), paragraph \(paragraph+1)"
         }
+        done()
       }
     ) {
       if kind == "analysis" {

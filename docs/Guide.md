@@ -24,7 +24,7 @@ Open a title and tap the book to read or the headphones to listen. Long press a 
 
 Tap the text to show or hide the reader controls. Scrolling hides them. During Read Along they disappear after five seconds. With a screen reader active, the controls stay available. Tap the books beside Back to go straight to **Library**. Leaving the reader or player keeps audio playing or paused as you left it. **Stop listening** closes the player.
 
-Open **Contents** to find text or jump to a section. In the player, drag across the waveform to seek or choose a chapter. The waveform shows how loud the recording is from start to finish. Until your server has measured a book, and on servers older than 0.1.3, you’ll see an even line that works the same way. Tap the bookmark ribbon in either view to revisit a saved place or choose **Add bookmark here**.
+Open **Contents** to find text or jump to a section. In the player, drag across the waveform to seek or choose a chapter. The waveform shows how loud the recording is from start to finish. Until your server has measured a book, and on servers older than 0.1.3, you’ll see an even line that works the same way. On newer servers, a short note under the line says whether the waveform is being drawn, is waiting, or couldn’t be drawn. **See progress** opens **Activity**. Tap the bookmark ribbon in either view to revisit a saved place or choose **Add bookmark here**.
 
 ## Read Along
 
@@ -34,11 +34,17 @@ If you’ve read ahead of the narrator, choose **Start at reading position** to 
 
 A line beside the text marks the current paragraph. Tap the text and choose **Hide marker** to turn it off. In **Book options → Read Along settings**, choose **Ask me**, **Keep together** or **Keep separate** for this book. You can change the default in **Account**.
 
+### See what the server is working on
+
+<img src="screenshots/activity-android.png" width="280" alt="Activity on Android. A summary counts the audiobook waveforms above Bracken, listed once with its waveform and Read Along analysis.">
+
+Tap the segmented clock at the top of Home, Library or Collections to open **Activity**. Each book appears once, with its Read Along analysis, conversions and waveform together. The line at the top counts the audiobook waveforms that are ready. If a recording couldn’t be read, the server queues another try after about a day. With analysis permission, choose **Try again** to put it next in line.
+
 ### When Read Along isn’t ready
 
 1. Check that the EPUB and audiobook appear together. A library manager can join them if they are separate entries.
 2. Open **Book options → Read Along settings**. Choose **Analyze editions** or **Request analysis**, depending on your permissions.
-3. Tap the segmented clock at the top of Home, Library or Collections to open **Activity**. You can read or listen while the server matches the recording to the text.
+3. Open **Activity** to follow it. You can read or listen while the server matches the recording to the text.
 
 On supporting servers, you can cancel your own request from the book or **Activity**. Choose **Cancel request** while awaiting approval or **Cancel analysis** once approved. Managers can also pause and resume analysis. Canceling a job or choosing **Separate editions** affects everyone who uses that pair.
 

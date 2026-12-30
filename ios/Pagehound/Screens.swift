@@ -1026,6 +1026,7 @@ struct AnalysisCommands: View {
   @EnvironmentObject var app: Library
   let s: Shelf, e: Book, a: Book
   var compact = false
+  var done: () -> Void = {}
   @State private var cancellation: Book?
   private var actions: [String] {
     let job = e.Analysis
@@ -1061,7 +1062,7 @@ struct AnalysisCommands: View {
   var body: some View {
     ForEach(actions, id: \.self) { op in
       Button(label(op), icon: icon(op)) {
-        if op == "cancel" { cancellation = e } else { app.edit(e, "analysis", op) }
+        if op == "cancel" { cancellation = e } else { app.edit(e, "analysis", op, done: done) }
       }.frame(minHeight: 44).disabled(app.busy || app.blocked)
     }.alert(
       question, isPresented: Binding(get: { cancellation != nil }, set: { if !$0 { cancellation = nil } }),
@@ -1069,7 +1070,7 @@ struct AnalysisCommands: View {
     ) { observed in
       Button("Keep", role: .cancel) {}
       Button(observed.Analysis?.cancellation ?? "Cancel analysis", role: .destructive) {
-        app.edit(observed, "analysis", "cancel")
+        app.edit(observed, "analysis", "cancel", done: done)
       }
     }
   }

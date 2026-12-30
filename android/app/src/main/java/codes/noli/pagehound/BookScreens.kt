@@ -1110,11 +1110,13 @@ internal fun PlayerScreen(s: Shelf, b: Book) {
             val at = scrub?.times(b.duration) ?: app.at
             val chapter = b.chapter(at)
             if (!chapter.isNullOrBlank() && chapter != b.title) Text(chapter)
-            Wave(b, app.at, { scrub = it }) { app.service?.seek(it * b.duration) }
+            var plain by remember(app.clientEpoch, b.id, b.generation) { mutableStateOf(false) }
+            Wave(b, app.at, { scrub = it }, { plain = it }) { app.service?.seek(it * b.duration) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Timestamp(time(at))
                 Timestamp("−" + time(b.duration - at))
             }
+            if (plain && !app.offline) key(app.clientEpoch, b.id, b.generation) { WaveNote(b) }
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,

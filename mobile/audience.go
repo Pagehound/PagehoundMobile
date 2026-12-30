@@ -266,15 +266,25 @@ func (c *Client) CheckLibraryAccess() { c.CheckLibraryAccessFor("", "") }
 // Poll even when the player is reading local bytes. Compare against the
 // installed shelf, never install new place revisions under a reader. A
 // reset or a paged delta requires a complete, independently staged view.
-func (c *Client) CheckLibraryAccessFor(reading, playing string) {
+func (c *Client) CheckLibraryAccessFor(reading, playing string) { c.checkCatalog(reading, playing) }
+
+type catalogCheck int
+
+const (
+	checkSkipped    catalogCheck = iota // nothing was learned, or access ended
+	checkSuperseded                     // another check moved the cursor first
+	checkApplied
+)
+
+func (c *Client) checkCatalog(reading, playing string) catalogCheck {
 	if c.Offline() || c.Closed() || c.AccessChanged() || c.stale.Load() {
-		return
+		return checkSkipped
 	}
 	c.mu.RLock()
 	base, checked, capable := c.shelf.snapshot, c.shelf.checked, c.shelf.PrivateLibrariesV1
 	c.mu.RUnlock()
 	if !capable || base == "" {
-		return
+		return checkSkipped
 	}
 	var page struct {
 		identity
@@ -289,7 +299,7 @@ func (c *Client) CheckLibraryAccessFor(reading, playing string) {
 	err := c.get("/v1/catalog?since="+url.QueryEscape(since), 8<<20, &page)
 	if err == nil && page.identity != c.sessionInfo().identity {
 		c.revokeAccess()
-		return
+		return checkSkipped
 	}
 	full := err == gone || err == nil && page.Cursor != ""
 	var next library
@@ -297,7 +307,7 @@ func (c *Client) CheckLibraryAccessFor(reading, playing string) {
 		if err == nil {
 			c.fenceCatalogPage(&page.library, page.Removed)
 			if c.AccessChanged() {
-				return
+				return checkSkipped
 			}
 		}
 		err = c.readCatalog(&next)
@@ -306,30 +316,33 @@ func (c *Client) CheckLibraryAccessFor(reading, playing string) {
 		next.snapshot = page.Snapshot
 	}
 	if err != nil && err != denied {
-		return // retain both the current lease and the last verified cursor
+		return checkSkipped // retain both the current lease and the last verified cursor
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := &c.shelf
-	if s.snapshot != base || s.checked != checked || c.Closed() || c.AccessChanged() {
-		return
+	if c.Closed() || c.AccessChanged() {
+		return checkSkipped
+	}
+	if s.snapshot != base || s.checked != checked {
+		return checkSuperseded
 	}
 	if err == denied || s.lostAccess(&next) {
 		c.revokeAccess()
-		return
+		return checkSkipped
 	}
 	if full {
 		for id := range s.byID {
 			if next.find(id) == nil {
 				c.revokeAccess()
-				return
+				return checkSkipped
 			}
 		}
 	} else {
 		for _, id := range page.Removed {
 			if s.find(id) != nil {
 				c.revokeAccess()
-				return
+				return checkSkipped
 			}
 		}
 	}
@@ -346,7 +359,7 @@ func (c *Client) CheckLibraryAccessFor(reading, playing string) {
 		}
 		if old.Generation != b.Generation || old.Kind != b.Kind || !b.normalizeAudience(true) {
 			c.revokeAccess()
-			return
+			return checkSkipped
 		}
 		if old.AudienceRevision != b.AudienceRevision || old.Library != b.Library || old.Visibility != b.Visibility ||
 			old.Pair != b.Pair || old.PairRevision != b.PairRevision {
@@ -358,7 +371,7 @@ func (c *Client) CheckLibraryAccessFor(reading, playing string) {
 	for _, id := range []string{reading, playing} {
 		if b := s.find(id); b != nil && (s.changedPairs[id] || s.changedPairs[b.Pair]) {
 			c.revokeAccess()
-			return
+			return checkSkipped
 		}
 	}
 	// A waveform can finish while the book is open. It is only a picture, so
@@ -368,6 +381,7 @@ func (c *Client) CheckLibraryAccessFor(reading, playing string) {
 		if row := s.find(b.ID); row != nil && row.Waveform != b.Waveform {
 			row.Waveform = b.Waveform
 			c.waves.announced(b.ID, b.Generation)
+			c.wavePaths.Add(1)
 		}
 	}
 	if full {
@@ -376,4 +390,5 @@ func (c *Client) CheckLibraryAccessFor(reading, playing string) {
 	if next.snapshot != "" {
 		s.checked = next.snapshot
 	}
+	return checkApplied
 }

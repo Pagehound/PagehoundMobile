@@ -335,36 +335,3 @@ func (j activity) refreshJob(b *edition) bool {
 	// Completed jobs from earlier matches remain in Activity.
 	return (&job{State: j.State}).accepts("cancel")
 }
-
-func (c *Client) Activity() (string, error) {
-	if c.AccessChanged() {
-		return "", denied
-	}
-	var res struct{ Jobs []activity }
-	err := c.get("/v1/activity", 1<<20, &res)
-	if err != nil && err != missing {
-		return "", err
-	}
-	jobs := []activity{}
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.AccessChanged() {
-		return "", denied
-	}
-	if err == missing {
-		for _, b := range c.shelf.Items {
-			if j := b.Analysis; b.Kind == "audio" && j != nil {
-				jobs = append(jobs, activity{ID: j.ID, Item: b.ID, Ebook: b.Pair, Kind: "align", State: j.State,
-					Progress: j.Progress, Cause: j.Cause, Revision: &j.Revision})
-			}
-		}
-	} else {
-		for _, j := range res.Jobs {
-			if b := c.shelf.find(j.Item); b != nil && keyPattern.MatchString(j.ID) && (j.Ebook == "" || b.Pair == j.Ebook) {
-				j.Refresh = j.refreshJob(b)
-				jobs = append(jobs, j)
-			}
-		}
-	}
-	return encode(jobs), nil
-}

@@ -63,6 +63,7 @@ internal class Section(
     var title by mutableStateOf(title)
     var lastFilters: List<String>? = null
     var fromBook: String? = null
+    var fromPlayer = false
     var query by mutableStateOf("")
     var format by mutableStateOf("")
     var status by mutableStateOf("")
@@ -106,15 +107,24 @@ internal class BrowseState {
 
     fun push(p: Section) {
         if (app.route == "book") p.fromBook = app.selected
+        p.fromPlayer = app.route == "player"
         stack.add(p)
         app.route = "home"
     }
 
+    // The player can be opened from Activity and lead back to it.
+    fun openActivity() {
+        val open = stack.lastOrNull()?.takeIf { it.kind == "Activity" } ?: return push(Section("Activity"))
+        open.fromPlayer = true
+        app.route = "home"
+    }
+
     fun back() {
-        if (stack.isNotEmpty())
-            stack.removeAt(stack.lastIndex).fromBook?.let { id ->
-                app.shelf?.books?.get(id)?.let { app.open(it) }
-            }
+        if (stack.isEmpty()) return
+        val left = stack.removeAt(stack.lastIndex)
+        // Playback can have ended meanwhile.
+        if (left.fromPlayer && app.shelf?.books?.containsKey(app.current) == true) app.route = "player"
+        else left.fromBook?.let { id -> app.shelf?.books?.get(id)?.let { app.open(it) } }
     }
 }
 
@@ -775,7 +785,7 @@ internal fun Browser(catalog: Shelf) {
                 700.dp
         }
     if (p.kind == "Activity") {
-        Column(pad.widthIn(max = 1080.dp)) { Jobs(s, p) }
+        Column(pad.widthIn(max = 1080.dp)) { Jobs(catalog, p) }
         return
     }
     val library = nav.tab == "Library" && nav.stack.isEmpty()

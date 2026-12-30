@@ -9,6 +9,8 @@ struct Wave: View {
   let book: Book
   let progress: Double
   var player = false
+  /// Learns whether there was anything to draw.
+  var plain: (Bool) -> Void = { _ in }
   @State private var loaded: (key: Key, heights: [Double])?
   @State private var attempt = 0
 
@@ -27,13 +29,7 @@ struct Wave: View {
     Canvas { context, size in
       let top = player ? 8.0 : 0
       let area = size.height - top
-      for i in 0..<WaveShape.count {
-        let bar = WaveShape.bar(i, value: heights.isEmpty ? 0 : heights[i], width: size.width, area: area)
-          .offsetBy(dx: 0, dy: top)
-        context.fill(
-          Path(roundedRect: bar, cornerRadius: bar.width / 2),
-          with: .color(WaveShape.played(i, progress: progress) ? palette.spruce : palette.ink.opacity(WaveShape.muted)))
-      }
+      context.bars(heights, progress: progress, size: size, top: top, palette: palette)
       guard player else { return }
       let starts = (book.Chapters ?? []).map(\.Start)
       for x in WaveShape.marks(starts, duration: book.duration, width: size.width) {
@@ -56,11 +52,35 @@ struct Wave: View {
       } else {
         let heights = WaveShape.parse(text)
         if !heights.isEmpty { loaded = (key, heights) }
+        plain(heights.isEmpty)
       }
     }
     // The server can finish measuring while this is on screen. Ask again
     // after each catalog check, but only until there is something to draw.
     .onReceive(app.waveChecks) { if heights.isEmpty { attempt += 1 } }
+  }
+}
+
+private extension GraphicsContext {
+  func bars(_ heights: [Double], progress: Double, size: CGSize, top: Double = 0, palette: Paint) {
+    for i in 0..<WaveShape.count {
+      let bar = WaveShape.bar(i, value: heights.isEmpty ? 0 : heights[i], width: size.width, area: size.height - top)
+        .offsetBy(dx: 0, dy: top)
+      fill(
+        Path(roundedRect: bar, cornerRadius: bar.width / 2),
+        with: .color(WaveShape.played(i, progress: progress) ? palette.spruce : palette.ink.opacity(WaveShape.muted)))
+    }
+  }
+}
+
+/// Library progress. The counts beside it are what a screen reader needs.
+struct WaveMeter: View {
+  @Environment(\.palette) private var palette
+  let progress: Double
+  var body: some View {
+    Canvas { context, size in
+      context.bars(WaveShape.decoration, progress: progress, size: size, palette: palette)
+    }.accessibilityHidden(true)
   }
 }
 
@@ -111,6 +131,8 @@ struct MiniPlayer: View {
           touched()
           if case .reader = app.path.last {
             app.path[app.path.count - 1] = .player
+          } else if app.path.dropLast().last == .player {
+            app.path.removeLast()
           } else { app.path.append(.player) }
         } label: {
           VStack(alignment: .leading, spacing: 4) {
@@ -154,6 +176,7 @@ struct PlayerScreen: View {
   @ObservedObject var audio: Audio
   @State private var drag: Double?
   @State private var bookmarks: Book?
+  @State private var plain: String?
   var body: some View {
     GeometryReader { geo in
       if let b = s.book(audio.current) {
@@ -226,6 +249,8 @@ struct PlayerScreen: View {
   }
   func deck(_ b: Book, height: CGFloat) -> some View {
     let at = drag.map { $0 * b.duration } ?? audio.at
+    // Two libraries can hold copies of one recording.
+    let recording = b.ID + "\n" + b.Generation
     return VStack(spacing: 16) {
       Cover(b: b).frame(maxWidth: min(288, max(144, height * 0.35))).padding(.horizontal, 24)
       VStack(spacing: 4) {
@@ -237,7 +262,9 @@ struct PlayerScreen: View {
       }.multilineTextAlignment(.center)
       VStack(spacing: 4) {
         GeometryReader { box in
-          Wave(book: b, progress: b.duration > 0 ? min(1, max(0, at / b.duration)) : 0, player: true)
+          Wave(book: b, progress: b.duration > 0 ? min(1, max(0, at / b.duration)) : 0, player: true) {
+            plain = $0 ? recording : nil
+          }
             .contentShape(Rectangle())
             .gesture(
               DragGesture(minimumDistance: 0).onChanged {
@@ -257,6 +284,7 @@ struct PlayerScreen: View {
           Spacer()
           Text("−" + clock(b.duration - at))
         }.font(.footnote).monospacedDigit()
+        if plain == recording, !app.offline { WaveNote(book: b).id(recording) }
       }
       HStack(spacing: 4) {
         Menu {

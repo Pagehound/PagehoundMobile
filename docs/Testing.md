@@ -89,6 +89,8 @@ Both apps check the same input and bar heights as the web player, through the co
 
 To see a waveform arrive during playback, stop the app and delete `PagehoundOffline/waveforms` from its private storage. In the fixture’s `library.sqlite`, set `levels` to null in the `native_waveforms` row for *Bracken*. Start playing it, then put the levels back. The bars should replace the even line within 30 seconds, without moving the playhead.
 
+Servers after 0.1.3 also report waveform progress. To see each state in **Activity** and the player, edit the fixture’s `library.sqlite` while the app is open. A null `levels` with the current time in `tried` is a failure. Zero in `tried` puts the book back in the queue. Set `hours` to `night` or `late` in `server_options`, whichever excludes the current UTC hour, to pause the queue.
+
 ## Changing window size
 
 Use the expanded test library. In Library, check Books, Authors, Series and Genres on a phone and tablet. Each option should have one accessible name, and only the current one should be selected. When all four names fit beside the icons on a wide screen, the category menu becomes a row of tabs. Try larger text, then a narrower window. Enter a search, choose the same category and check that it stays. Open Activity, visit a job and go back twice. The query should still be there. Change categories and check that the query clears.
