@@ -1,55 +1,6 @@
 import Mobile
 import SwiftUI
 
-struct ActivityJob: Decodable, Identifiable {
-  let ID, Item, Ebook, Kind, State: String
-  let Progress: Int
-  let Cause: String?
-  let Revision: Int64?
-  let Expired: Bool
-  let Refresh: Bool
-  var id: String { self.ID }
-}
-
-// Grouping, order and wording come from the shared client (wavestatus.go).
-struct ActivityView: Decodable {
-  struct Summary: Decodable {
-    let Ready, Detail: String
-    let Meter: Double
-  }
-  struct Wave: Decodable {
-    let Heading, Label, Text: String
-    let Retry, First: Bool
-  }
-  struct Failures: Decodable {
-    let Title, Text: String
-    let Items: [String]
-    let Retry: Bool
-  }
-  struct Entry: Decodable, Identifiable {
-    let Key, Item: String
-    let Jobs: [ActivityJob]
-    let Wave: Wave?
-    let Failures: Failures?
-    var id: String { Key }
-  }
-  let Summary: Summary?
-  let Entries: [Entry]
-  let Empty: String
-  let Every: Int
-  var refresh: [String] {
-    var ids: [String] = []
-    for job in Entries.flatMap(\.Jobs) where job.Refresh && !ids.contains(job.Ebook) { ids.append(job.Ebook) }
-    return Array(ids.prefix(4))
-  }
-}
-
-struct WaveNoteText: Decodable, Equatable {
-  let Ready: Bool
-  let Text: String
-  let Link, Poll: Bool
-}
-
 // A refresh loop runs only while its own screen is in front. A pushed
 // screen, another app or a manual refresh starts a new one.
 private struct Refresh: Hashable {
@@ -68,7 +19,10 @@ struct Activity: View {
   @State private var shown = ""
   @State private var counter = 0
   @State private var paths: Int64 = 0
-  @State private var retrying = false
+  // Keep the buttons off until a list from after the retry has arrived.
+  @State private var sending = false
+  @State private var sent = false
+  private var retrying: Bool { sending || sent }
 
   var body: some View {
     ScrollView {
@@ -107,6 +61,7 @@ struct Activity: View {
     guard visible, app.inFront, let c = app.client else { return }
     while !Task.isCancelled {
       let reading = app.readingItem, playing = app.audio.current
+      paths = c.wavePaths()
       do {
         let text = try await Task.detached {
           var e: NSError?
@@ -115,12 +70,20 @@ struct Activity: View {
           return value
         }.value
         guard app.client === c, !Task.isCancelled, !app.recheckAccess(c) else { return }
+        if c.wavePaths() != paths {
+          paths = c.wavePaths()
+          app.waveChecks.send()  // Home stays mounted under this screen
+        }
+        if text.isEmpty {
+          try await Task.sleep(for: .seconds(1))
+          continue
+        }
+        sent = false
         // An unchanged answer must not redraw or be read out again.
         if text != shown {
           view = try JSONDecoder().decode(ActivityView.self, from: Data(text.utf8))
           shown = text
         }
-        paths = c.wavePaths()
         view?.refresh.forEach { app.poll($0) }
         guard let every = view?.Every, every > 0 else { return }
         try await Task.sleep(for: .seconds(every))
@@ -133,10 +96,13 @@ struct Activity: View {
 
   private func retry(_ item: String) {
     guard let c = app.client, !retrying else { return }
-    retrying = true
+    sending = true
     Task {
-      do { try await Task.detached { try c.retryWaveforms(item) }.value } catch { app.fail(c, error) }
-      retrying = false
+      do {
+        try await Task.detached { try c.retryWaveforms(item) }.value
+        sent = true
+      } catch { app.fail(c, error) }
+      sending = false
       counter += 1
     }
   }
@@ -188,7 +154,7 @@ struct Activity: View {
          a.ID == j.Item, e.ID == j.Ebook, e.Pair == a.ID, a.Pair == e.ID,
          let revision = j.Revision, let current = e.Analysis, !j.ID.isEmpty,
          current.ID == j.ID, current.Revision == revision, current.State == j.State {
-        AnalysisCommands(s: s, e: e, a: a, compact: true)
+        AnalysisCommands(s: s, e: e, a: a, compact: true) { counter += 1 }
       }
     }
   }
@@ -297,6 +263,7 @@ struct WaveNote: View {
     while !Task.isCancelled {
       var poll = true
       let reading = app.readingItem, playing = app.audio.current
+      paths = c.wavePaths()
       let text = try? await Task.detached {
         var e: NSError?
         let value = c.waveformNote(book.ID, generation: book.Generation, reading: reading, playing: playing, error: &e)

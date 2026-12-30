@@ -114,7 +114,9 @@ internal class BrowseState {
 
     // The player can be opened from Activity and lead back to it.
     fun openActivity() {
-        if (stack.lastOrNull()?.kind == "Activity") app.route = "home" else push(Section("Activity"))
+        val open = stack.lastOrNull()?.takeIf { it.kind == "Activity" } ?: return push(Section("Activity"))
+        open.fromPlayer = true
+        app.route = "home"
     }
 
     fun back() {

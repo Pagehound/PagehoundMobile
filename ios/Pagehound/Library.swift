@@ -1213,7 +1213,7 @@ final class Library: ObservableObject {
 
   func edit(
     _ b: Book, _ kind: String, _ value: String = "", time: Double = 0,
-    spine: Int = 0, paragraph: Int = 0, companion: Book? = nil
+    spine: Int = 0, paragraph: Int = 0, companion: Book? = nil, done: @escaping () -> Void = {}
   ) {
     let pairing = kind == "join" || kind == "separate"
     if pairing || ["analysis", "follow", "rating", "place", "bookmark"].contains(kind) {
@@ -1237,6 +1237,7 @@ final class Library: ObservableObject {
         if kind == "place", self.unsaved[b.id] != nil, self.client?.failedPlace(b.id) == false {
           self.unsaved[b.id] = nil
         }
+        done()
       },
       failed: {
         if kind == "place" && value != "consent" {
@@ -1244,6 +1245,7 @@ final class Library: ObservableObject {
             b.audio
             ? "Unsaved time " + clock(time) : "Unsaved section \(spine+1), paragraph \(paragraph+1)"
         }
+        done()
       }
     ) {
       if kind == "analysis" {

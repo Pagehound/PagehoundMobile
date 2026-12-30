@@ -45,3 +45,52 @@ enum WaveShape {
     return heights.count == count ? heights : []
   }
 }
+
+struct ActivityJob: Decodable, Identifiable {
+  let ID, Item, Ebook, Kind, State: String
+  let Progress: Int
+  let Cause: String?
+  let Revision: Int64?
+  let Expired: Bool
+  let Refresh: Bool
+  var id: String { self.ID }
+}
+
+// Grouping, order and wording come from the shared client (wavestatus.go).
+struct ActivityView: Decodable {
+  struct Summary: Decodable {
+    let Ready, Detail: String
+    let Meter: Double
+  }
+  struct Wave: Decodable {
+    let Heading, Label, Text: String
+    let Retry, First: Bool
+  }
+  struct Failures: Decodable {
+    let Title, Text: String
+    let Items: [String]
+    let Retry: Bool
+  }
+  struct Entry: Decodable, Identifiable {
+    let Key, Item: String
+    let Jobs: [ActivityJob]
+    let Wave: Wave?
+    let Failures: Failures?
+    var id: String { Key }
+  }
+  let Summary: Summary?
+  let Entries: [Entry]
+  let Empty: String
+  let Every: Int
+  var refresh: [String] {
+    var ids: [String] = []
+    for job in Entries.flatMap(\.Jobs) where job.Refresh && !ids.contains(job.Ebook) { ids.append(job.Ebook) }
+    return Array(ids.prefix(4))
+  }
+}
+
+struct WaveNoteText: Decodable, Equatable {
+  let Ready: Bool
+  let Text: String
+  let Link, Poll: Bool
+}

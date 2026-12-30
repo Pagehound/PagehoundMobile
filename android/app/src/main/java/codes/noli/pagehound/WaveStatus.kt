@@ -41,13 +41,25 @@ private suspend fun pause(c: Client, seconds: Int) {
     if (seconds > 0) withTimeoutOrNull(seconds * 1000L, arrival) else coroutineScope(arrival)
 }
 
+// Both sign-out and lost access close the current screen.
+private fun usable(c: Client): Boolean {
+    if (app.client !== c) return false
+    if (c.closed()) app.logout("Your session ended. Sign in again.")
+    else if (c.accessChanged()) app.checkAccess(c)
+    else return true
+    return false
+}
+
 @Composable
 internal fun Jobs(s: Shelf, visit: Section) {
     val c = app.client ?: return
     var view by remember(visit) { mutableStateOf<ActivityView?>(null) }
     var shown by remember(visit) { mutableStateOf("") }
     var reload by remember { mutableIntStateOf(0) }
-    var retrying by remember(visit) { mutableStateOf(false) }
+    // Keep the buttons off until a list from after the retry has arrived.
+    var sending by remember(visit) { mutableStateOf(false) }
+    var sent by remember(visit) { mutableStateOf(false) }
+    val retrying = sending || sent
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(app.clientEpoch, reload, lifecycle) {
@@ -56,7 +68,12 @@ internal fun Jobs(s: Shelf, visit: Section) {
                 try {
                     val playing = app.current
                     val text = withContext(Dispatchers.IO) { c.activity("", playing) }
-                    if (app.client !== c) return@repeatOnLifecycle
+                    if (app.client !== c || !usable(c)) return@repeatOnLifecycle
+                    if (text.isEmpty()) {
+                        delay(1000)
+                        continue
+                    }
+                    sent = false
                     // An unchanged answer must not redraw or be read out again.
                     if (text != shown) {
                         view = ActivityView(text)
@@ -65,7 +82,7 @@ internal fun Jobs(s: Shelf, visit: Section) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    if (c.accessChanged()) app.checkAccess(c) else app.failure(c, e)
+                    if (usable(c)) app.failure(c, e)
                     return@repeatOnLifecycle
                 }
                 view?.refresh?.forEach { id -> app.perform { it.poll(id) } }
@@ -73,20 +90,21 @@ internal fun Jobs(s: Shelf, visit: Section) {
             }
         }
     }
-    val retry = { item: String ->
-        retrying = true
+    val retry: (String) -> Unit = retry@{ item ->
+        if (sending || sent) return@retry
+        sending = true
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { c.retryWaveforms(item) }
+                sent = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (c.accessChanged()) app.checkAccess(c) else app.failure(c, e)
+                if (usable(c)) app.failure(c, e)
             }
-            retrying = false
+            sending = false
             reload++
         }
-        Unit
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton({ app.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
@@ -115,7 +133,7 @@ internal fun Jobs(s: Shelf, visit: Section) {
             val cover = s.ebook(b) ?: b
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 // The title below is the spoken link.
-                Cover(cover, Modifier.width(76.dp).clickable { app.open(cover) }.clearAndSetSemantics {})
+                Cover(cover, Modifier.width(76.dp).clearAndSetSemantics {}.clickable { app.open(cover) })
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Box(Modifier.fillMaxWidth().clickable { app.open(cover) }) { Heading(b.title, 22) }
                     val wave = entry.optJSONObject("Wave")
@@ -137,7 +155,7 @@ private fun WaveSummary(row: JSONObject) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Audiobook waveforms", style = MaterialTheme.typography.titleMedium)
+            Text("Audiobook waveforms", Modifier.padding(end = 16.dp), style = MaterialTheme.typography.titleMedium)
             Hint(row.getString("Ready"))
         }
         val progress = row.getDouble("Meter")
@@ -236,7 +254,7 @@ internal fun WaveNote(book: Book) {
                     val next = JSONObject(withContext(Dispatchers.IO) {
                         c.waveformNote(book.id, book.generation, "", playing)
                     })
-                    if (app.client !== c) return@repeatOnLifecycle
+                    if (!usable(c)) return@repeatOnLifecycle
                     if (next.getBoolean("Ready")) {
                         note = null
                         app.drawWaves()
@@ -247,8 +265,7 @@ internal fun WaveNote(book: Book) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    if (c.closed()) app.logout("Your session ended. Sign in again.") else app.checkAccess(c)
-                    if (app.client !== c || c.accessChanged()) return@repeatOnLifecycle
+                    if (!usable(c)) return@repeatOnLifecycle
                 }
                 pause(c, if (poll) 10 else 0)
             }

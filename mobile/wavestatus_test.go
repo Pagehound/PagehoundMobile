@@ -372,3 +372,97 @@ func TestRetryWaveforms(t *testing.T) {
 		t.Fatal(fmt.Sprint("permission ", len(sent)))
 	}
 }
+
+// A slow list from before the retry must not bring the old buttons back.
+func TestOldActivityAfterRetry(t *testing.T) {
+	for _, order := range []string{"list ends first", "retry ends first"} {
+		t.Run(order, func(t *testing.T) {
+			waves := `"ready":2,"total":7,"waiting":4,"failed":[{"item":"a"}]`
+			started, list, retry := make(chan string), make(chan bool), make(chan bool)
+			slow := true
+			c := statusClient(t, func(path, _ string) (*Reply, error) {
+				reply := `{` + statusJobs + `,"waveforms":{` + waves + `}}`
+				if slow {
+					started <- path
+					if path == "manage" {
+						<-retry
+						return ok(`{}`)
+					}
+					<-list
+				}
+				return ok(reply)
+			})
+			listed, sent := make(chan string), make(chan error)
+			go func() { raw, _ := c.Activity("", ""); listed <- raw }()
+			<-started
+			go func() { sent <- c.RetryWaveforms("a") }()
+			<-started
+			var raw string
+			if order == "list ends first" {
+				close(list)
+				raw = <-listed
+				close(retry)
+				if err := <-sent; err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				close(retry)
+				if err := <-sent; err != nil {
+					t.Fatal(err)
+				}
+				close(list)
+				raw = <-listed
+			}
+			if raw != "" {
+				t.Fatal("published an old list", raw)
+			}
+			slow = false
+			waves = `"ready":2,"total":7,"waiting":5,"retrying":["a"]`
+			if got := entries(viewOf(t, c)); got != "a=Waiting to start!+m4b+align g=Waveform ready+mp3" {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
+func TestActivityEdges(t *testing.T) {
+	// The server says this book waits, even if the shelf might be behind.
+	c := statusClient(t, func(path, _ string) (*Reply, error) {
+		if path != "activity" {
+			return nil, offline
+		}
+		return ok(`{"jobs":[],"waveforms":{"ready":6,"total":7,"waiting":1,"retrying":["b"]}}`)
+	})
+	if got := entries(viewOf(t, c)); got != "b=Waiting to start!" {
+		t.Fatal(got)
+	}
+	// Rows need different keys even without job IDs, or with repeated ones.
+	c = statusClient(t, func(string, string) (*Reply, error) { return &Reply{Code: 404}, nil })
+	c.shelf.find("a").Analysis, c.shelf.find("b").Analysis = &job{State: "running"}, &job{State: "failed"}
+	if got := entries(viewOf(t, c)); got != "align:a+align align:b+align" {
+		t.Fatal(got)
+	}
+	c = statusClient(t, func(string, string) (*Reply, error) {
+		return ok(`{"jobs":[{"id":"1","item":"a","kind":"m4b","state":"stopping"},{"id":"1","item":"g","kind":"m4b"}],"waveforms":{"ready":2,"total":2}}`)
+	})
+	c.waveCheck = &waveCheckup{2, true}
+	if v := viewOf(t, c); entries(v) != "a+m4b" || v.Every != 10 {
+		t.Fatal(entries(v), v.Every)
+	}
+	// Signing out during the catch-up is not an empty list.
+	var closing *Client
+	closing = statusClient(t, func(path, _ string) (*Reply, error) {
+		if path == "activity" {
+			return ok(`{"jobs":[],"waveforms":{"ready":6,"total":7,"waiting":1}}`)
+		}
+		closing.closed.Store(true)
+		return nil, offline
+	})
+	if raw, err := closing.Activity("", ""); err != expired {
+		t.Fatal(raw, err)
+	}
+	closing.closed.Store(false)
+	if raw, err := closing.WaveformNote("a", "genA", "", "a"); err != expired {
+		t.Fatal(raw, err)
+	}
+}

@@ -249,6 +249,8 @@ struct PlayerScreen: View {
   }
   func deck(_ b: Book, height: CGFloat) -> some View {
     let at = drag.map { $0 * b.duration } ?? audio.at
+    // Two libraries can hold copies of one recording.
+    let recording = b.ID + "\n" + b.Generation
     return VStack(spacing: 16) {
       Cover(b: b).frame(maxWidth: min(288, max(144, height * 0.35))).padding(.horizontal, 24)
       VStack(spacing: 4) {
@@ -261,7 +263,7 @@ struct PlayerScreen: View {
       VStack(spacing: 4) {
         GeometryReader { box in
           Wave(book: b, progress: b.duration > 0 ? min(1, max(0, at / b.duration)) : 0, player: true) {
-            plain = $0 ? b.Generation : nil
+            plain = $0 ? recording : nil
           }
             .contentShape(Rectangle())
             .gesture(
@@ -282,7 +284,7 @@ struct PlayerScreen: View {
           Spacer()
           Text("−" + clock(b.duration - at))
         }.font(.footnote).monospacedDigit()
-        if plain == b.Generation, !app.offline { WaveNote(book: b).id(b.Generation) }
+        if plain == recording, !app.offline { WaveNote(book: b).id(recording) }
       }
       HStack(spacing: 4) {
         Menu {

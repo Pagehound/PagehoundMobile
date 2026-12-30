@@ -79,6 +79,8 @@ type Client struct {
 	waves               waveMemory
 	wavePaths           atomic.Int64 // rises when a waveform arrives by catalog delta
 	waveCheck           *waveCheckup // guarded by mu, cleared by a complete catalog
+	waveRetries         atomic.Int64 // odd while a retry is on its way
+	retrying            sync.Mutex   // one waveform retry at a time
 }
 
 var (

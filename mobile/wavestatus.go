@@ -163,7 +163,7 @@ func (w *waveStatus) row(b *edition, known bool, now time.Time) *waveRow {
 	} else if f := w.failure(b.ID, w.Failed); f != nil {
 		r.Label = "Needs attention"
 		r.Text = "Couldn’t read the audio. Check that its file is available. Pagehound will queue another try " + retryText(f.RetryAt, now) + "."
-	} else if w.Waiting > 0 && known {
+	} else if w.Waiting > 0 && known || slices.Contains(w.Retrying, b.ID) {
 		r.Label = "Waiting to start"
 		if w.Resting {
 			r.Text = "It will start during the analysis hours set in Administration."
@@ -251,6 +251,9 @@ func (c *Client) fetchActivity() ([]activity, *waveStatus, error) {
 		return jobs, nil, nil
 	}
 	for _, j := range res.Jobs {
+		if slices.ContainsFunc(jobs, func(other activity) bool { return other.ID == j.ID }) {
+			continue
+		}
 		if b := c.shelf.find(j.Item); b != nil && keyPattern.MatchString(j.ID) && (j.Ebook == "" || b.Pair == j.Ebook) {
 			j.Refresh = j.refreshJob(b)
 			jobs = append(jobs, j)
@@ -262,8 +265,10 @@ func (c *Client) fetchActivity() ([]activity, *waveStatus, error) {
 	return jobs, res.Waveforms, nil
 }
 
-// Activity lists each book once, with all its work under one title.
+// Activity lists each book once, with all its work under one title. An
+// empty answer was overtaken by a retry. Ask again and keep what is shown.
 func (c *Client) Activity(reading, playing string) (string, error) {
+	retries := c.waveRetries.Load()
 	jobs, w, err := c.fetchActivity()
 	if err != nil {
 		return "", err
@@ -271,7 +276,11 @@ func (c *Client) Activity(reading, playing string) (string, error) {
 	v := activityView{Entries: []activityEntry{}}
 	if w == nil {
 		for _, j := range jobs {
-			v.Entries = append(v.Entries, activityEntry{Key: j.ID, Item: j.Item, Jobs: []activity{j}})
+			key := j.ID
+			if key == "" {
+				key = "align:" + j.Item
+			}
+			v.Entries = append(v.Entries, activityEntry{Key: key, Item: j.Item, Jobs: []activity{j}})
 		}
 		v.Every = 12
 		if len(v.Entries) == 0 {
@@ -282,8 +291,14 @@ func (c *Client) Activity(reading, playing string) (string, error) {
 	known := c.catchUp(w, reading, playing)
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.Closed() {
+		return "", expired
+	}
 	if c.AccessChanged() {
 		return "", denied
+	}
+	if now := c.waveRetries.Load(); now != retries || now%2 != 0 {
+		return "", nil
 	}
 	v.Summary = w.summary()
 	v.Entries = c.activityEntries(jobs, w, known, time.Now())
@@ -295,7 +310,7 @@ func (c *Client) Activity(reading, playing string) (string, error) {
 	}
 	// A job's own progress keeps refreshing outside the analysis hours.
 	if w.moving() || slices.ContainsFunc(jobs, func(j activity) bool {
-		return slices.Contains([]string{"requested", "queued", "running", "paused"}, j.State)
+		return slices.Contains([]string{"requested", "queued", "running", "paused", "stopping"}, j.State)
 	}) {
 		v.Every = 10
 	}
@@ -411,6 +426,9 @@ func (c *Client) WaveformNote(id, generation, reading, playing string) (string, 
 		n = waveNote{Text: "Couldn’t draw this book’s waveform.", Link: true}
 	default:
 		known := c.catchUp(w, reading, playing)
+		if c.Closed() {
+			return "", expired
+		}
 		if c.AccessChanged() {
 			return "", denied
 		}
@@ -453,6 +471,10 @@ func (c *Client) RetryWaveforms(item string) error {
 		}
 		values["item"] = item
 	}
+	c.retrying.Lock()
+	defer c.retrying.Unlock()
+	c.waveRetries.Add(1)
+	defer c.waveRetries.Add(1)
 	_, err := c.request("/v1/manage", encode(fields{"area": "activity", "action": "retry-waveforms", "values": values}), "", "", 8<<20)
 	if err == offline || err == invalid {
 		return errors.New("Couldn’t confirm that. Refresh to check before trying again.")
