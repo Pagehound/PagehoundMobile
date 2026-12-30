@@ -1,7 +1,6 @@
 package mobile
 
 import (
-	"encoding/json"
 	"os"
 	"testing"
 )
@@ -191,9 +190,9 @@ func TestIsolatedAnalysisRoles(t *testing.T) {
 		if j == nil || j.State != "requested" || j.CanCancel == nil || *j.CanCancel != allowed {
 			t.Fatalf("unexpected job for cancellation=%t: %+v", allowed, j)
 		}
-		raw, err := c.Activity()
+		raw, err := c.Activity("", "")
 		var rows []activity
-		if err != nil || json.Unmarshal([]byte(raw), &rows) != nil {
+		if err != nil || !listedJobs(raw, &rows) {
 			t.Fatal("activity", err)
 		}
 		for _, row := range rows {

@@ -224,7 +224,7 @@ func TestIsolatedLibrary(t *testing.T) {
 	if _, err := guest.Audio(a.ID, a.Generation, 0, 0, 14); err != nil {
 		t.Fatal("guest audio", err)
 	}
-	if _, err := c.Activity(); err != nil {
+	if _, err := c.Activity("", ""); err != nil {
 		t.Fatal(err)
 	}
 	id := b.Contributors[0].ID

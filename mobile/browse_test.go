@@ -335,13 +335,13 @@ func TestActivityKeepsJobIdentity(t *testing.T) {
 		})
 		testShelf(c)
 		c.shelf.find("a").Analysis = &job{ID: "same", Revision: 8, Cause: "mismatch", State: "failed"}
-		raw, err := c.Activity()
+		raw, err := c.Activity("", "")
 		var rows []activity
 		want := int64(7)
 		if fallback {
 			want = 8
 		}
-		if err != nil || json.Unmarshal([]byte(raw), &rows) != nil || len(rows) != 1 || rows[0].Revision == nil || *rows[0].Revision != want || rows[0].Cause != "mismatch" || rows[0].ID != "same" {
+		if err != nil || !listedJobs(raw, &rows) || len(rows) != 1 || rows[0].Revision == nil || *rows[0].Revision != want || rows[0].Cause != "mismatch" || rows[0].ID != "same" {
 			t.Fatalf("fallback=%t: %s %v", fallback, raw, err)
 		}
 	}
@@ -371,9 +371,9 @@ func TestActivityAfterRejectedCancellation(t *testing.T) {
 	// Native clients reinstall this listing even when the action fails.
 	var listing library
 	var rows []activity
-	raw, err := c.Activity()
+	raw, err := c.Activity("", "")
 	if err != nil || json.Unmarshal([]byte(c.View()), &listing) != nil ||
-		json.Unmarshal([]byte(raw), &rows) != nil || len(rows) != 1 || rows[0].Refresh || rows[0].Revision == nil || len(listing.Items) != 2 {
+		!listedJobs(raw, &rows) || len(rows) != 1 || rows[0].Refresh || rows[0].Revision == nil || len(listing.Items) != 2 {
 		t.Fatal("expected a reconciled activity row", err)
 	}
 	for i, item := range listing.Items {
@@ -405,9 +405,9 @@ func TestActivityRefreshesChangedAnalysisWithoutReplacingProgress(t *testing.T) 
 	}
 	c.shelf.find("e").Place.Paragraph = 24
 	check := func(refresh bool) {
-		raw, err := c.Activity()
+		raw, err := c.Activity("", "")
 		var rows []activity
-		if err != nil || json.Unmarshal([]byte(raw), &rows) != nil || len(rows) != 2 ||
+		if err != nil || !listedJobs(raw, &rows) || len(rows) != 2 ||
 			rows[0].Refresh != refresh || rows[1].Refresh {
 			t.Fatalf("activity refresh=%v: %s %v", refresh, raw, err)
 		}

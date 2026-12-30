@@ -77,6 +77,8 @@ type Client struct {
 	recovery            atomic.Pointer[store]
 	failedPlaces        map[string]bool // guarded by mu, separate from durable pending places
 	waves               waveMemory
+	wavePaths           atomic.Int64 // rises when a waveform arrives by catalog delta
+	waveCheck           *waveCheckup // guarded by mu, cleared by a complete catalog
 }
 
 var (
