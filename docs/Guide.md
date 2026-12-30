@@ -36,6 +36,8 @@ A line beside the text marks the current paragraph. Tap the text and choose **Hi
 
 ### See what the server is working on
 
+<img src="screenshots/activity-android.png" width="280" alt="Activity on Android. A summary counts the audiobook waveforms above Bracken, listed once with its waveform and Read Along analysis.">
+
 Tap the segmented clock at the top of Home, Library or Collections to open **Activity**. Each book appears once, with its Read Along analysis, conversions and waveform together. The line at the top counts the audiobook waveforms that are ready. If a recording couldn’t be read, the server queues another try after about a day. With analysis permission, choose **Try again** to put it next in line.
 
 ### When Read Along isn’t ready
