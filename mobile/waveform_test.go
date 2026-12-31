@@ -329,6 +329,9 @@ func TestWaveformArrivesByDelta(t *testing.T) {
 	var next []edition
 	requests := []string{}
 	c, sessions := accessShelf(t, func(path, _, _, _, _ string) (*Reply, error) {
+		if strings.HasPrefix(path, "covers/") {
+			return &Reply{Code: 404}, nil
+		}
 		requests = append(requests, path)
 		switch path {
 		case "catalog?since=base":
@@ -984,6 +987,9 @@ func TestBooksInProgressAreFetched(t *testing.T) {
 		t.Run(fmt.Sprint("download ", download), func(t *testing.T) {
 			var asked []string
 			c := waveClient(t, "", func(path, _, _, _, _ string) (*Reply, error) {
+				if strings.HasPrefix(path, "covers/") {
+					return &Reply{Code: 404}, nil // fetched after the waveforms
+				}
 				asked = append(asked, strings.TrimPrefix(path, "waveforms/"))
 				return waveReply("gen-" + asked[len(asked)-1])
 			})

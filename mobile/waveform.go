@@ -190,13 +190,18 @@ func (c *Client) Waveform(id, generation string) string {
 
 // Call with c.mu and disk held. Offline access and a download store need a
 // valid lease.
-func (c *Client) waveRow(id, generation string) *edition {
-	b, s := c.shelf.find(id), c.cache.Load()
-	if b == nil || b.Kind != "audio" || b.Generation != generation || c.Closed() || c.AccessChanged() ||
-		s != nil && !s.valid(time.Now().Unix()) || c.leaseEnded(time.Now().Unix()) {
+func (c *Client) listed(id string) *edition {
+	s, now := c.cache.Load(), time.Now().Unix()
+	if c.Closed() || c.AccessChanged() || s != nil && !s.valid(now) || c.leaseEnded(now) {
 		return nil
 	}
-	return b
+	return c.shelf.find(id)
+}
+func (c *Client) waveRow(id, generation string) *edition {
+	if b := c.listed(id); b != nil && b.Kind == "audio" && b.Generation == generation {
+		return b
+	}
+	return nil
 }
 
 func (c *Client) savedWaveform(id, generation string) (shape, path string) {
@@ -239,6 +244,7 @@ func (c *Client) attachWaves(root string) {
 }
 func (c *Client) claimWaves(root, account string) {
 	c.waveDir, c.waveFull = waveFolder(root, account), false
+	c.thumbs.sizes = nil
 	disk.waves[root] = c
 }
 func (c *Client) releaseWaves() {
@@ -381,8 +387,8 @@ func (c *Client) reconcileWaves(lib *library) {
 	c.trimWaves()
 }
 
-// Called by the download worker, one recording at a time.
-func (c *Client) fetchMissingWave(allowed bool) {
+// Called by the download worker, one waveform or a few covers at a time.
+func (c *Client) fetchPictures(allowed bool) {
 	if !allowed || c.stale.Load() {
 		return
 	}
@@ -393,7 +399,9 @@ func (c *Client) fetchMissingWave(allowed bool) {
 	c.mu.RUnlock()
 	if b != nil {
 		c.Waveform(b.ID, b.Generation)
+		return
 	}
+	c.fetchMissingThumbs()
 }
 
 // Downloads first, because they must work offline. Then the books that Home

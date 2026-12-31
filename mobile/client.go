@@ -89,7 +89,9 @@ type Client struct {
 	leaseUntil          atomic.Int64
 	leaseSeen           atomic.Int64
 	refused             atomic.Bool
-	sessionAccount      string       // guarded by disk, set when this login attaches
+	sessionAccount      string // guarded by disk, set when this login attaches
+	listScope           string // guarded by disk, what the saved list belongs to
+	thumbs              thumbs
 	accessRound         atomic.Int64 // rises with every revocation
 	listRound           atomic.Int64 // rises with every complete catalog and revocation
 	listDirty           atomic.Int64 // when the oldest unsaved change was made, or 0
@@ -452,21 +454,38 @@ func (c *Client) cover(id string, allowSaved bool, branch, scope string) ([]byte
 		return nil, missing
 	}
 	if c.Offline() {
-		return c.savedCover(id)
+		return c.keptCover(id, branch, scope)
 	}
-	r, err := c.request("/v1/covers/"+id, "", "", "", 8<<20)
-	if allowSaved && err == offline {
-		if data, readErr := c.savedCover(id); readErr == nil {
-			return data, nil
+	from, data, err := c.fetchCover(id, branch, scope)
+	switch {
+	case err == nil:
+		c.keepThumb(id, from, data)
+	case err == missing && (b.Pair == "" || branch == "" && scope == ""):
+		c.keepThumb(id, "", nil)
+	case err == offline && allowSaved:
+		if kept, readErr := c.keptCover(id, branch, scope); readErr == nil {
+			return kept, nil
 		}
 	}
+	return data, err
+}
+
+// From is the edition that the picture belongs to.
+func (c *Client) fetchCover(id, branch, scope string) (from string, data []byte, err error) {
+	b, ok := c.item(id)
+	if !ok {
+		return "", nil, missing
+	}
+	r, err := c.request("/v1/covers/"+id, "", "", "", 8<<20)
+	if err == nil {
+		return id, r.Data, nil
+	}
 	if mate, ok := c.item(b.Pair); err == missing && b.Kind == "audio" && ok && mate.inScope(branch, scope) {
-		r, err = c.request("/v1/covers/"+b.Pair, "", "", "", 8<<20)
+		if r, err = c.request("/v1/covers/"+b.Pair, "", "", "", 8<<20); err == nil {
+			return b.Pair, r.Data, nil
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	return r.Data, nil
+	return "", nil, err
 }
 
 // Read a bounded window, always addressed using the authorized catalog.

@@ -313,7 +313,7 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 	if c.shelf.byID == nil {
 		return denied
 	}
-	data := packLibrary(&c.shelf, scope)
+	packed := packCatalog(&c.shelf, scope)
 	// Sign-out takes the same lock before it removes the files.
 	if sessions := c.sessions; sessions != nil {
 		sessions.mu.Lock()
@@ -366,8 +366,9 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 			if prepared {
 				c.claimWaves(root, account)
 				begun = true
-				lease := c.beginLibrary(&c.shelf, data, scope)
+				lease := c.beginLibrary(&c.shelf, packed)
 				c.reconcileWaves(&c.shelf)
+				c.reconcileThumbs(packed.covers)
 				c.finishLibrary(lease)
 			}
 			return nil
@@ -397,7 +398,7 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 	c.cache.Store(s)
 	c.claimWaves(root, account)
 	begun = true
-	lease := c.beginLibrary(&c.shelf, data, scope)
+	lease := c.beginLibrary(&c.shelf, packed)
 	if err = s.refresh(&c.shelf); err != nil {
 		return c.pauseLoginStorage(s)
 	}
@@ -405,6 +406,7 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 		s.continueOffline(&c.shelf)
 	}
 	c.reconcileWaves(&c.shelf)
+	c.reconcileThumbs(packed.covers)
 	c.finishLibrary(lease)
 	_ = os.Remove(s.pendingFile())
 	return nil
@@ -434,7 +436,7 @@ func (c *Client) refreshDownloads(lib *library) error {
 
 // Save a complete catalog, with mu held until it is also installed. False
 // means that access was revoked after the walk began.
-func (c *Client) commitCatalog(lib *library, data []byte, scope string, round int64) bool {
+func (c *Client) commitCatalog(lib *library, p packed, round int64) bool {
 	disk.Lock()
 	defer disk.Unlock()
 	if c.accessRound.Load() != round {
@@ -444,12 +446,13 @@ func (c *Client) commitCatalog(lib *library, data []byte, scope string, round in
 		return true // not on this device yet, see enableDownloads
 	}
 	c.listRound.Add(1)
-	lease := c.beginLibrary(lib, data, scope)
+	lease := c.beginLibrary(lib, p)
 	if !c.reconcileStore(lib, true) {
 		lease = nil
 	}
 	// Streaming accounts have waveforms too, without a store.
 	c.reconcileWaves(lib)
+	c.reconcileThumbs(p.covers)
 	c.finishLibrary(lease)
 	return true
 }

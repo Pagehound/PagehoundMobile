@@ -226,8 +226,8 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 	c.saveSoon()
 	s := c.cache.Load()
 	if s == nil {
-		// Streaming accounts save no books, only their waveforms.
-		c.fetchMissingWave(wifi && idle)
+		// Streaming accounts save no books, only their pictures.
+		c.fetchPictures(wifi && idle)
 		return false
 	}
 	deadline := time.Now().Add(400 * time.Millisecond)
@@ -244,7 +244,7 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 		c.mu.RUnlock()
 		if t == nil {
 			disk.Unlock()
-			c.fetchMissingWave(wifi && idle)
+			c.fetchPictures(wifi && idle)
 			return false
 		}
 		if t.done == 0 && !s.roomForBook(s.remaining(t)) {

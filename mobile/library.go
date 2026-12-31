@@ -196,6 +196,8 @@ func (c *Client) reloadAfterSave() error {
 	return savedBusy
 }
 
+var walkDelay = 300 * time.Millisecond
+
 // The caller holds writes. Only restart the read, never the preceding
 // mutation. Let a slow first walk finish, but bound the cost of restarts.
 func (c *Client) load() error {
@@ -204,7 +206,7 @@ func (c *Client) load() error {
 		if err := c.walkCatalog(); err != gone {
 			return err
 		}
-		delay := 300 * time.Millisecond << attempt
+		delay := walkDelay << attempt
 		if attempt >= 4 || time.Since(start)+delay >= 15*time.Second {
 			return gone
 		}
@@ -242,10 +244,9 @@ func (c *Client) walkCatalog() error {
 	disk.Lock()
 	account, attached := c.sessionAccount, c.waveRoot != ""
 	disk.Unlock()
-	var data []byte
-	scope := accountScope(account, s.PrivateLibrariesV1)
+	var p packed
 	if attached {
-		data = packLibrary(&s, scope)
+		p = packCatalog(&s, accountScope(account, s.PrivateLibrariesV1))
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -253,7 +254,7 @@ func (c *Client) walkCatalog() error {
 		return expired
 	}
 	// An answer from before a revocation can't undo it. Ask again.
-	if !c.commitCatalog(&s, data, scope, round) {
+	if !c.commitCatalog(&s, p, round) {
 		return gone
 	}
 	c.timeline++

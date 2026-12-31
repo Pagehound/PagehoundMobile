@@ -63,13 +63,28 @@ func leaseEnd(taken int64) int64 {
 	return taken + leaseSeconds
 }
 
-func packLibrary(lib *library, scope string) []byte {
+// Everything that takes long, prepared before any lock is taken.
+type packed struct {
+	scope  string
+	data   []byte // nil if it can't be saved
+	covers map[string]bool
+}
+
+func packLibrary(lib *library, scope string) packed {
 	var out bytes.Buffer
 	z, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)
-	if json.NewEncoder(z).Encode(savedLibrary{libraryFormat, scope, lib.taken, *lib}) != nil || z.Close() != nil {
-		return nil
+	p := packed{scope: scope}
+	if json.NewEncoder(z).Encode(savedLibrary{libraryFormat, scope, lib.taken, *lib}) == nil && z.Close() == nil {
+		p.data = out.Bytes()
 	}
-	return out.Bytes()
+	return p
+}
+
+// A complete catalog also decides which covers stay.
+func packCatalog(lib *library, scope string) packed {
+	p := packLibrary(lib, scope)
+	p.covers = coverKeys(lib, scope)
+	return p
 }
 
 // Every function below needs disk held.
@@ -174,7 +189,7 @@ func loseLibrary(root, account string, rejected bool) {
 
 // The first half of a commit. From here an offline start says "connect
 // first" until finishLibrary has everything in agreement.
-func (c *Client) beginLibrary(lib *library, data []byte, scope string) *libraryLease {
+func (c *Client) beginLibrary(lib *library, p packed) *libraryLease {
 	if !c.ownsWaves() {
 		// Storage paused after this login attached. An old list must not
 		// outlive the catalog that replaces it.
@@ -186,14 +201,15 @@ func (c *Client) beginLibrary(lib *library, data []byte, scope string) *libraryL
 	if err := os.Mkdir(c.waveDir, 0700); err != nil && !os.IsExist(err) {
 		return nil
 	}
-	l := &libraryLease{Scope: scope, Until: leaseEnd(lib.taken), Last: time.Now().Unix(), Locked: true,
+	c.listScope = p.scope
+	l := &libraryLease{Scope: p.scope, Until: leaseEnd(lib.taken), Last: time.Now().Unix(), Locked: true,
 		Download: lib.Download, Libraries: lib.Libraries}
 	if l.save(c.waveDir) != nil {
 		os.Remove(leaseFile(c.waveDir))
 		removeList(c.waveDir)
 		return nil
 	}
-	saved := data != nil && hasRoom(filepath.Dir(c.waveDir), int64(len(data))) && replaceFile(listFile(c.waveDir), data) == nil
+	saved := p.data != nil && hasRoom(filepath.Dir(c.waveDir), int64(len(p.data))) && replaceFile(listFile(c.waveDir), p.data) == nil
 	if !saved && !removeList(c.waveDir) {
 		return nil
 	}
@@ -259,7 +275,7 @@ func (c *Client) saveShelf() {
 	if !usable {
 		return
 	}
-	data := packLibrary(&lib, scope)
+	data := packLibrary(&lib, scope).data
 	disk.Lock()
 	defer disk.Unlock()
 	if data == nil || !c.ownsWaves() || c.Closed() || c.AccessChanged() || c.stale.Load() || c.listRound.Load() != round {
@@ -432,6 +448,9 @@ func OpenSaved(dir string) (*Client, error) {
 			_ = s.moveWaves(v.account) // always its own
 		}
 		c.claimWaves(s.root, v.account)
+		if v.lease != nil {
+			c.listScope = v.lease.Scope
+		}
 	}
 	return c, nil
 }
