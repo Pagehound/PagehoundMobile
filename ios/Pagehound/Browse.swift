@@ -64,7 +64,7 @@ private struct TileOffsets: RandomAccessCollection {
 
 // This is deliberately not observable. Scroll visibility only changes the
 // speculative queue. It must not invalidate the grid or track pixel offsets.
-@MainActor private final class ArtworkWindow {
+@MainActor final class ArtworkWindow {
   let owner = UUID()
   var visible: [String: Int] = [:]
   var forward = true
@@ -73,10 +73,13 @@ private struct TileOffsets: RandomAccessCollection {
 struct ArtworkTiles<Content: View>: View {
   @EnvironmentObject private var app: Library
   @Environment(\.browseFilters) private var filters
-  @State private var window = ArtworkWindow()
+  @State private var own = ArtworkWindow()
   let rows: [Tile]
   var kind = "Books"
   var ahead = 3
+  /// A list that wants to know which rows are on screen.
+  var shared: ArtworkWindow?
+  private var window: ArtworkWindow { shared ?? own }
   @ViewBuilder var content: (Tile) -> Content
 
   var body: some View {
@@ -385,9 +388,8 @@ struct Directory: View {
     guard kind == "Collections", !group.isEmpty else { return nil }
     return s.Collections?.first { $0.ID == group }
   }
-  // The book at the top. What is above the list changes when the connection
-  // does, and the list must not move with it.
-  @State private var anchor: String?
+  @State private var window = ArtworkWindow()
+  @State private var top = 0
   @ScaledMetric(relativeTo: .body) private var plusSize: CGFloat = 20
   private func addAction(_ title: String, action: @escaping () -> Void) -> some View {
     let size = min(plusSize, 40)
@@ -480,7 +482,7 @@ struct Directory: View {
         }
       }.frame(maxWidth: 1080, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 10)
         .frame(maxWidth: .infinity)
-    }.scrollPosition(id: $anchor).scrollDismissesKeyboard(.interactively).background(palette.paper)
+    }.id(top).scrollDismissesKeyboard(.interactively).background(palette.paper)
       .environment(\.browseFilters, filters.audience)
       .onChange(of: filters.audience) { _, audience in
         if library { app.libraryFilters = audience }
@@ -547,6 +549,12 @@ struct Directory: View {
       return (load(k, g, query), [], [])
     }.value
     guard !Task.isCancelled, app.client === c else { return }
+    // A shorter library can end above the rows on screen. SwiftUI would stay
+    // there, below the last book.
+    if let first = window.visible.values.min(), first > 0, first >= result.0.count {
+      window = ArtworkWindow()
+      top += 1
+    }
     displayed = f
     (rows, current, newest) = result
   }
@@ -780,10 +788,10 @@ struct Directory: View {
       order: filters.order, branch: filters.branch, scope: filters.scope) : filters
     return LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
       ArtworkTiles(rows: rows, kind: directory ? kind : "Books",
-                   ahead: listMode ? 5 : 2 * columnCount) { row in
+                   ahead: listMode ? 5 : 2 * columnCount, shared: window) { row in
         BookRow(s: s.scoped(filters), item: row, kind: kind, directory: directory, list: listMode, filters: context)
       }
-    }.scrollTargetLayout().onGeometryChange(for: Int.self) { proxy in
+    }.onGeometryChange(for: Int.self) { proxy in
       max(1, min(6, Int((proxy.size.width + 20) / (size == .regular ? 174 : 153))))
     } action: { columnCount = $0 }
   }
