@@ -179,15 +179,20 @@ def start(folder):
         '-t', '18', '-metadata', 'title=Signals', '-metadata', 'artist=Test Author', '-metadata', 'album=Signals',
         '-b:a', '64k', other/'01.mp3')
     if COPIES:
-        tower = shelf/'The Tall Tower'
-        tower.mkdir()
+        # In a library of its own, so a filter can part it from its ebook.
+        tower = folder/'annex/The Tall Tower'
+        tower.mkdir(parents=True)
         run('ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', hum % 1,
             '-t', '40', '-metadata', 'title=The Tall Tower', '-metadata', 'artist=Ada Park', '-metadata', 'album=The Tall Tower',
             '-b:a', '64k', tower/'01.mp3')
     ph = [BINARY,'--state',state]
     run(*ph,'init')
     run(*ph,'library-add','Shelf',shelf)
-    run(*ph,'user-add','reader','--library','Shelf','--download',input=PASSWORD.encode())
+    libraries = ['--library', 'Shelf']
+    if COPIES:
+        run(*ph, 'library-add', 'Annex', folder/'annex')
+        libraries += ['--library', 'Annex']
+    run(*ph,'user-add','reader',*libraries,'--download',input=PASSWORD.encode())
     run(*ph,'promote-admin','reader')
     run(*ph,'user-add','guest','--library','Shelf',input=PASSWORD.encode())
     if RICH:

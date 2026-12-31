@@ -18,7 +18,9 @@ Use your Pagehound username and password. An account with streaming access can l
 
 In **Library**, tap the heading to choose **Books**, **Authors**, **Series** or **Genres**. On wider screens these choices appear side by side. Use the filters beside Search to choose a library, format, reading status or sort order. **Clear filters** removes the format and progress filters. Your search, library and sort order stay in place. The three-dot menu switches between covers and a list and lets you refresh the library.
 
-Under each title, an open book means ebook and headphones mean audiobook. Paired editions show both icons. Offline, you’ll see only the formats saved on your device.
+Under each title, an open book means ebook and headphones mean audiobook. Paired editions show both icons, also offline.
+
+If your library has several files of the same book, it still shows once. On servers from 0.1.7, that includes EPUB files with the same text. Another translation stays a separate book. The book’s page lists every file under **Editions**. Choose one to open its own page, where you can read or download it. Each file keeps its own place, bookmarks and rating. The file joined to an audiobook comes first, then the one you opened last. **Continue** always opens the file you were in.
 
 Open a title and tap the book to read or the headphones to listen. Long press a reading or navigation icon for its name. Wider layouts show names beside the icons. Tap the stars under the cover to rate the book or clear your rating. The rating applies to both editions.
 

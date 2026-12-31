@@ -14,9 +14,9 @@ struct CollectionEntry: Decodable, Identifiable {
   let Shared: Bool
   let Revision: Int64
   var id: String { self.ID }
-  func includes(_ b: Book, in shelf: Shelf) -> Bool {
-    let companion = shelf.book(b.Pair)?.ID
-    return (Items ?? []).contains { $0 == b.ID || $0 == companion }
+  // A book is in a collection if any of its files here is. Compare with work.
+  func works(in shelf: Shelf) -> Set<String> {
+    Set((Items ?? []).compactMap { shelf.book($0)?.work })
   }
 }
 struct HeldPlace: Decodable {
@@ -115,6 +115,9 @@ struct Book: Decodable, Identifiable {
   let Analysis: Job?
   var id: String { self.ID }
   let Stored: Bool?
+  // Every file of one book has the same value. Go works it out.
+  let Work: String?
+  var work: String { Work ?? self.ID }
   // Without a connection only what is on this device can be opened.
   var ready: Bool { !Pagehound.Library.shared.offline || Stored == true }
   var audio: Bool { Kind == "audio" }
@@ -240,7 +243,7 @@ struct Shelf: Decodable {
   let Items: BookIndex
   let RecordingIDs: Set<String>?
   let Manage, Analyze, Download: Bool
-  var works: [Book] { Items.filter { includes($0) && (!$0.audio || book($0.Pair) == nil) } }
+  let CopiesRevision: Int64?
   var recordings: [Book] {
     Items.filter(isRecording).sorted { $0.Place.Updated > $1.Place.Updated }
   }
@@ -1147,7 +1150,12 @@ final class Library: ObservableObject {
         guard self.client === c else { return }
         self.checkingClient = nil
         if c.closed() { self.logout("Your session ended. Sign in again.") }
-        else if !self.recheckAccess(c) { self.waveChecks.send() }
+        else if !self.recheckAccess(c) {
+          self.waveChecks.send()
+          // Files became one book. If something else is running now, the next
+          // check tries again.
+          if let shown = self.shelf?.CopiesRevision, shown != c.copiesRevision() { self.run { _ in } }
+        }
       }
     }
   }

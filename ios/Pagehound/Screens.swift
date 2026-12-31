@@ -745,6 +745,54 @@ private struct RatedCover: View {
   }
 }
 
+struct EditionRow: Decodable, Identifiable {
+  let ID, Format, Detail: String
+  var id: String { self.ID }
+}
+
+// A book can have several files. Each opens on its own page, with its own
+// place, downloads and companion. The ones on this page already do nothing.
+private struct Editions: View {
+  @EnvironmentObject var app: Library
+  @Environment(\.palette) private var palette
+  let shelf: Shelf
+  let files: [EditionRow]
+  let here: Set<String>
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text("Editions").font(.heading(22)).accessibilityAddTraits(.isHeader)
+      ForEach(files) { row in
+        // A filter hides some of them. They open under All books.
+        if let book = shelf.Items.book(row.ID) {
+          if here.contains(row.ID) {
+            line(row, book, opens: false).accessibilityElement(children: .combine)
+          } else {
+            Button {
+              app.path.append(.detail(row.ID, shelf.book(row.ID) == nil ? Filters() : shelf.filters))
+            } label: {
+              line(row, book, opens: true)
+            }.buttonStyle(.plain).accessibilityLabel(row.Format).accessibilityValue(row.Detail)
+          }
+        }
+      }
+    }
+  }
+  private func line(_ row: EditionRow, _ book: Book, opens: Bool) -> some View {
+    HStack(spacing: 12) {
+      Cover(b: book).frame(width: 36).accessibilityHidden(true)
+        .environment(\.browseFilters, shelf.book(row.ID) == nil ? Filters() : shelf.filters)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(row.Format).font(.subheadline.weight(.semibold))
+        Text(row.Detail).font(.subheadline).foregroundStyle(.secondary)
+      }
+      Spacer(minLength: 0)
+      if opens {
+        Image(systemName: "chevron.right").font(.footnote).foregroundStyle(palette.spruce)
+      }
+    }.frame(minHeight: 60).contentShape(Rectangle())
+  }
+}
+
 struct Details: View {
   @Environment(\.palette) private var palette
   @EnvironmentObject var app: Library
@@ -758,6 +806,7 @@ struct Details: View {
   @State private var alert = ""
   private var ebook: Book? { s.ebook(b) }
   private var audio: Book? { s.audio(b) }
+  @State private var files: [EditionRow]?
   @State private var sharing: [String: [SharingAction]] = [:]
   private var editions: [Book] { [ebook, audio].compactMap { $0 } }
   private var personal: Bool { editions.contains(where: \.personal) }
@@ -798,7 +847,10 @@ struct Details: View {
         } else if app.offline {
           Text("Connect to read or listen.").foregroundStyle(.secondary)
         }
-        if b.personal, s.book(b.Pair) == nil, let companion = s.Items.book(b.Pair), !companion.personal {
+        if let files, !files.isEmpty {
+          Editions(shelf: s, files: files, here: Set([b.ID] + editions.map(\.ID)))
+        } else if files != nil, b.personal, s.book(b.Pair) == nil,
+          let companion = s.Items.book(b.Pair), !companion.personal {
           Button("View \(companion.format.lowercased()) in \(s.name(of: companion))") {
             app.path.append(.detail(companion.ID))
           }
@@ -841,6 +893,13 @@ struct Details: View {
       }.padding(20).frame(maxWidth: 820)
     }.frame(maxWidth: .infinity).background(palette.paper)
       .task(id: [String(app.clientEpoch)] + editions.map(\.ID)) { await loadSharing() }
+      .task(id: [String(app.clientEpoch), String(app.revision), b.ID]) {
+        guard let c = app.client else { return }
+        let id = b.ID
+        let text = await Task.detached { c.editions(id) }.value
+        guard !Task.isCancelled, app.client === c else { return }
+        files = (try? JSONDecoder().decode([EditionRow].self, from: Data(text.utf8))) ?? []
+      }
       .task(id: b.Description) {
         let raw = b.Description
         guard raw != displayedSource else { return }
@@ -950,8 +1009,8 @@ struct Details: View {
       if joining {
         TextField("Find an edition", text: $query).textFieldStyle(.roundedBorder)
         ForEach(
-          s.works.filter {
-            $0.Pair.isEmpty && $0.audio != b.audio
+          s.Items.filter {
+            s.includes($0) && $0.Pair.isEmpty && $0.audio != b.audio
               && (query.isEmpty || $0.Title.localizedCaseInsensitiveContains(query))
           }
         ) { other in
