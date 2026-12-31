@@ -397,7 +397,7 @@ final class FlowTests: XCTestCase {
       let search = app.textFields["Search books"]
       if (search.value as? String) != "Tower" {
         tap(search)
-        search.typeText("Tower")
+        search.typeText("Tower\n")
       }
       guard books.firstMatch.waitForExistence(timeout: 5) else {
         throw XCTSkip("Start the fixture with --copies for this test.")
@@ -446,6 +446,30 @@ final class FlowTests: XCTestCase {
     let remove = app.buttons["Remove"].firstMatch
     for _ in 0..<4 where !remove.isHittable { app.swipeUp() }
     capture("Collection of the other file")
+    back()
+    XCTAssertTrue(app.buttons["Filter library"].waitForExistence(timeout: 5))
+    Thread.sleep(forTimeInterval: 1)
+    tap(app.buttons["Collections"].firstMatch)
+    tap(app.buttons["Towers"].firstMatch)
+    tap(app.buttons["Add books"])
+    let picker = app.searchFields.firstMatch
+    tap(picker)
+    picker.typeText("Tower")
+    let choice = app.collectionViews.staticTexts.matching(identifier: "The Tall Tower")
+    XCTAssertTrue(choice.firstMatch.waitForExistence(timeout: 5))
+    Thread.sleep(forTimeInterval: 1)
+    XCTAssertEqual(choice.count, 1)
+    XCTAssertTrue(app.collectionViews.buttons["Remove"].exists)
+    capture("Collection picker")
+    let cancel = app.buttons["close"].firstMatch.exists ? app.buttons["close"].firstMatch : app.buttons["Cancel"].firstMatch
+    if cancel.exists { cancel.tap() }
+    tap(app.buttons["Done"].firstMatch)
+    back()
+    try find()
+    tap(books.firstMatch)
+    for _ in 0..<4 where !shelves.isHittable { app.swipeUp() }
+    tap(shelves)
+    for _ in 0..<4 where !remove.isHittable { app.swipeUp() }
     tap(remove)
     let choices = app.buttons.matching(identifier: "Remove")
     Thread.sleep(forTimeInterval: 1)

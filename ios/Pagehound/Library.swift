@@ -18,6 +18,9 @@ struct CollectionEntry: Decodable, Identifiable {
   func works(in shelf: Shelf) -> Set<String> {
     Set((Items ?? []).compactMap { shelf.book($0)?.work })
   }
+  func includes(_ b: Book, in shelf: Shelf) -> Bool {
+    (Items ?? []).contains { shelf.book($0)?.work == b.work }
+  }
 }
 struct HeldPlace: Decodable {
   let ID: String

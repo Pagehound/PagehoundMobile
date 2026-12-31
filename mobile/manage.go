@@ -97,7 +97,9 @@ func (c *Client) ManageScoped(action, id, value, extra string, base int64, branc
 	}
 	c.mu.RLock()
 	s := c.shelf
-	s.work = s.works()
+	if action == "add" || action == "remove" {
+		s.work = s.works() // under the lock, since a delta can link files
+	}
 	c.mu.RUnlock()
 	switch action {
 	case "create", "rename", "delete", "add", "remove":
@@ -351,7 +353,7 @@ func (c *Client) collection(s library, action, id, value, member string, base in
 		// Any file of the book counts, starting with this one and its companion.
 		keys := []string{book.ID, book.Pair}
 		for i := range s.Items {
-			if key := s.Items[i].ID; s.work[key] == s.work[book.ID] && !slices.Contains(keys, key) {
+			if key := s.Items[i].ID; s.work != nil && s.work[key] == s.work[book.ID] && !slices.Contains(keys, key) {
 				keys = append(keys, key)
 			}
 		}

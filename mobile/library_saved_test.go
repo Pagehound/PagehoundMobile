@@ -901,6 +901,14 @@ func TestPlacesContinueAfterReconnect(t *testing.T) {
 				t.Fatal("the confirmed place or the review is gone")
 			}
 			// Continue lists it from the same place, in both views.
+			// The page of a book with another file says the same as its tile.
+			c.shelf.find("a").Pair, c.shelf.find("e").Pair = "", ""
+			c.shelf.find("secret").Generation = "genA"
+			if rows := editionsOf(t, c, "a"); len(rows) != 2 || strings.Contains(rows[0].Detail, "0:45 left") != continues {
+				t.Fatal("editions", rows)
+			}
+			c.shelf.find("a").Pair, c.shelf.find("e").Pair = "e", "a"
+			c.shelf.find("secret").Generation = "genS"
 			if inProgress := len(c.BrowseScoped("Books", "", "", "audio", "current", "", "house", "shared")) > 2; inProgress != continues {
 				t.Fatal("not under the progress filter")
 			}

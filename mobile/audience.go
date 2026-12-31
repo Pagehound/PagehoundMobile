@@ -361,7 +361,7 @@ func (c *Client) checkCatalog(reading, playing string) catalogCheck {
 		}
 		// Found one by one after a scan too. It only changes which files show
 		// as one book.
-		if copies := cleanCopies(b.Copies); !slices.Equal(row.Copies, copies) {
+		if copies := cleanCopies(b.Copies); row.Kind == "epub" && !slices.Equal(row.Copies, copies) {
 			row.Copies = copies
 			c.copiesRevision.Add(1)
 			c.touched()

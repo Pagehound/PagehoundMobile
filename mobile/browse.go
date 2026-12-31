@@ -195,7 +195,7 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 			}
 		}
 		// Home follows the last unfinished edition. Library categorizes a
-		// work once, even if only one of its two editions is finished.
+		// work once, even if only one of its editions is finished.
 		if state != "continue" {
 			row.recent = lastOpened
 		}

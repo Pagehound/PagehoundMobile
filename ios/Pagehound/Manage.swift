@@ -189,7 +189,7 @@ private struct CollectionLinks: View {
           Spacer()
           if entry.Shared {
             Text("Shared").foregroundStyle(.secondary)
-          } else if entry.works(in: s).contains(b.work) {
+          } else if entry.includes(b, in: s) {
             Button("Remove") { remove = entry }
           } else {
             Button("Add") { app.manage("add", entry.ID, "", b.ID, entry.Revision, filters: s.filters) }

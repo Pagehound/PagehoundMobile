@@ -42,13 +42,30 @@ class OneBookTest {
         found
     }
 
-    private fun shows(vararg text: String, without: String = "") {
+    private fun shows(vararg text: String, without: String? = null) {
         val end = SystemClock.elapsedRealtime() + 8_000
         while (SystemClock.elapsedRealtime() < end) {
-            if (titles().let { it.containsAll(text.toList()) && without !in it }) return
+            if (titles().let { it.containsAll(text.toList()) && (without == null || without !in it) }) return
             SystemClock.sleep(200)
         }
         fail(titles().toString())
+    }
+
+    private fun node(match: (android.view.accessibility.AccessibilityNodeInfo) -> Boolean): android.view.accessibility.AccessibilityNodeInfo {
+        fun find(node: android.view.accessibility.AccessibilityNodeInfo?): android.view.accessibility.AccessibilityNodeInfo? {
+            node ?: return null
+            if (match(node)) return node
+            for (i in 0 until node.childCount) find(node.getChild(i))?.let { return it }
+            return null
+        }
+        return checkNotNull(find(instrumentation.uiAutomation.rootInActiveWindow)) { titles().toString() }
+    }
+
+    private fun tap(text: String) {
+        val place = android.graphics.Rect()
+        node { it.text?.toString() == text }.getBoundsInScreen(place)
+        val command = instrumentation.uiAutomation.executeShellCommand("input tap ${place.centerX()} ${place.centerY()}")
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
     }
 
     @Test
@@ -112,6 +129,25 @@ class OneBookTest {
                 val shelf = Library.shelf!!
                 val towers = shelf.collections.first { it.getString("Name") == "Towers" }
                 assertTrue(first.work in shelf.worksIn(towers))
+                Library.browser.select("Collections")
+                Library.browser.push(Section("Collections", towers.getString("ID"), "Towers"))
+            }
+            // Its picker has one row for the book.
+            shows("Add books", "The Tall Tower")
+            SystemClock.sleep(500)
+            tap("Add books")
+            shows("Find a book")
+            node { it.isEditable }.performAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT,
+                android.os.Bundle().apply { putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "tall tower") },
+            )
+            shows("The Tall Tower", "Remove", without = "Add")
+            assertEquals(1, titles().count { it == "The Tall Tower" })
+            SystemClock.sleep(1_500) // the keyboard moves the button
+            tap("Done")
+            shows("Add books")
+            main {
+                val towers = Library.shelf!!.collections.first { it.getString("Name") == "Towers" }
                 Library.manage("remove", towers.getString("ID"), extra = first.id, base = towers.getLong("Revision"))
             }
             until("removed") { Library.shelf!!.collections.first { it.getString("Name") == "Towers" }.strings("Items").isEmpty() }

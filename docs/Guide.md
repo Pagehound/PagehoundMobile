@@ -22,6 +22,8 @@ Under each title, an open book means ebook and headphones mean audiobook. Paired
 
 If your library has several files of the same book, it still shows once. On servers from 0.1.7, that includes EPUB files with the same text. Another translation stays a separate book. The book’s page lists every file under **Editions**. Choose one to open its own page, where you can read or download it. Each file keeps its own place, bookmarks and rating. The file joined to an audiobook comes first, then the one you opened last. **Continue** always opens the file you were in.
 
+<img src="screenshots/editions-android.png" width="280" alt="The page of The Tall Tower on Android. Under the buttons, Editions lists an ebook with an audiobook, the audiobook, and a second ebook file that opens on its own page.">
+
 Open a title and tap the book to read or the headphones to listen. Long press a reading or navigation icon for its name. Wider layouts show names beside the icons. Tap the stars under the cover to rate the book or clear your rating. The rating applies to both editions.
 
 Tap the text to show or hide the reader controls. Scrolling hides them. During Read Along they disappear after five seconds. With a screen reader active, the controls stay available. Tap the books beside Back to go straight to **Library**. Leaving the reader or player keeps audio playing or paused as you left it. **Stop listening** closes the player.
