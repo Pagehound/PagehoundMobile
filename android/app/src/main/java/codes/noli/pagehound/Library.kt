@@ -618,6 +618,7 @@ internal object Library {
         error = ""
         chosen = false
         connecting = true
+        nudge()
         connect()
     }
 

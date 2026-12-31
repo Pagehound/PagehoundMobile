@@ -181,6 +181,9 @@ func loseSaved(dir, account string, rejected bool) {
 		return
 	}
 	if s, err := readStore(dir); err == nil && s.account() == account {
+		// Places reached offline still continue in what remains.
+		old := disk.owners[s.root]
+		s.local = old != nil && old.local
 		s.claim()
 		s.lock()
 	}

@@ -52,6 +52,8 @@ On supporting servers, you can cancel your own request from the book or **Activi
 
 Pagehound saves your library on the device each time it loads completely. If the server doesn’t answer within a few seconds when you open the app, your saved library opens instead. Home, Library, search, filters, series and collections all work, with covers, places, ratings and waveforms. This includes accounts that can only stream.
 
+<img src="screenshots/offline-android.png" width="280" alt="Home on Android without a connection. A line at the top says when the library was loaded, next to Reconnect. Bracken shows its cover and waveform.">
+
 The line at the top says when the library was last loaded. Books you’ve downloaded open as usual. Others show **Connect to read or listen** on their page. Ratings and collections are read-only until you reconnect.
 
 When the server is back, Pagehound loads the new library and switches to it where you are. It waits while you read, listen or edit, and until a paused audiobook has rested for a minute. To switch right away, choose **Reconnect**. If you listened or read offline, you continue from the place on this device. [Review it](#sync-your-place) in Downloads to send it to the server.

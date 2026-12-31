@@ -504,10 +504,14 @@ func TestSignOutAndSwitchLeaveNoList(t *testing.T) {
 }
 
 // One saved account, restarted against a server that answers with f.
-func restarted(t *testing.T, downloads bool, f fixture) (dir string, c *Client, local *Client) {
+func restarted(t *testing.T, downloads bool, f fixture, edit ...func(*library)) (dir string, c *Client, local *Client) {
 	t.Helper()
 	dir = t.TempDir()
 	first, sessions := listedClient(t, dir, downloads, nil)
+	for _, change := range edit {
+		change(&first.shelf)
+		refreshed(t, first)
+	}
 	if downloads {
 		keep(t, first, "a")
 		refreshed(t, first)
@@ -612,9 +616,18 @@ func TestLossOnOnlyPageCounts(t *testing.T) {
 				text = strings.Replace(text, `"download":true`, `"download":false`, 1)
 			}
 			return ok("{" + text + `,"snapshot":"next","cursor":"","items":` + encode(rows) + "}")
+		}, func(lib *library) {
+			lib.find("a").Pair, lib.find("a").MapID = "", ""
+			lib.find("e").Pair, lib.find("e").MapID = "", ""
 		})
+		// The other library and its recording stay as they were.
 		rows = slices.Clone(local.shelf.Items[:1])
-		rows[0].Pair, rows[0].Waveform = "", ""
+		rows[0].Stored, rows[0].Timeline = false, 0
+		if downloads {
+			if err := local.Playback("a", local.shelf.find("a").Timeline, 25, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if _, err := c.OpenLibrary(); err != nil || walks != 1 || c.AccessChanged() {
 			t.Fatal("the same answer is not outdated", err, walks)
 		}
@@ -623,6 +636,15 @@ func TestLossOnOnlyPageCounts(t *testing.T) {
 		}
 		if err := c.EnableDownloads(dir); err != nil {
 			t.Fatal(err)
+		}
+		if downloads {
+			var view library
+			if json.Unmarshal([]byte(c.View()), &view) != nil || view.Items[0].Place.Seconds != 25 || c.shelf.find("a").Place.Seconds == 25 {
+				t.Fatal("did not continue in the library that remains")
+			}
+			if err := c.Playback("a", c.shelf.find("a").Timeline, 27, ""); err != nil || UnsyncedCount(dir) != 1 {
+				t.Fatal("go on", err)
+			}
 		}
 		local.Disconnect()
 		c.Disconnect()

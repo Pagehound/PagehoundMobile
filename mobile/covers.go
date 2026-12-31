@@ -298,7 +298,7 @@ func (c *Client) fetchMissingThumbs() {
 		}
 		disk.Unlock()
 		c.saveThumb(id, key, from, data)
-		if b.Kind == "audio" && from != id && err != invalid {
+		if b.Kind == "audio" && (from == b.Pair || from == "") && err != invalid {
 			// That was the ebook's cover, so the ebook needs no request.
 			c.saveThumb(b.Pair, mate, from, data)
 		}

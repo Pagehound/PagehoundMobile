@@ -1038,6 +1038,7 @@ final class Library: ObservableObject {
     error = ""
     chosen = false
     connecting = true
+    nudge()
     connect()
   }
 
