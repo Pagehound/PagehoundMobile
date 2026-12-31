@@ -22,6 +22,7 @@ The observations below use an isolated HTTPS server with invented titles, people
 | Account | Appearance, library totals, defaults, sessions, sign out. | Native preferences and server permissions tested on the isolated server. |
 | Administration, invitations, themes | Administration, Add reader, Install a theme. | Real admin and theme responses and theme preview. No live invitations or scans. |
 | Downloads | Three independent automatic switches. Book-level download, cancel and remove. | Both platforms played saved audio and displayed verified cues. Tests cover partial transfer, interruption, incorrect bytes, storage reserve, account switch, expired lease, individual and paired offline moves and lost receipt. |
+| Offline library | Browse everything, reconnect in place. | Both apps restarted without a server, with a server that never answers and with a slow one, for full and streaming-only accounts. Shared tests stop a save between every two steps and cover withdrawn books, lost access, damaged files, expiry, sign-out and account switches. On Android, 1,200 books opened from the saved list, the scroll position survived a reconnection, and an upgrade from the previous release kept its downloads. |
 
 ## Waveforms
 

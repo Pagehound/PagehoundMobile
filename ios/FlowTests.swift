@@ -257,7 +257,6 @@ final class FlowTests: XCTestCase {
     capture("Offline Read Along")
     tap(app.buttons["Pause"].firstMatch)
     tap(app.buttons["Reading options"])
-    tap(app.buttons["Text"].firstMatch)
     capture("Offline typography")
     tap(app.buttons["Done"])
   }

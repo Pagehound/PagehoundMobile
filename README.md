@@ -22,6 +22,8 @@ Enter your server’s HTTPS address, such as `https://books.example.org`, and si
 
 Pagehound streams audiobooks by default and saves EPUBs automatically if your account allows downloads. Open **Book options → Downloads** to save an audiobook. For offline Read Along, save both editions and the timing data.
 
+Your library stays browsable [without a connection](docs/Guide.md#without-a-connection), including books you haven’t downloaded.
+
 [Reader guide](docs/Guide.md) · [Download settings and sync](docs/Guide.md#downloads) · [Android Auto and CarPlay](docs/Build.md#android-auto-and-carplay) · [Privacy policy](PRIVACY.md)
 
 ## License

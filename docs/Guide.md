@@ -48,6 +48,20 @@ Tap the segmented clock at the top of Home, Library or Collections to open **Act
 
 On supporting servers, you can cancel your own request from the book or **Activity**. Choose **Cancel request** while awaiting approval or **Cancel analysis** once approved. Managers can also pause and resume analysis. Canceling a job or choosing **Separate editions** affects everyone who uses that pair.
 
+## Without a connection
+
+Pagehound saves your library on the device each time it loads completely. If the server doesn’t answer within a few seconds when you open the app, your saved library opens instead. Home, Library, search, filters, series and collections all work, with covers, places, ratings and waveforms. This includes accounts that can only stream.
+
+The line at the top says when the library was last loaded. Books you’ve downloaded open as usual. Others show **Connect to read or listen** on their page. Ratings and collections are read-only until you reconnect.
+
+When the server is back, Pagehound loads the new library and switches to it where you are. It waits while you read, listen or edit, and until a paused audiobook has rested for a minute. To switch right away, choose **Reconnect**. If you listened or read offline, you continue from the place on this device. [Review it](#sync-your-place) in Downloads to send it to the server.
+
+Offline access lasts seven days from the last complete load. After that, or if your access to a library changes, connect again first. The app needs a little free space to save the list. If storage is full, or right after an update from an older version, only your downloads are available offline until the next successful load.
+
+If you listened offline and one edition of a pair is waiting for review, its companion also asks you to review saved places before you change its progress.
+
+Small covers take up to 250 MB, enough for about 5,000 books. They’re saved as you browse, and the rest follow on unmetered Wi-Fi while the app is open and idle. Books without a saved cover show their title. Author photos you haven’t seen may be missing.
+
 ## Downloads
 
 In **Account → Downloads**, choose what to save automatically for this account on this device.
@@ -64,9 +78,9 @@ Automatic transfers run while Pagehound is open and idle on unmetered Wi-Fi. Tim
 
 1. Open **Book options → Downloads**. Choose **Download** beside the EPUB or audiobook to start immediately on your current connection.
 2. To use Read Along offline, save both editions, then download **Read Along timing**. Wait until all three show **Downloaded**.
-3. Choose **Open downloads** from the sign-in screen or **Account → Downloads** to check what’s available offline. The Downloads screen shows when access expires.
+3. Choose **Open offline library** in **Account → Downloads** to check what’s available offline. The Downloads screen shows when access expires.
 
-Offline access lasts seven days after the server verifies your account. Use **Reconnect** to renew it. Without a saved session, choose **Sign in to sync** and use the same account.
+Each complete load of your library renews offline access for seven days. Use **Reconnect** to renew it. Without a saved session, choose **Sign in to sync** and use the same account.
 
 You can read, listen and use Read Along offline. To match a new position between editions, change bookmarks or ratings, edit a book or manage analysis, reconnect to the server.
 
@@ -76,7 +90,7 @@ Turning off automatic downloads keeps existing copies. Choose **Remove** on a bo
 
 Pagehound reserves at least 1 GiB of free space for transfers and checks each track before making an audiobook available. If storage fails, you can keep using the server. Free some space and sign in again. Removing downloads to repair storage discards unsynced progress.
 
-On iPhone and iPad, Pagehound loads nearby covers and portraits as you scroll. With download permission, it keeps up to 512 thumbnails or 64 MiB, whichever comes first. It removes older thumbnails to make room for books. **Refresh library** checks for changed artwork. A cached cover alone won’t put the book in your offline library.
+On iPhone and iPad, Pagehound loads nearby covers and portraits as you scroll. With download permission, it keeps up to 512 thumbnails or 64 MiB, whichever comes first. It removes older thumbnails to make room for books. **Refresh library** checks for changed artwork. A cached cover alone doesn’t make a book available to read offline.
 
 A downloaded audiobook keeps its waveform for offline use. The app also saves the waveforms of audiobooks you open or have in progress, even if your account can only stream. They take up to 200 MB, enough for about 2,000 long books. After that, the ones you haven’t opened for longest go first.
 
@@ -104,9 +118,9 @@ The app batches activity updates. The session activity request carries no book i
 
 The app stores your server address, account identifiers and rotating session tokens. It never saves your password. Apple devices use a device-only Keychain item available after first unlock. Android protects an encrypted file with a Keystore key. If the device misses a replacement token or the server revokes the session, sign in again.
 
-The full catalog stays in memory. The app keeps saved editions, artwork, waveforms, timing, download settings and pending progress in private storage excluded from backups.
+The app keeps your library list, saved editions, artwork, waveforms, timing, download settings and pending progress in private storage excluded from backups. It deletes the list when you sign out, switch accounts or lose access.
 
-**Sync before signing out.** Signing out, switching accounts or losing download permission removes saved books and pending progress. A disconnected device learns about revoked access when it reconnects. Its offline access also expires at the end of the seven-day window.
+**Sync before signing out.** Signing out, switching accounts or losing download permission removes saved books. Signing out also removes pending progress. A disconnected device learns about revoked access when it reconnects. Its offline access also expires at the end of the seven-day window.
 
 ### Car audio
 

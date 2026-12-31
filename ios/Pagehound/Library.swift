@@ -1126,7 +1126,7 @@ final class Library: ObservableObject {
   // The playback clock also drives this check when the phone is locked.
   func pollAccess(_ c: MobileClient) {
     guard client === c, !busy, grant == nil, checkingClient == nil,
-      shelf?.PrivateLibrariesV1 == true, !c.offline(),
+      !c.offline(),
       nextAccessCheck.map({ $0 <= .now }) ?? true else { return }
     checkingClient = c
     nextAccessCheck = .now + .seconds(30)
