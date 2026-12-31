@@ -97,6 +97,7 @@ func (c *Client) ManageScoped(action, id, value, extra string, base int64, branc
 	}
 	c.mu.RLock()
 	s := c.shelf
+	s.work = s.works()
 	c.mu.RUnlock()
 	switch action {
 	case "create", "rename", "delete", "add", "remove":
@@ -347,7 +348,14 @@ func (c *Client) collection(s library, action, id, value, member string, base in
 			return missing
 		}
 		present := []string{}
-		for _, key := range []string{book.ID, book.Pair} {
+		// Any file of the book counts, starting with this one and its companion.
+		keys := []string{book.ID, book.Pair}
+		for i := range s.Items {
+			if key := s.Items[i].ID; s.work[key] == s.work[book.ID] && !slices.Contains(keys, key) {
+				keys = append(keys, key)
+			}
+		}
+		for _, key := range keys {
 			if row := s.find(key); row != nil && row.inScope(branch, scope) && slices.Contains(v.Items, key) {
 				present = append(present, key)
 			}

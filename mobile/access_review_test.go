@@ -225,6 +225,7 @@ func TestScopedCollectionKeepsExcludedCompanion(t *testing.T) {
 	}
 }
 
+// The car offers the file that Continue would open.
 func TestCarUsesBrowseRecordingReference(t *testing.T) {
 	c, _ := negotiated(t, nil)
 	copy := *c.shelf.find("a")
@@ -239,7 +240,9 @@ func TestCarUsesBrowseRecordingReference(t *testing.T) {
 			t.Fatal("wrong car projection", view.RecordingIDs)
 		}
 	}
-	check("a")
+	check("copy")
+	c.shelf.find("copy").Place.Finished = true
+	check("a") // nothing to continue, so the joined one leads as in Library
 	c.shelf.find("a").Pair, c.shelf.find("e").Pair = "", ""
 	check("copy")
 }

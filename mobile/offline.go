@@ -487,7 +487,7 @@ func snapshot(b edition, mate *edition, size int64) savedBook {
 	row := edition{ProgressActionsV1: b.ProgressActionsV1, ID: b.ID, Library: b.Library, Visibility: b.Visibility, AudienceRevision: b.AudienceRevision, Generation: b.Generation, Title: b.Title, Author: b.Author, Kind: b.Kind, Pair: b.Pair, Tracks: b.Tracks, Chapters: b.Chapters, TextProfile: b.TextProfile, MapID: b.MapID, Place: b.Place, PairRevision: b.PairRevision, FollowRevision: b.FollowRevision, Follow: b.Follow, Series: b.Series, Number: b.Number,
 		MigrationHeld: b.MigrationHeld, ListeningHeld: b.ListeningHeld || len(b.Held) > 0,
 		SeriesList: b.SeriesList, Contributors: b.Contributors, Genres: b.Genres,
-		Description: b.Description, Narrators: b.Narrators}
+		Description: b.Description, Narrators: b.Narrators, Copies: b.Copies}
 	saved := savedBook{Book: row, Size: size}
 	if mate != nil {
 		saved.OtherGeneration = mate.Generation

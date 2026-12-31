@@ -42,7 +42,7 @@ func (a person) key() string {
 	return "name:" + a.Name
 }
 
-// Browse projects a complete snapshot. A work is a reciprocal pair or a single edition.
+// Browse projects a complete snapshot. Every tile is one book with all its files.
 // Group rows and their destination filters use exactly the same membership rules.
 func (c *Client) Browse(kind, group, search, format, state, order, branch string) string {
 	return c.BrowseScoped(kind, group, search, format, state, order, branch, "")
@@ -54,8 +54,7 @@ func (c *Client) BrowseScoped(kind, group, search, format, state, order, branch,
 		return "[]"
 	}
 	shelf := c.displayed()
-	s, _ := shelf.project(branch, scope)
-	return encode(s.browse(kind, group, search, format, state, order, ""))
+	return encode(shelf.project(branch, scope).browse(kind, group, search, format, state, order, ""))
 }
 
 // A saved copy can outlive its companion or a pairing change. Group editions
@@ -106,23 +105,25 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 		}
 	}
 	out := []tile{}
-	for i := range s.Items {
-		b := &s.Items[i]
-		pair := s.browseCompanion(b)
-		if b.Kind == "audio" && pair != nil {
-			continue
-		}
-		if format == "missing_epub" || format == "missing_audio" {
-			if pair != nil || format == "missing_"+b.Kind {
-				continue
+	for _, units := range s.grouped(state == "continue") {
+		b := units[0].book
+		var editions []*edition
+		ebook, audio, here := false, false, branch == ""
+		for _, u := range units {
+			for _, ed := range u.editions() {
+				editions = append(editions, ed)
+				ebook = ebook || ed.Kind == "epub"
+				audio = audio || ed.Kind == "audio"
+				here = here || ed.Library == branch
 			}
-		} else if pair == nil && format != "" && format != b.Kind {
+		}
+		leading := len(units[0].editions())
+		if !here || format == "epub" && !ebook || format == "audio" && !audio || format == "both" && !(ebook && audio) ||
+			format == "missing_epub" && ebook || format == "missing_audio" && audio {
 			continue
 		}
-		if branch != "" && b.Library != branch && (pair == nil || pair.Library != branch) {
-			continue
-		}
-		row := tile{ID: b.ID, Name: b.Title, title: fold(b.Title), author: fold(b.Author), Status: "Not started"}
+		row := tile{ID: b.ID, Name: b.Title, title: fold(b.Title), author: fold(b.Author), Status: "Not started",
+			HasEbook: ebook, HasAudio: audio}
 		matched := map[string]tile{}
 		match := needle == ""
 		var lastOpened int64
@@ -136,16 +137,12 @@ func (s *library) browse(kind, group, search, format, state, order, branch strin
 				groups[id] = &tile{ID: id, Name: name}
 			}
 		}
-		for _, ed := range []*edition{b, pair} {
-			if ed == nil {
-				continue
-			}
-			row.HasEbook = row.HasEbook || ed.Kind == "epub"
-			row.HasAudio = row.HasAudio || ed.Kind == "audio"
+		for n, ed := range editions {
 			p := ed.Place
 			lastOpened = max(lastOpened, p.Updated)
-			active := !p.Finished && (p.Seconds > 0 || p.Paragraph > 0 || p.Spine != nil && *p.Spine > 0)
-			if active && (!current || p.Updated > row.recent) {
+			active := p.active()
+			// Never show one file's place on a tile that opens another.
+			if n < leading && active && (row.RecentID == "" || p.Updated > row.recent) {
 				row.RecentID = ed.ID
 				row.recent = p.Updated
 			}

@@ -102,7 +102,9 @@ type edition struct {
 	Analysis                                                        *job
 	TextProfile                                                     *profile
 	Waveform                                                        string
-	Stored                                                          bool // complete on this device, set only offline
+	Copies                                                          []string // other EPUBs with the same text
+	Work                                                            string   // the book, set only for the apps
+	Stored                                                          bool     // complete on this device, set only offline
 }
 
 func (b edition) duration() float64 {
@@ -130,6 +132,7 @@ type library struct {
 	Username                  string
 	Items                     []edition
 	byID                      map[string]int
+	work                      map[string]string // books of the whole catalog, behind a filter
 }
 
 var hexDigest = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -159,10 +162,16 @@ func (c *Client) View() string {
 		return encode(library{})
 	}
 	view := c.displayed()
-	if view.RecordingIDs == nil {
-		view.selectRecordings()
+	view.Items = slices.Clone(view.Items)
+	work := view.works()
+	for i := range view.Items {
+		view.Items[i].Work = work[view.Items[i].ID]
 	}
-	return encode(view)
+	view.selectRecordings(c.local)
+	return encode(struct {
+		library
+		CopiesRevision int64
+	}{view, c.copiesRevision.Load()})
 }
 func (c *Client) Reload() error {
 	c.writes.Lock()
@@ -245,7 +254,6 @@ func (c *Client) walkCatalog() error {
 		return err
 	}
 	s.taken = time.Now().Unix()
-	s.selectRecordings()
 	disk.Lock()
 	account, attached := c.sessionAccount, c.ownsWaves()
 	disk.Unlock()
@@ -348,6 +356,7 @@ func (c *Client) readCatalog(s *library) error {
 			if len(b.Contributors) == 0 && b.Author != "" {
 				b.Contributors = []person{{Name: b.Author}}
 			}
+			b.Copies, b.Work = cleanCopies(b.Copies), ""
 			s.byID[b.ID] = len(s.Items)
 			s.Items = append(s.Items, b)
 		}
