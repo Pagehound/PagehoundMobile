@@ -574,7 +574,7 @@ func (c *Client) DownloadAlert(id string) string {
 		return s.notice
 	}
 	if s.Until-time.Now().Unix() < 86400 && len(s.Books) > 0 {
-		return "Sign in soon to keep your downloads available."
+		return "Connect soon to keep offline access."
 	}
 	return ""
 }

@@ -52,8 +52,8 @@ internal fun BookButtons(
     active: Mode? = null,
     unavailable: (() -> Unit)? = null,
 ) {
-    val e = s.ebook(b)?.takeIf { s.download }
-    val a = s.audio(b)
+    val e = s.ebook(b)?.takeIf { s.download && it.ready }
+    val a = s.audio(b)?.takeIf { it.ready }
     val listening = recent ?: (a != null && (e == null ||
         !a.finished && (e.finished || a.played > e.played)))
     val current = active ?: when {
@@ -231,14 +231,14 @@ private fun RelatedRow(row: JSONObject, s: Shelf) {
 private fun RatedCover(b: Book, width: Dp = 116.dp) {
     Column(Modifier.width(width), horizontalAlignment = Alignment.CenterHorizontally) {
         Cover(b, Modifier.fillMaxWidth())
-        if (!app.offline) {
-            val rating = b.raw.getInt("Rating")
+        val rating = b.raw.getInt("Rating")
+        if (!app.offline || rating > 0) {
             var open by remember { mutableStateOf(false) }
             Box {
                 Row(
                     Modifier.fillMaxWidth()
                         .height(48.dp)
-                        .clickable(enabled = !app.blocked && !app.busy, role = Role.Button) {
+                        .clickable(enabled = !app.blocked && !app.busy && !app.offline, role = if (app.offline) null else Role.Button) {
                             open = true
                         }
                         .semantics {
@@ -322,13 +322,13 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
     val client = app.client ?: return
     val scope = app.scopeFor(b.id)
     val rows by
-        produceState<List<JSONObject>?>(null, client, s, b.id, scope) {
+        produceState<List<JSONObject>?>(null, app.clientEpoch, s, b.id, scope) {
             value = withContext(Dispatchers.Default) {
                 JSONArray(client.relatedScoped(b.id, scope.branch, scope.audience)).objects()
             }
         }
     val notice by
-        produceState("", client, b.id) {
+        produceState("", app.clientEpoch, b.id) {
             while (isActive && s.download) {
                 value = withContext(Dispatchers.IO) { client.downloadAlert(b.id) }
                 delay(3000)
@@ -378,7 +378,11 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                     }
                 }
         }
-        item { BookButtons(s, b, unavailable = { choose(READ_ALONG_SETTINGS) }) }
+        item {
+            if (a?.ready == true || e?.ready == true && s.download)
+                BookButtons(s, b, unavailable = { choose(READ_ALONG_SETTINGS) })
+            else if (app.offline) Hint("Connect to read or listen.")
+        }
         if (b.private && b.pair !in s.books)
             app.shelf?.books?.get(b.pair)?.takeIf { !it.private }?.let { other ->
                 item {
@@ -396,7 +400,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
         }
         if (!app.offline && listOfNotNull(e, a).any { it.raw.list("Held").isNotEmpty() })
             item { PlaceDecision(s, b) }
-        if (e != null && !s.download)
+        if (e != null && !s.download && !app.offline)
             item {
                 Hint(
                     "Reading requires download permission on Pagehound. Ask the server administrator for access."
@@ -427,7 +431,7 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                 }
             }
         rows?.forEach { row -> item { RelatedRow(row, s) } }
-        if (rows?.isEmpty() == true && a != null && a.chapters.isNotEmpty())
+        if (rows?.isEmpty() == true && a != null && a.ready && a.chapters.isNotEmpty())
             item {
                 var chapters by remember { mutableStateOf(false) }
                 Column {

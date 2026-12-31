@@ -158,7 +158,7 @@ class AudioBrowserTest {
             java.nio.file.Files.createDirectory(parent.resolve("PagehoundOffline/index.new"))
             main { Library.service!!.seek(44.0) }
             until { !local.canLeaveLibrary() && Library.unconfirmed.contains("44") }
-            main { Library.leaveDownloads() }
+            main { Library.reconnect() }
             until { Library.confirmSwitch && !Library.busy }
             main {
                 Library.confirmSwitch = false
@@ -172,7 +172,7 @@ class AudioBrowserTest {
             java.nio.file.Files.createDirectory(marker)
             main { Library.service!!.seek(46.0) }
             until { !local.canLeaveLibrary() && Library.unconfirmed.contains("46") }
-            main { Library.leaveDownloads() }
+            main { Library.reconnect() }
             until { Library.confirmSwitch && !Library.busy }
             main {
                 Library.confirmSwitch = false

@@ -3,6 +3,8 @@ package codes.noli.pagehound
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network as Connection
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.*
@@ -97,6 +99,7 @@ internal class Book(val raw: JSONObject) {
     val title = raw.getString("Title")
     val author = raw.getString("Author")
     val audio = raw.getString("Kind") == "audio"
+    val stored = raw.optBoolean("Stored")
     val place = raw.getJSONObject("Place")
     val seconds = place.getDouble("Seconds")
     val played = place.getLong("Updated")
@@ -105,6 +108,8 @@ internal class Book(val raw: JSONObject) {
     val duration = tracks.sumOf { it.getDouble("Seconds") }
     val marks = raw.list("Bookmarks")
     val job = raw.optJSONObject("Analysis")
+    // Without a connection only what is on this device can be opened.
+    val ready get() = !Library.offline || stored
 
     val location
         get() =
@@ -144,7 +149,7 @@ internal class Shelf(
     private val projectedRecordings = data.strings("RecordingIDs").toSet()
 
     fun carRecordings(scope: CatalogScope) =
-        if (scope.filtered) recordings.filter(scope::includes)
+        if (scope.filtered) recordings.filter { scope.includes(it) && it.ready }
         else recordings.filter { it.id in projectedRecordings }
 
     fun downloadAssets(id: String, scope: CatalogScope, assets: List<JSONObject>): List<JSONObject> {
@@ -257,6 +262,7 @@ internal object Library {
         if (!foreground) {
             foreground = true
             noteUse(entry = true)
+            nudge()
         }
     }
 
@@ -265,6 +271,7 @@ internal object Library {
         if (windows == 0 && !replacing) {
             foreground = false
             noteUse(flush = true)
+            client?.let { scope.launch(Dispatchers.IO) { it.saveLibrary() } }
         }
     }
 
@@ -284,6 +291,7 @@ internal object Library {
         application = context.applicationContext
         directory = context.noBackupFilesDir.absolutePath
         sessions = Mobile.newSessions(SignInStore(directory), directory)
+        watchNetwork(context.applicationContext)
         restore(context.applicationContext)
     }
 
@@ -312,15 +320,21 @@ internal object Library {
                 }
                 remembered = true
                 pending = c
-                if (Build.VERSION.SDK_INT >= 37 &&
-                    context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) !=
-                        PackageManager.PERMISSION_GRANTED &&
-                    withContext(Dispatchers.IO) { localServer(c.server()) }
-                ) {
+                val saved = withContext(Dispatchers.IO) { Mobile.canOpenSaved(directory) }
+                if (attempt != epoch) return@launch
+                if (needsNetwork(c)) {
+                    if (saved && ordered.withLock { showSaved(attempt) }) {
+                        drop(c)
+                        return@launch
+                    }
+                    if (attempt != epoch) return@launch
                     needsPermission = true
                     recovery = "Allow nearby devices to reconnect to your local Pagehound server."
                     busy = false
-                } else openLibrary(c)
+                } else {
+                    if (saved) scope.launch { watchStart(c, attempt) }
+                    openLibrary(c)
+                }
             } catch (e: Exception) {
                 if (attempt == epoch) {
                     busy = false
@@ -336,6 +350,266 @@ internal object Library {
             error = "Couldn’t save your sign-in. You may need to sign in again next time."
     }
     private var application: Context? = null
+
+    // When the server sent the saved list, or 0 for downloads only.
+    var savedAt by mutableLongStateOf(0)
+        private set
+    // The reader asked for a connection while the offline library is open.
+    var connecting by mutableStateOf(false)
+        private set
+    var askNetwork by mutableStateOf(false)
+        private set
+    // Open sheets and dialogs. A new library must not replace what they edit.
+    var holds = 0
+    private var chosen = false // opened offline on purpose
+    private var stoppedAt = 0L
+    private var nextTry = 0L
+    private var tryDelay = 0L
+
+    private fun publish(c: Client, listing: Shelf) {
+        client = c
+        clientEpoch++
+        shelf = listing
+        savedAt = if (c.offline()) c.savedAt() else 0
+        if (c.offline()) watchSaved(c)
+        service?.changed()
+    }
+
+    private suspend fun needsNetwork(c: Client) =
+        Build.VERSION.SDK_INT >= 37 &&
+            application?.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) !=
+                PackageManager.PERMISSION_GRANTED &&
+            withContext(Dispatchers.IO) { localServer(c.server()) }
+
+    private suspend fun drop(c: Client) {
+        if (pending === c) pending = null
+        withContext(Dispatchers.IO) { c.disconnect() }
+    }
+
+    // A server that doesn't answer must not hold back what is on the device.
+    // Once it answers, a large library may take its time.
+    private suspend fun watchStart(c: Client, attempt: Int) {
+        var answers = 0L
+        var since = SystemClock.elapsedRealtime()
+        while (attempt == epoch && pending === c && client == null) {
+            delay(200)
+            val now = SystemClock.elapsedRealtime()
+            if (c.answers() != answers) {
+                answers = c.answers()
+                since = now
+            }
+            if (now - since >= if (answers == 0L) 3_000 else 10_000) {
+                ordered.withLock { showSaved(attempt) }
+                return
+            }
+        }
+    }
+
+    // Caller holds ordered, like everything that replaces the client.
+    private suspend fun showSaved(attempt: Int): Boolean {
+        if (attempt != epoch || client != null) return false
+        val opened =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val local = checkNotNull(Mobile.openSaved(directory))
+                    local to Shelf(JSONObject(local.view()))
+                }.getOrNull()
+            } ?: return false
+        if (attempt != epoch) {
+            withContext(Dispatchers.IO) { opened.first.disconnect() }
+            return false
+        }
+        busy = false
+        restoring = false
+        recovery = ""
+        publish(opened.first, opened.second)
+        return true
+    }
+
+    // Never load a catalog that couldn't be shown right away.
+    private val eligible: Boolean
+        get() =
+            offline && foreground && !busy && !blocked && !playing && holds == 0 && unsaved.isEmpty() &&
+                grant == null && upload == null && sharingReview == null && modePrompt == null &&
+                confirming == null && !confirmSwitch && lockedBooks.isEmpty() &&
+                route !in setOf("read", "player", "tools", "sharing") &&
+                (connecting || !chosen &&
+                    (current.isEmpty() || SystemClock.elapsedRealtime() - stoppedAt > 60_000))
+
+    private fun nudge() {
+        nextTry = minOf(nextTry, SystemClock.elapsedRealtime())
+    }
+
+    private fun watchNetwork(context: Context) {
+        val network = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        network.registerDefaultNetworkCallback(
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Connection) {
+                    scope.launch { nudge() }
+                }
+            }
+        )
+    }
+
+    private fun watchSaved(local: Client) {
+        stoppedAt = 0
+        tryDelay = 30_000
+        nextTry = SystemClock.elapsedRealtime() + tryDelay
+        scope.launch {
+            while (client === local) {
+                delay(1_000)
+                if (client !== local) break
+                if (playing) stoppedAt = SystemClock.elapsedRealtime()
+                if (local.sessionEnded()) logout("Your session ended. Sign in again.")
+                else if (remembered && pending == null && eligible && SystemClock.elapsedRealtime() >= nextTry)
+                    connect()
+            }
+        }
+    }
+
+    // The offline library stays open until the new one is complete.
+    private suspend fun connect() {
+        val attempt = epoch
+        val local = client
+        val store = sessions ?: return
+        nextTry = SystemClock.elapsedRealtime() + tryDelay
+        val saved = withContext(Dispatchers.IO) { runCatching { Mobile.restore(store, Network()) } }
+        val c = saved.getOrNull()
+        if (attempt != epoch || client !== local) {
+            withContext(Dispatchers.IO) { c?.disconnect() }
+            return
+        }
+        if (c == null) {
+            if (saved.isSuccess) remembered = false
+            else if (connecting) error = "Couldn’t open your saved sign-in. Unlock your device and try again."
+            connecting = false
+            return
+        }
+        if (needsNetwork(c)) {
+            drop(c)
+            askNetwork = connecting
+            connecting = false
+            return
+        }
+        pending = c
+        val result = load(c)
+        if (attempt == epoch && pending === c) swap(c, result)
+    }
+
+    private suspend fun load(c: Client) =
+        withContext(Dispatchers.IO) {
+            runCatching { c.openLibrary().takeIf { it.isNotEmpty() }?.let { Shelf(JSONObject(it)) } }
+        }
+
+    private suspend fun swap(c: Client, result: Result<Shelf?>) {
+        val attempt = epoch
+        val local = client
+        val asked = connecting
+        if (local == null || result.getOrNull() == null) {
+            // A server that answers but can't deliver gets more time.
+            nextTry = SystemClock.elapsedRealtime() + tryDelay
+            if (c.answers() > 0) tryDelay = minOf(tryDelay * 2, 600_000)
+            connecting = false
+            if (asked) error = result.exceptionOrNull()?.message
+                ?: "Your library is still updating. Try again in a moment."
+            drop(c)
+            return
+        }
+        if (!eligible) {
+            nextTry = SystemClock.elapsedRealtime()
+            connecting = false
+            drop(c)
+            return
+        }
+        // Queue the last place first. From then on nothing new may start.
+        service?.pause()
+        busy = true
+        ordered.withLock {
+            if (attempt != epoch || client !== local) return
+            connecting = false
+            if (!local.canLeaveLibrary()) {
+                busy = false
+                confirmSwitch = asked
+                drop(c)
+                return
+            }
+            service?.clear()
+            current = ""
+            pending = null
+            val opened =
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        c.enableDownloads(directory)
+                        // Places reached offline are laid over the new list.
+                        Shelf(JSONObject(c.view()))
+                    }.onFailure { c.disconnect() }
+                }
+            if (attempt != epoch) {
+                withContext(Dispatchers.IO) { c.disconnect() }
+                return
+            }
+            busy = false
+            val listing = opened.getOrNull()
+            if (listing == null) {
+                error = opened.exceptionOrNull()?.message ?: "Couldn’t save on this device."
+                if (local.accessEnded()) {
+                    // This device may no longer show the old list.
+                    val issue = error
+                    reset("", erase = false, detach = true)
+                    restoring = true
+                    recovery = issue
+                }
+                return
+            }
+            if (selected.isNotEmpty() && selected !in listing.books) {
+                selected = ""
+                if (route == "book") route = "home"
+            }
+            visited.removeAll { it.id !in listing.books }
+            browser.keepFilters(listing)
+            opened(c, listing)
+            withContext(Dispatchers.IO) { local.disconnect() }
+        }
+    }
+
+    // An online library is on screen.
+    private fun opened(c: Client, listing: Shelf) {
+        restoring = false
+        remembered = sessions != null
+        checkSignIn()
+        if (c.storagePaused())
+            error = "Downloads are paused. You can still stream. Check Downloads in Account."
+        publish(c, listing)
+        pendingChoice = c.pendingDecision()
+        watchAccess(c)
+        if (foreground) noteUse(entry = true)
+        readPreferences()
+    }
+
+    fun reconnect() {
+        val local = client ?: return
+        if (busy || connecting || !local.offline()) return
+        if (!remembered) {
+            leaveDownloads()
+            return
+        }
+        if (blocked || !local.canLeaveLibrary()) {
+            confirmSwitch = true
+            return
+        }
+        service?.pause()
+        error = ""
+        connecting = true
+        // An attempt that is already running answers this too.
+        if (pending == null) scope.launch { connect() }
+    }
+
+    fun networkAnswer(granted: Boolean) {
+        askNetwork = false
+        if (granted) reconnect()
+        else error = "Allow nearby devices in Android settings to connect to your local Pagehound server."
+    }
+
     val offline
         get() = client?.offline() == true
 
@@ -388,9 +662,11 @@ internal object Library {
                     return@withLock
                 }
                 try {
+                    val previous = client
                     val (c, list) =
                         withContext(Dispatchers.IO) {
-                            val local = checkNotNull(Mobile.openDownloads(directory))
+                            previous?.saveLibrary()
+                            val local = checkNotNull(Mobile.openSaved(directory))
                             local to Shelf(JSONObject(local.view()))
                         }
                     if (attempt != epoch) {
@@ -398,13 +674,12 @@ internal object Library {
                         return@withLock
                     }
                     logout(detach = true)
-                    client = c
-                    shelf = list
-                    service?.changed()
+                    chosen = previous != null
+                    publish(c, list)
                 } catch (e: Exception) {
                     if (attempt == epoch) {
                         busy = false
-                        error = e.message ?: "Couldn’t open downloads."
+                        error = e.message ?: "Couldn’t open your saved library."
                     }
                 }
             }
@@ -414,6 +689,10 @@ internal object Library {
     fun leaveDownloads(expired: Boolean = false, discard: Boolean = false) {
         val c = client ?: return
         if (busy) return
+        if (c.sessionEnded()) {
+            logout("Your session ended. Sign in again.")
+            return
+        }
         if (!discard) service?.pause()
         busy = true
         scope.launch {
@@ -421,13 +700,13 @@ internal object Library {
                 if (client !== c) return@withLock
                 if (expired || c.accessEnded() || discard || c.canLeaveLibrary()) {
                     logout(
-                        if (expired && !remembered) "Sign in to renew your downloads." else "",
+                        if (expired && !remembered) "Sign in to renew offline access." else "",
                         detach = true,
                     )
                     // Expiration is a passive event, even if the reader is visible.
                     if (expired && remembered) {
                         restoring = true
-                        recovery = "Reconnect to renew access to your downloads."
+                        recovery = "Reconnect to renew offline access."
                     } else if (remembered) application?.let { restore(it) }
                 } else {
                     busy = false
@@ -456,7 +735,11 @@ internal object Library {
         get() = unsaved.values.sorted().joinToString("\n")
 
     private var epoch by mutableIntStateOf(0)
-    val clientEpoch get() = epoch
+    // Views belong to a sign-in and survive a reconnection. Whatever uses the
+    // client restarts with it.
+    val visit get() = epoch
+    var clientEpoch by mutableIntStateOf(0)
+        private set
 
     private var downloadOrigin = "account"
 
@@ -783,66 +1066,68 @@ internal object Library {
         busy = true
         retryUntil = null
         scope.launch {
-            try {
-                val listing =
-                    withContext(Dispatchers.IO) {
-                        c.openLibrary().takeIf { it.isNotEmpty() }?.let { Shelf(JSONObject(it)) }
-                    }
+            val result = load(c)
+            if (attempt != epoch || pending !== c) return@launch
+            val first = ordered.withLock {
                 if (attempt != epoch || pending !== c) return@launch
-                busy = false
-                if (listing == null) {
-                    if (restoring) {
-                        recovery = "Your library is still updating. Try again in a moment."
-                        return@launch
-                    }
+                (client == null).also { if (it) openFirst(c, result, attempt) }
+            }
+            // The saved library opened while this one was loading.
+            if (!first) swap(c, result)
+        }
+    }
+
+    private suspend fun openFirst(c: Client, result: Result<Shelf?>, attempt: Int) {
+        val listing = result.getOrNull()
+        if (listing == null) {
+            val issue = result.exceptionOrNull()
+            if (c.closed()) {
+                logout(issue?.message ?: "Couldn’t load the library.")
+                return
+            }
+            if (restoring && showSaved(attempt)) {
+                if (c.answers() > 0) tryDelay = 60_000
+                drop(c)
+                return
+            }
+            if (attempt != epoch) return
+            busy = false
+            when {
+                restoring -> recovery = issue?.let { it.message ?: "Couldn’t reach Pagehound. Try again." }
+                    ?: "Your library is still updating. Try again in a moment."
+                issue != null -> logout(issue.message ?: "Couldn’t load the library.")
+                else -> {
                     retryUntil = SystemClock.elapsedRealtime() + 300_000L
                     scope.launch {
                         delay(300_000L)
                         expireRetry()
                     }
-                    return@launch
                 }
-                // The cancelable login ended at the epoch check above.
-                // Do not touch another account's downloads before then.
-                val resumed = restoring
-                pending = null
-                busy = true
-                withContext(Dispatchers.IO) {
-                    try {
-                        c.enableDownloads(directory)
-                        if (!resumed) sessions?.remember(c)
-                    } catch (e: Exception) {
-                        if (resumed) c.disconnect() else c.close()
-                        throw e
-                    }
-                }
-                if (attempt != epoch) {
-                    withContext(Dispatchers.IO) { c.disconnect() }
-                    return@launch
-                }
-                busy = false
-                restoring = false
-                remembered = sessions != null
-                checkSignIn()
-                if (c.storagePaused())
-                    error =
-                        "Downloads are paused. You can still stream. Check Downloads in Account."
-                client = c
-                pendingChoice = c.pendingDecision()
-                watchAccess(c)
-                if (foreground) noteUse(entry = true)
-                readPreferences()
-                shelf = listing
-                service?.changed()
-            } catch (e: Exception) {
-                if (attempt != epoch) return@launch
-                // A failure while attaching downloads deliberately detached the
-                // temporary client. Retry from the still-valid saved login.
-                if (restoring && (pending == null || !c.closed())) {
-                    busy = false
-                    recovery = e.message ?: "Couldn’t reach Pagehound. Try again."
-                } else logout(e.message ?: "Couldn’t load the library.")
             }
+            return
+        }
+        // The cancelable login ended at the epoch check above.
+        // Do not touch another account's downloads before then.
+        val resumed = restoring
+        pending = null
+        val issue =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    c.enableDownloads(directory)
+                    if (!resumed) sessions?.remember(c)
+                }.onFailure { if (resumed) c.disconnect() else c.close() }.exceptionOrNull()
+            }
+        if (attempt != epoch) {
+            withContext(Dispatchers.IO) { c.disconnect() }
+            return
+        }
+        busy = false
+        when {
+            issue == null -> opened(c, listing)
+            // Attaching downloads failed and detached the temporary client.
+            // Retry from the still valid saved login.
+            restoring -> recovery = issue.message ?: "Couldn’t reach Pagehound. Try again."
+            else -> logout(issue.message ?: "Couldn’t load the library.")
         }
     }
 
@@ -940,12 +1225,17 @@ internal object Library {
         needsPermission = false
         confirming = null
         confirmSwitch = false
+        connecting = false
+        askNetwork = false
+        chosen = false
+        savedAt = 0
         toolBusy = false
         accessLost = false
         pendingChoice = ""
         retryFailed = false
         sharingReview = null
         epoch++
+        clientEpoch++
         val transfer = upload
         upload = null
         grant = null
@@ -954,7 +1244,7 @@ internal object Library {
         browser = BrowseState()
         type = TypographyChoice()
         unsaved.clear()
-        val old = client ?: pending
+        val old = listOfNotNull(client, pending)
         retryUntil = null
         pending = null
         client = null
@@ -987,7 +1277,7 @@ internal object Library {
             previous?.join()
             if (erase) {
                 val issue = runCatching {
-                    sessions?.removeDownloads() ?: old?.eraseDownloads()
+                    sessions?.removeDownloads() ?: old.firstOrNull()?.eraseDownloads()
                 }.exceptionOrNull()
                 withContext(Dispatchers.Main) {
                     busy = false
@@ -995,7 +1285,7 @@ internal object Library {
                 }
             }
             transfer?.close()
-            if (detach) old?.disconnect() else old?.close()
+            old.forEach { if (detach) it.disconnect() else it.close() }
         }
     }
 
@@ -1299,7 +1589,7 @@ internal object Library {
     }
 
     fun read(b: Book, spine: Int? = null, paragraph: Int? = null, along: Boolean = false) {
-        if (busy || blocked || grant != null) return
+        if (busy || blocked || grant != null || !b.ready) return
         if (route != "player" && route != "read") returnTo = if (route == "book") "book" else "home"
         noteUse()
         if (!along && current == b.pair) service?.pause()
@@ -1313,7 +1603,7 @@ internal object Library {
     }
 
     fun listen(b: Book, position: Double? = null, stay: Boolean = false) {
-        if (blocked || busy || grant != null) return
+        if (blocked || busy || grant != null || !b.ready) return
         val owner =
             service
                 ?: run {

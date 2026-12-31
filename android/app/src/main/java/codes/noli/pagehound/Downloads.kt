@@ -88,13 +88,13 @@ internal fun SavedSignIn(reconnecting: Boolean = false) {
                 Mobile.savedCount(app.directory).toInt() to
                     Mobile.unsyncedCount(app.directory).toInt()
             }
-        canOpen = withContext(Dispatchers.IO) { Mobile.canOpenDownloads(app.directory) }
+        canOpen = withContext(Dispatchers.IO) { Mobile.canOpenSaved(app.directory) }
         count = summary.first
         pending = summary.second
     }
+    if (canOpen)
+        OutlinedButton({ app.useDownloads() }, Modifier.fillMaxWidth()) { Text("Open offline library") }
     if (count > 0) {
-        if (canOpen)
-            OutlinedButton({ app.useDownloads() }, Modifier.fillMaxWidth()) { Text("Open downloads") }
         if (!reconnecting) Hint(
             "Signing in to another account removes these downloads" +
                 if (pending > 0) ". Unsynced places stay with that account." else "."
@@ -245,8 +245,8 @@ internal fun DownloadPanel(id: String) {
                     }
                 }
             }
-            if (local) EdgeAction(app.reconnectLabel) { app.leaveDownloads() }
-            else if (d.getInt("Count") > 0) EdgeAction("Open downloads") { app.useDownloads() }
+            if (local) EdgeAction(app.reconnectLabel, enabled = !app.connecting) { app.reconnect() }
+            else if (d.getInt("Count") > 0) EdgeAction("Open offline library") { app.useDownloads() }
         } else Heading("On this device", 22)
         if (d.optString("Notice").isNotBlank()) Hint(d.getString("Notice"))
         for (a in assets) {

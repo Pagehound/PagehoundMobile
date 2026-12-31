@@ -21,6 +21,7 @@ import org.json.*
 
 @Composable
 internal fun Confirm(title: String, dismiss: () -> Unit, action: () -> Unit) {
+    Hold()
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Heading(title, 22) },
@@ -501,7 +502,7 @@ internal fun Account(s: Shelf) {
             if (app.offline) {
                 AccountLink(app.reconnectLabel, R.drawable.reconnect, opensPage = false) {
                     app.noteUse()
-                    app.leaveDownloads()
+                    app.reconnect()
                 }
             } else {
                 AccountLink("Appearance", R.drawable.appearance) {

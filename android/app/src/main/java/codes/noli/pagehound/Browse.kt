@@ -20,7 +20,11 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import android.text.format.DateUtils
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -119,6 +123,12 @@ internal class BrowseState {
         app.route = "home"
     }
 
+    // A library can be gone after a reconnection. Keep everything else.
+    fun keepFilters(s: Shelf) {
+        val libraries = s.data.list("Libraries").map { it.optString("ID") }
+        scopes.filterValues { it.branch.isNotEmpty() && it.branch !in libraries }.keys.forEach { scopes.remove(it) }
+    }
+
     fun back() {
         if (stack.isEmpty()) return
         val left = stack.removeAt(stack.lastIndex)
@@ -157,7 +167,7 @@ internal fun Destinations() {
                 "Library" to R.drawable.books,
                 "Collections" to R.drawable.shelves,
             )
-            .take(if (app.offline) 2 else 3)
+            .take(if (app.offline && app.savedAt == 0L) 2 else 3)
     DestinationRow(tabs, app.browser.tab) { app.browser.select(it) }
 }
 
@@ -301,9 +311,36 @@ private fun More(nav: BrowseState, layout: Boolean = true, collectionAction: ((S
 
 @Composable
 private fun AccountActions(layout: Boolean = true) {
-    if (app.offline) Hint("Offline") else ActivityAction()
+    ActivityAction()
     More(app.browser, layout)
     IconButton({ app.route = "account" }) { Icon(Icons.Default.AccountCircle, "Account") }
+}
+
+// Said once, where the reader starts. Nothing on the books repeats it.
+@Composable
+private fun OfflineLine() {
+    if (!app.offline) return
+    val context = LocalContext.current
+    val text =
+        if (app.connecting) "Connecting…"
+        else if (app.savedAt == 0L) "Offline. Downloads only."
+        else "Offline. Library from ${savedTime(context, app.savedAt)}."
+    FlowRow(Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Hint(text) }
+        EdgeAction(app.reconnectLabel, enabled = !app.connecting && !app.busy) { app.reconnect() }
+    }
+}
+
+private fun savedTime(context: android.content.Context, seconds: Long): String {
+    val at = seconds * 1000
+    val day =
+        when {
+            DateUtils.isToday(at) -> "today"
+            DateUtils.isToday(at + DateUtils.DAY_IN_MILLIS) -> "yesterday"
+            else -> DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH)
+        }
+    return day + ", " + android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(at))
 }
 
 @Composable
@@ -685,6 +722,7 @@ private fun Filters(s: Shelf, p: Section, directory: Boolean, close: () -> Unit)
         containerColor = colors.surface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
+        Hold()
         Column(pad.fillMaxWidth().padding(bottom = 16.dp)) {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 Heading("Filters")
@@ -746,7 +784,7 @@ private fun Filters(s: Shelf, p: Section, directory: Boolean, close: () -> Unit)
 private fun Profile(s: Shelf, p: Section) {
     val c = app.client ?: return
     val bio by
-        produceState("", c, p.group) {
+        produceState("", app.clientEpoch, p.group) {
             value =
                 withContext(Dispatchers.IO) {
                     runCatching { c.biography(p.group) }.getOrDefault("")
@@ -792,7 +830,7 @@ internal fun Browser(catalog: Shelf) {
     var dialog by remember(p) { mutableStateOf("") }
     val collection = if (p.kind == "Collections" && p.group.isNotEmpty())
         s.collections.find { it.getString("ID") == p.group } else null
-    val editable = collection?.getBoolean("Shared") == false
+    val editable = collection?.getBoolean("Shared") == false && !app.offline
     if (dialog.isNotEmpty()) CollectionDialog(s, p, dialog) { dialog = it }
     var filter by remember(p) { mutableStateOf(false) }
     if (filter) Filters(catalog, p, directory) { filter = false }
@@ -894,6 +932,7 @@ internal fun Browser(catalog: Shelf) {
                         Box(Modifier.weight(1f)) { Heading(collection?.getString("Name") ?: p.title) }
                         More(nav, collectionAction = if (editable) { action -> dialog = action } else null)
                     }
+                if (nav.stack.isEmpty()) OfflineLine()
                 if (p.kind == "Authors" && p.group != "" && data.isNotEmpty()) Profile(s, p)
                 if (p.kind == "Series" && p.group.isNotEmpty() && !p.group.startsWith("name:") &&
                     !app.offline && s.choices.shared.isNotEmpty() && s.books.values.any { book ->
@@ -912,10 +951,10 @@ internal fun Browser(catalog: Shelf) {
                             itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             Heading("Collections")
-                            EdgeAction("New collection", icon = R.drawable.add) { dialog = "new" }
+                            if (!app.offline) EdgeAction("New collection", icon = R.drawable.add) { dialog = "new" }
                         }
                         editable -> EdgeAction("Add books", icon = R.drawable.add) { dialog = "choose" }
-                        collection != null -> Hint("Shared collection")
+                        collection?.getBoolean("Shared") == true -> Hint("Shared collection")
                     }
                 }
                 LibrarySearch(nav, p) { filter = true }

@@ -89,6 +89,7 @@ type Client struct {
 	leaseUntil          atomic.Int64
 	leaseSeen           atomic.Int64
 	refused             atomic.Bool
+	answers             atomic.Int64
 	sessionAccount      string // guarded by disk, set when this login attaches
 	listScope           string // guarded by disk, what the saved list belongs to
 	thumbs              thumbs
@@ -187,6 +188,10 @@ func (c *Client) publicContext(ctx context.Context, route string, data any, out 
 	return nil
 }
 func (c *Client) Closed() bool { return c.closed.Load() }
+
+// Answers counts what the server answered, so a start can tell a slow
+// library from a server that isn't there.
+func (c *Client) Answers() int64 { return c.answers.Load() }
 
 // NeedsReload separates a stale or uncertain save from a local refusal such
 // as asking for a matching passage inside a gap.
@@ -298,6 +303,7 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 	if ctx.Err() != nil {
 		return nil, cancelled
 	}
+	c.answers.Add(1)
 	switch r.Code {
 	case 200, 206:
 		if (r.Code == 206) != (span != "") || int64(len(r.Data)) > limit {

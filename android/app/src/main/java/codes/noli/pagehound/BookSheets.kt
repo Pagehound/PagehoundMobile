@@ -10,6 +10,15 @@ import androidx.compose.ui.unit.dp
 import codes.noli.pagehound.Library as app
 import kotlinx.coroutines.delay
 
+// The library must not reconnect under something the reader is editing.
+@Composable
+internal fun Hold() {
+    DisposableEffect(Unit) {
+        app.holds++
+        onDispose { app.holds-- }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun BookSheet(close: () -> Unit, body: @Composable ColumnScope.() -> Unit) {
@@ -18,6 +27,7 @@ internal fun BookSheet(close: () -> Unit, body: @Composable ColumnScope.() -> Un
         containerColor = colors.surface,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
+        Hold()
         Column(
             pad.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
