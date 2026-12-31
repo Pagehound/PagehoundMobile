@@ -451,8 +451,6 @@ func OpenSaved(dir string) (*Client, error) {
 		}
 	}
 	s.projectProgress(&lib)
-	lib.selectRecordings()
-	lib.RecordingIDs = slices.DeleteFunc(lib.RecordingIDs, func(id string) bool { return !lib.find(id).Stored })
 	c := newClient("", nil)
 	c.local, c.shelf, c.timeline = true, lib, 1
 	if s.Scope != "" {

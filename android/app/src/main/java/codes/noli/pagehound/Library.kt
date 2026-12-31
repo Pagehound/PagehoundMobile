@@ -95,6 +95,8 @@ internal class Book(val raw: JSONObject) {
             else "share" in raw.strings("SharingActions")
     val pair = raw.getString("Pair")
     val generation = raw.getString("Generation")
+    // Every file of one book has the same value. Go works it out.
+    val work = raw.optString("Work").ifEmpty { id }
     val timeline = raw.getLong("Timeline")
     val title = raw.getString("Title")
     val author = raw.getString("Author")
@@ -144,7 +146,7 @@ internal class Shelf(
     val collections = data.list("Collections")
     val manage = data.getBoolean("Manage")
     val analyze = data.getBoolean("Analyze")
-    val works = books.values.filter { !it.audio || it.pair !in books }
+    val copiesRevision = data.optLong("CopiesRevision")
     val recordings = books.values.filter { it.audio }.sortedByDescending { it.played }
     private val projectedRecordings = data.strings("RecordingIDs").toSet()
 
@@ -164,16 +166,6 @@ internal class Shelf(
         return assets.filter { it.optString("Key") == id }
     }
 
-    // All books collapses identical files. Both sides of a pair may have
-    // other references, each with its own place and library.
-    fun otherCopiesOf(book: Book): List<Book> {
-        if (!data.optBoolean("PrivateLibrariesV1")) return emptyList()
-        val editions = listOfNotNull(book, books[book.pair])
-        return books.values.filter { copy ->
-            editions.any { it.id != copy.id && it.audio == copy.audio && it.generation == copy.generation }
-        }
-    }
-
     fun samePair(id: String, current: Shelf?): Boolean {
         val b = books[id] ?: return false
         if (current == null || !b.sameEdition(current.books[id])) return false
@@ -191,8 +183,9 @@ internal class Shelf(
         return analyze || action == "start" || action == "again"
     }
 
-    fun includes(collection: JSONObject, b: Book) =
-        collection.strings("Items").any { it == b.id || it == b.pair && it in books }
+    // A book is in a collection if any of its files here is. Compare with work.
+    fun worksIn(collection: JSONObject) =
+        collection.strings("Items").mapNotNullTo(mutableSetOf()) { books[it]?.work }
 
     fun audio(b: Book) = if (b.audio) b else books[b.pair]?.takeIf(b::companion)
 
@@ -1169,6 +1162,9 @@ internal object Library {
                 else {
                     checkAccess(c)
                     waveChecks++
+                    // Files became one book. If something else is running now,
+                    // the next check tries again.
+                    if (shelf?.copiesRevision?.let { it != c.copiesRevision() } == true) perform {}
                 }
             }
         }

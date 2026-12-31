@@ -386,6 +386,129 @@ final class FlowTests: XCTestCase {
     XCTAssertTrue(review.waitForNonExistence(timeout: 10))
   }
 
+  // Needs a fixture started with --copies.
+  @MainActor func testTwoFilesOfOneBook() throws {
+    let relay = (try? connection("up")) != nil
+    let app = submitLogin(port: relay ? 29434 : 29432)
+    XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 15))
+    let books = app.buttons.matching(identifier: "The Tall Tower")
+    func find() throws {
+      tap(app.buttons["Library"])
+      let search = app.textFields["Search books"]
+      if (search.value as? String) != "Tower" {
+        tap(search)
+        search.typeText("Tower\n")
+      }
+      guard books.firstMatch.waitForExistence(timeout: 5) else {
+        throw XCTSkip("Start the fixture with --copies for this test.")
+      }
+      XCTAssertEqual(books.count, 1)
+    }
+    func back() { app.navigationBars.buttons.element(boundBy: 0).tap() }
+    func file(_ format: String, _ detail: String = "") -> XCUIElement {
+      let rows = app.buttons.matching(NSPredicate(format: "label == %@", format))
+      return (detail.isEmpty ? rows : rows.matching(NSPredicate(format: "value CONTAINS %@", detail))).firstMatch
+    }
+    try find()
+    capture("One tile")
+    tap(books.firstMatch)
+    XCTAssertTrue(app.staticTexts["Editions"].waitForExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["Listen"].exists)
+    XCTAssertFalse(file("Audiobook").exists, "It is on this page")
+    capture("Editions")
+
+    // The second file has a page of its own. Nothing moves over to the first.
+    tap(file("Ebook"))
+    XCTAssertTrue(app.buttons["Listen"].waitForNonExistence(timeout: 5))
+    XCTAssertTrue(app.buttons["Read"].exists)
+    XCTAssertTrue(file("Ebook", "With audiobook").waitForExistence(timeout: 5))
+    let rating = app.buttons["Your rating"].firstMatch
+    tap(rating)
+    tap(app.buttons["3 stars"].firstMatch)
+    let rated = NSPredicate(format: "value == '3 of 5 stars'")
+    wait(for: [expectation(for: rated, evaluatedWith: rating)], timeout: 6)
+    let shelves = app.buttons["Collections"].firstMatch
+    for _ in 0..<4 where !shelves.isHittable { app.swipeUp() }
+    tap(shelves)
+    let create = app.buttons["Create and add"].firstMatch
+    for _ in 0..<4 where !create.isHittable { app.swipeUp() }
+    tap(create)
+    app.textFields["Collection name"].typeText("Towers")
+    tap(app.buttons["Save"].firstMatch)
+    XCTAssertTrue(app.buttons["Remove"].firstMatch.waitForExistence(timeout: 6))
+    capture("Second file")
+    back()
+    XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 5))
+    XCTAssertEqual(rating.value as? String, "Not rated")
+    for _ in 0..<4 where !shelves.isHittable { app.swipeUp() }
+    tap(shelves)
+    // Only the second file is in it, and the book counts as in.
+    let remove = app.buttons["Remove"].firstMatch
+    for _ in 0..<4 where !remove.isHittable { app.swipeUp() }
+    capture("Collection of the other file")
+    back()
+    XCTAssertTrue(app.buttons["Filter library"].waitForExistence(timeout: 5))
+    Thread.sleep(forTimeInterval: 1)
+    tap(app.buttons["Collections"].firstMatch)
+    tap(app.buttons["Towers"].firstMatch)
+    tap(app.buttons["Add books"])
+    let picker = app.searchFields.firstMatch
+    tap(picker)
+    picker.typeText("Tower")
+    let choice = app.collectionViews.staticTexts.matching(identifier: "The Tall Tower")
+    XCTAssertTrue(choice.firstMatch.waitForExistence(timeout: 5))
+    Thread.sleep(forTimeInterval: 1)
+    XCTAssertEqual(choice.count, 1)
+    XCTAssertTrue(app.collectionViews.buttons["Remove"].exists)
+    capture("Collection picker")
+    let cancel = app.buttons["close"].firstMatch.exists ? app.buttons["close"].firstMatch : app.buttons["Cancel"].firstMatch
+    if cancel.exists { cancel.tap() }
+    tap(app.buttons["Done"].firstMatch)
+    back()
+    try find()
+    tap(books.firstMatch)
+    for _ in 0..<4 where !shelves.isHittable { app.swipeUp() }
+    tap(shelves)
+    for _ in 0..<4 where !remove.isHittable { app.swipeUp() }
+    tap(remove)
+    let choices = app.buttons.matching(identifier: "Remove")
+    Thread.sleep(forTimeInterval: 1)
+    tap(choices.element(boundBy: choices.count - 1))
+    XCTAssertTrue(remove.waitForNonExistence(timeout: 6))
+    back()
+
+    // A filter hides the audiobook. Its row still opens it.
+    tap(app.buttons["Filter library"])
+    let library = app.buttons["filter-library"].firstMatch
+    if !library.waitForExistence(timeout: 2) {
+      tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Scope'")).firstMatch)
+      tap(app.buttons["Shared"].firstMatch)
+    }
+    tap(library)
+    tap(app.buttons["Shelf"].firstMatch)
+    tap(app.buttons["Done"])
+    XCTAssertTrue(books.firstMatch.waitForExistence(timeout: 5))
+    XCTAssertEqual(books.count, 1)
+    tap(books.firstMatch)
+    XCTAssertTrue(file("Audiobook", "Annex").waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["Listen"].exists)
+    capture("Filtered page")
+    tap(file("Audiobook", "Annex"))
+    XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 5))
+
+    guard relay else { return }
+    Thread.sleep(forTimeInterval: 3)
+    app.terminate()
+    try connection("refuse")
+    app.launch()
+    XCTAssertTrue(offlineLine(app).waitForExistence(timeout: 10))
+    try find()
+    tap(books.firstMatch)
+    XCTAssertTrue(app.staticTexts["Editions"].waitForExistence(timeout: 5))
+    capture("Editions offline")
+    try connection("up")
+  }
+
   @MainActor func testForegroundUse() {
     let app = submitLogin()
     tap(app.buttons["Library"])

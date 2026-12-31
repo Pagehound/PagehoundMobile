@@ -100,7 +100,7 @@ class ReadingTest {
         assertTrue(s.progressOptions(a, true).isEmpty())
         assertTrue(ProgressAction("finish").confirmation(a, e).contains("Playback will move to the end"))
         val single = shelf(book("a", "", modern = false))
-        assertTrue(ProgressAction("reset") in single.progressOptions(single.works.single(), false))
+        assertTrue(ProgressAction("reset") in single.progressOptions(single.books.values.single(), false))
     }
 
     @Test
@@ -111,7 +111,7 @@ class ReadingTest {
         assertEquals(listOf("unfinished", "reset"), s.progressOptions(e, false).map { it.action }.distinct())
         assertEquals(listOf("finish", "reset"), s.progressOptions(a, false).map { it.action })
         val fresh = shelf(book("e", "", paragraph = 0))
-        assertEquals(listOf(ProgressAction("finish")), fresh.progressOptions(fresh.works.single(), false))
+        assertEquals(listOf(ProgressAction("finish")), fresh.progressOptions(fresh.books.values.single(), false))
     }
 
     @Test

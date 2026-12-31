@@ -82,35 +82,33 @@ class LibraryChoicesTest {
                     .put(book("audio", "ebook", "audio", "one", "shared")))
         )
         assertTrue(shelf.hasPrivate)
-        assertEquals("ebook", shelf.works.single().id)
         val shared = shelf.scoped(CatalogScope("shared"))
-        assertEquals("audio", shared.works.single().id)
-        assertNull(shared.ebook(shared.works.single()))
+        assertNull(shared.ebook(shared.books.values.single()))
         val private = shelf.scoped(CatalogScope("private"))
-        assertEquals("ebook", private.works.single().id)
-        assertNull(private.audio(private.works.single()))
+        assertNull(private.audio(private.books.values.single()))
         assertTrue(private.recordings.isEmpty())
         assertTrue(shelf.scoped(CatalogScope("private", "one")).books.isEmpty())
         assertEquals(2, shelf.books.size)
     }
 
     @Test
-    fun copiesAndCollectionMembershipStayWithinTheSelectedScope() {
+    fun collectionMembershipCountsEveryFileInTheSelectedScope() {
         val shelf = Shelf(
             JSONObject("""{"Download":true,"Analyze":false,"Manage":false,"PrivateLibrariesV1":true}""")
                 .put("Items", JSONArray()
-                    .put(book("ebook", "audio", "epub", "my", "private"))
-                    .put(book("audio", "ebook", "audio", "one", "shared"))
-                    .put(book("otherAudio", "", "audio", "my", "private"))
-                    .put(book("otherBook", "", "epub", "one", "shared")))
+                    .put(book("ebook", "audio", "epub", "my", "private").put("Work", "audio"))
+                    .put(book("audio", "ebook", "audio", "one", "shared").put("Work", "audio"))
+                    .put(book("copy", "", "epub", "one", "shared").put("Work", "audio"))
+                    .put(book("otherBook", "", "epub", "one", "shared").put("Work", "otherBook")))
         )
         val collection = JSONObject("""{"Items":["ebook"]}""")
         val audio = shelf.books.getValue("audio")
-        assertEquals(setOf("otherAudio", "otherBook"), shelf.otherCopiesOf(audio).map { it.id }.toSet())
-        assertTrue(shelf.includes(collection, audio))
+        assertTrue(audio.work in shelf.worksIn(collection))
+        assertTrue(shelf.books.getValue("copy").work in shelf.worksIn(collection))
+        assertFalse(shelf.books.getValue("otherBook").work in shelf.worksIn(collection))
         val shared = shelf.scoped(CatalogScope("shared"))
-        assertTrue(shared.otherCopiesOf(audio).isEmpty())
-        assertFalse(shared.includes(collection, audio))
+        assertFalse(audio.work in shared.worksIn(collection))
+        assertTrue(audio.work in shared.worksIn(JSONObject("""{"Items":["copy","gone"]}""")))
     }
 
     @Test

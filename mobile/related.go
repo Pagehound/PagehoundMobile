@@ -18,26 +18,28 @@ func (c *Client) RelatedScoped(id, branch, scope string) string {
 	if c.AccessChanged() {
 		return "[]"
 	}
-	s, aliases := c.shelf.project(branch, scope)
-	if key, ok := aliases[id]; ok {
-		id = key
-	}
+	shelf := c.displayed()
+	s := shelf.project(branch, scope)
 	b := s.find(id)
 	if b == nil {
 		return "[]"
 	}
-	pair := s.browseCompanion(b)
-	if b.Kind == "audio" && pair != nil {
-		b, pair = pair, b
+	work := s.work
+	if work == nil {
+		work = s.works()
 	}
-	seen := map[string]bool{}
+	// This page's own files first, then the others.
+	own := s.unit(b).editions()
+	editions := slices.Clone(own)
+	for i := range s.Items {
+		if ed := &s.Items[i]; work[ed.ID] == work[id] && !slices.Contains(own, ed) {
+			editions = append(editions, ed)
+		}
+	}
+	seen := map[string]bool{work[id]: true}
 	rows := []shelfRow{}
 	var series, authors, genres []shelfRow
-	for _, ed := range []*edition{b, pair} {
-		if ed == nil {
-			continue
-		}
-		seen[ed.ID] = true
+	for _, ed := range editions {
 		for _, v := range ed.SeriesList {
 			series = append(series, shelfRow{Kind: "Series", Group: v.key(), Name: v.Name, Heading: "More in " + v.Name})
 		}
@@ -62,15 +64,15 @@ func (c *Client) RelatedScoped(id, branch, scope string) string {
 			books := s.browse(r.Kind, r.Group, "", "", "", "", "")
 			if r.Kind == "Series" {
 				// Start just after the current volume, then wrap to earlier books.
-				if at := slices.IndexFunc(books, func(t tile) bool { return t.ID == b.ID }); at >= 0 {
+				if at := slices.IndexFunc(books, func(t tile) bool { return work[t.ID] == work[id] }); at >= 0 {
 					books = slices.Concat(books[at+1:], books[:at])
 				}
 			}
 			for _, t := range books {
-				if seen[t.ID] {
+				if seen[work[t.ID]] {
 					continue
 				}
-				seen[t.ID] = true
+				seen[work[t.ID]] = true
 				r.Books = append(r.Books, t)
 				if len(r.Books) == 12 {
 					break

@@ -271,7 +271,7 @@ class AudioBrowserTest {
                 browser.play()
             }
             until { browser.isPlaying && browser.currentMediaItemIndex == 0 }
-            val e = main { Library.shelf!!.works.first { it.title == "Low Water" } }
+            val e = main { Library.shelf!!.books.values.first { it.title == "Low Water" } }
             val a = main { Library.shelf!!.recordings.first { it.title == "Signals" } }
             main { Library.edit(e.id, "join", a.id) }
             until { !Library.busy && browser.mediaItemCount == 0 }

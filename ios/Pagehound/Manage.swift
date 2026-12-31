@@ -8,31 +8,46 @@ struct SelectBooks: View {
   let filters: Filters
   @State private var q = ""
   @State private var removal: Book?
+  // One row for each book, like Library.
+  @State private var rows: [Tile] = []
+  private struct Request: Hashable {
+    let query: String
+    let revision: Int
+  }
+  private func load() async {
+    guard let c = app.client else { return }
+    let query = q
+    let filters = filters
+    let result = await Task.detached(priority: .userInitiated) {
+      c.browseScoped(
+        "Books", group: "", search: query, format: "", state: "", order: "title",
+        branch: filters.branch, scope: filters.scope)
+    }.value
+    guard !Task.isCancelled, app.client === c else { return }
+    rows = (try? JSONDecoder().decode([Tile].self, from: Data(result.utf8))) ?? []
+  }
   var body: some View {
     NavigationStack {
       if let s = app.shelf?.scoped(filters), let entry = s.Collections?.first(where: { $0.ID == collectionID }),
         !entry.Shared
       {
+        let inside = entry.works(in: s)
         List {
           if !app.error.isEmpty { Text(app.error).foregroundStyle(.red) }
-          ForEach(
-            s.works.filter {
-              q.isEmpty || $0.Title.localizedCaseInsensitiveContains(q)
-                || $0.byline.localizedCaseInsensitiveContains(q)
-            }.sorted { $0.Title < $1.Title }
-          ) { b in
+          ForEach(rows.compactMap { s.book($0.ID) }) { b in
             HStack {
               Cover(b: b).frame(width: 38)
               Text(b.Title)
               Spacer()
-              if entry.includes(b, in: s) {
+              if inside.contains(b.work) {
                 Button("Remove") { removal = b }
               } else {
                 Button("Add") { app.manage("add", entry.ID, "", b.ID, entry.Revision, filters: filters) }
               }
             }.buttonStyle(.borderless)
           }
-        }.environment(\.browseFilters, filters).searchable(text: $q, prompt: "Find a book")
+        }.task(id: Request(query: q, revision: app.revision)) { await load() }
+          .environment(\.browseFilters, filters).searchable(text: $q, prompt: "Find a book")
           .navigationTitle(entry.Name).navigationBarTitleDisplayMode(.inline)
           .toolbar { Button("Done") { dismiss() } }
           .confirmationDialog(
@@ -166,7 +181,7 @@ private struct CollectionLinks: View {
     DisclosureGroup {
       ForEach((s.Collections ?? []).filter {
         !$0.Shared || ($0.Items ?? []).contains { id in
-          (id == b.ID || id == b.Pair) && s.book(id)?.personal == false
+          s.book(id).map { $0.work == b.work && !$0.personal } == true
         }
       }) { entry in
         HStack {

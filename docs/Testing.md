@@ -96,6 +96,15 @@ python3 scripts/outage.py
 
 To measure large libraries, run `go test ./mobile -v -run LargeSaved`. It prints the file size, the time to save and open 1,000 and 5,000 books, and the longest lock.
 
+## Several files of one book
+
+Start a fresh fixture with `--library --copies`. The server must be 0.1.7 or later. It adds *The Tall Tower*: two EPUB files with the same text, one joined to an audiobook in a second library.
+
+- **iOS** — Select `-only-testing:FlowTests/FlowTests/testTwoFilesOfOneBook`. With `scripts/outage.py` running, it also checks the saved library offline.
+- **Android** — Add `-e class codes.noli.pagehound.OneBookTest` after `am instrument -w`.
+
+Both change places and collections, so start a new fixture for each.
+
 ## Waveforms
 
 Both apps check the same input and bar heights as the web player, through the compiled Go client. The test is `SharedWaveformTest` on Android and `WaveformTests` on iOS. The bar sizes in `Waveform.kt` and `Waveform.swift` must stay equal.

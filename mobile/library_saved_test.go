@@ -64,6 +64,18 @@ func listedClient(t *testing.T, dir string, downloads bool, f fixture) (*Client,
 	return c, sessions
 }
 
+func viewed(t *testing.T, c *Client) (v library) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(c.View()), &v); err != nil {
+		t.Fatal(err)
+	}
+	v.byID = map[string]int{}
+	for i := range v.Items {
+		v.byID[v.Items[i].ID] = i
+	}
+	return v
+}
+
 func openSaved(t *testing.T, dir string) *Client {
 	t.Helper()
 	local, err := OpenSaved(dir)
@@ -103,7 +115,7 @@ func TestSavedLibraryKeepsWholeRows(t *testing.T) {
 		if s.Manage || s.Upload || s.Admin || s.UploadOptions != nil || len(s.Libraries) != 2 || len(s.Collections) != 1 {
 			t.Fatal("rights that need a server")
 		}
-		if want := map[bool][]string{true: {"a"}, false: {}}[downloads]; !slices.Equal(s.RecordingIDs, want) {
+		if want := map[bool][]string{true: {"a"}, false: {}}[downloads]; !slices.Equal(viewed(t, local).RecordingIDs, want) {
 			t.Fatal("playable recordings", s.RecordingIDs)
 		}
 		if local.SavedAt() != taken || !local.Offline() || local.AccessEnded() || local.CheckAccess() != nil {
@@ -139,18 +151,16 @@ func TestStoredCopyWinsOffline(t *testing.T) {
 		}
 		c.Disconnect()
 		local := openSaved(t, dir)
-		view, _ := local.shelf.project("", "")
-		var recordings []string
-		for _, b := range view.Items {
-			if b.Kind == "audio" {
-				recordings = append(recordings, b.ID)
-			}
+		rows := local.shelf.browse("Books", "", "", "audio", "", "", "")
+		if len(rows) != 1 || stored != "" && rows[0].ID != ids[stored] {
+			t.Fatal(stored, rows)
 		}
-		if len(recordings) != 1 || stored != "" && recordings[0] != ids[stored] {
-			t.Fatal(stored, recordings)
+		want := []string{ids[stored]}
+		if stored == "" {
+			want = []string{}
 		}
-		if stored == "" && len(local.shelf.RecordingIDs) != 0 || stored != "" && !slices.Equal(local.shelf.RecordingIDs, recordings) {
-			t.Fatal("playable", stored, local.shelf.RecordingIDs)
+		if got := viewed(t, local).RecordingIDs; !slices.Equal(got, want) {
+			t.Fatal("playable", stored, got)
 		}
 		local.Disconnect()
 	}
@@ -891,6 +901,14 @@ func TestPlacesContinueAfterReconnect(t *testing.T) {
 				t.Fatal("the confirmed place or the review is gone")
 			}
 			// Continue lists it from the same place, in both views.
+			// The page of a book with another file says the same as its tile.
+			c.shelf.find("a").Pair, c.shelf.find("e").Pair = "", ""
+			c.shelf.find("secret").Generation = "genA"
+			if rows := editionsOf(t, c, "a"); len(rows) != 2 || strings.Contains(rows[0].Detail, "0:45 left") != continues {
+				t.Fatal("editions", rows)
+			}
+			c.shelf.find("a").Pair, c.shelf.find("e").Pair = "e", "a"
+			c.shelf.find("secret").Generation = "genS"
 			if inProgress := len(c.BrowseScoped("Books", "", "", "audio", "current", "", "house", "shared")) > 2; inProgress != continues {
 				t.Fatal("not under the progress filter")
 			}
@@ -1002,7 +1020,7 @@ func TestLargeSavedLibrary(t *testing.T) {
 		dir := t.TempDir()
 		c := waveClient(t, "", serveWave)
 		c.shelf = largeLibrary(works)
-		c.shelf.selectRecordings()
+		c.shelf.selectRecordings(false)
 		if err := c.EnableDownloads(dir); err != nil {
 			t.Fatal(err)
 		}

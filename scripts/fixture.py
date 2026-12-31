@@ -10,6 +10,8 @@ import subprocess
 import sys
 BUSY = "--busy" in sys.argv
 RICH = "--library" in sys.argv or BUSY
+# Two EPUB files of one book, on servers that compare the text.
+COPIES = "--copies" in sys.argv
 import tempfile
 import time
 from urllib.request import Request, urlopen
@@ -25,7 +27,7 @@ def run(*args, **options):
     return subprocess.run(args, check=True, **options)
 
 
-def book(folder, title, author, shade, accent, text):
+def book(folder, title, author, shade, accent, text, name=None):
     # A typography-only test jacket, using Pagehound's bundled type.
     font = Path(__file__).resolve().parents[1] / 'assets/res/font/source_serif.ttf'
     cover = run('convert', '-size', '480x720', 'xc:' + shade, '-fill', accent,
@@ -34,7 +36,7 @@ def book(folder, title, author, shade, accent, text):
                 '-gravity', 'North', '-pointsize', '46', '-annotate', '+0+42', title,
                 '-gravity', 'South', '-pointsize', '28', '-annotate', '+0+42', author,
                 'jpeg:-', stdout=subprocess.PIPE).stdout
-    with ZipFile(folder / (title + '.epub'), 'w') as archive:
+    with ZipFile(folder / ((name or title) + '.epub'), 'w') as archive:
         archive.writestr('mimetype', 'application/epub+zip')
         archive.writestr('META-INF/container.xml', '<container><rootfiles><rootfile full-path="shelf.opf"/></rootfiles></container>')
         extra_item = extra_ref = ''
@@ -95,6 +97,8 @@ def populate(state, ca):
                 join.update(audienceRevision=ebook['audienceRevision'], otherAudienceRevision=audio['audienceRevision'])
             request('change', join)
         ebook = request('items/' + ebook['id'])
+        if COPIES:
+            join_tower(request)
         job = str(uuid4())
         with contextlib.closing(sqlite3.connect(state / 'library.sqlite')) as db, db:
             if RICH:
@@ -123,6 +127,26 @@ def populate(state, ca):
         request('logout',{})
 
 
+# Join the audiobook to one of the files and wait until the server has linked both.
+def join_tower(request):
+    for _ in range(90):
+        tower = [b for b in request('catalog')['items'] if b['title'] == 'The Tall Tower']
+        texts = [b for b in tower if b['kind'] == 'epub']
+        if len(texts) == 2 and all(b.get('copies') for b in texts):
+            break
+        time.sleep(1)
+    else:
+        raise SystemExit('This server does not link copies of a book.')
+    audio = next(b for b in tower if b['kind'] == 'audio')
+    if not audio['pair']:
+        first = min(texts, key=lambda b: b['id'])
+        join = dict(kind='join', id=str(uuid4()), item=first['id'], generation=first['generation'], base=first['pairRevision'],
+                    other=audio['id'], otherGeneration=audio['generation'], otherBase=audio['pairRevision'])
+        if 'audienceRevision' in first:
+            join.update(audienceRevision=first['audienceRevision'], otherAudienceRevision=audio['audienceRevision'])
+        request('change', join)
+
+
 def start(folder):
     state, shelf = folder/'state', folder/'shelf'
     recording = shelf/'Bracken'
@@ -134,6 +158,12 @@ def start(folder):
     if RICH:
         for title,author,base,ink,*_ in rich.WORKS[3:-1]:
             book(shelf,title,author,base,ink,'<h1>The arrival</h1><p>When the last ferry left, the wind changed.</p><p>The road wound between two tall hedges.</p>')
+    if COPIES:
+        # Longer than the shortest text the server compares.
+        text = '<h1>The stair</h1>' + ''.join(
+            f'<p>On step {i} the keeper stopped, counted the lamps below and wrote the number in a grey book.</p>' for i in range(1, 81))
+        book(shelf, 'The Tall Tower', 'Ada Park', '#3b3f63', '#e4c27a', text)
+        book(shelf, 'The Tall Tower', 'Ada Park', '#6b2f3a', '#f0d9b5', text, 'The Tall Tower, second file')
     # A soft hum that rises and falls, so Bracken has a waveform to look at. Signals stays silent.
     hum = ('aevalsrc=.4*sin(1130*t)*exp(-2.6*(.5+.5*sin(1.3*t+%s)*cos(.37*t)))*(.55+.45*sin(4.1*t)):s=44100')
     run('ffmpeg','-loglevel','error','-f','lavfi','-i',hum % 0,
@@ -148,10 +178,21 @@ def start(folder):
     run('ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc=channel_layout=mono:sample_rate=44100',
         '-t', '18', '-metadata', 'title=Signals', '-metadata', 'artist=Test Author', '-metadata', 'album=Signals',
         '-b:a', '64k', other/'01.mp3')
+    if COPIES:
+        # In a library of its own, so a filter can part it from its ebook.
+        tower = folder/'annex/The Tall Tower'
+        tower.mkdir(parents=True)
+        run('ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', hum % 1,
+            '-t', '40', '-metadata', 'title=The Tall Tower', '-metadata', 'artist=Ada Park', '-metadata', 'album=The Tall Tower',
+            '-b:a', '64k', tower/'01.mp3')
     ph = [BINARY,'--state',state]
     run(*ph,'init')
     run(*ph,'library-add','Shelf',shelf)
-    run(*ph,'user-add','reader','--library','Shelf','--download',input=PASSWORD.encode())
+    libraries = ['--library', 'Shelf']
+    if COPIES:
+        run(*ph, 'library-add', 'Annex', folder/'annex')
+        libraries += ['--library', 'Annex']
+    run(*ph,'user-add','reader',*libraries,'--download',input=PASSWORD.encode())
     run(*ph,'promote-admin','reader')
     run(*ph,'user-add','guest','--library','Shelf',input=PASSWORD.encode())
     if RICH:

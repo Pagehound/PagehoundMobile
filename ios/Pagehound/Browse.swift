@@ -644,7 +644,7 @@ struct Directory: View {
             if !filters.branch.isEmpty && !s.branches.contains(where: { $0.ID == filters.branch }) {
               Text("Unavailable library").tag(filters.branch)
             }
-          }
+          }.accessibilityIdentifier("filter-library")
         }
         Picker("Format", selection: $filters.format) {
           Text("All formats").tag("")
@@ -855,6 +855,8 @@ private struct BookRow: View {
           Text("Finished").font(.footnote).foregroundStyle(.secondary)
         } else if let last = s.book(item.RecentID) {
           Text(last.location).font(.footnote).monospacedDigit().foregroundStyle(palette.spruce)
+        } else if item.Status == "In progress" {
+          Text(item.Status).font(.footnote).foregroundStyle(palette.spruce)
         }
       } else {
         Text(

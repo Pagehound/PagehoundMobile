@@ -57,24 +57,20 @@ func TestTileFormatsAfterCollapsingCopies(t *testing.T) {
 	testShelf(c)
 	s := &c.shelf
 	s.PrivateLibrariesV1 = true
-	// Two ebooks paired to copies of one recording. All books keeps the
-	// private recording. Only its actual partner should show headphones.
+	// Two ebooks paired to copies of one recording.
 	s.Items = append(s.Items,
 		edition{ID: "copy", Kind: "audio", Generation: "genA", Pair: "other", Visibility: "private"},
 		edition{ID: "other", Kind: "epub", Generation: "other", Pair: "copy"})
 	s.byID["copy"], s.byID["other"] = 2, 3
-	for _, id := range []string{"e", "other"} {
-		var related []shelfRow
-		if err := json.Unmarshal([]byte(c.RelatedScoped(id, "", "")), &related); err != nil {
-			t.Fatal(err)
+	// They are one book now. Neither ebook gets the other's recording.
+	for _, id := range []string{"e", "other", "a", "copy"} {
+		if related := c.RelatedScoped(id, "", ""); related != "[]" {
+			t.Fatal("recommended the open book", related)
 		}
-		if len(related) != 1 || len(related[0].Books) != 1 {
-			t.Fatal(related)
-		}
-		row := related[0].Books[0]
-		if row.ID == id || !row.HasEbook || row.HasAudio != (row.ID == "other") {
-			t.Fatal(row)
-		}
+	}
+	rows := s.browse("Books", "", "", "", "", "", "")
+	if len(rows) != 1 || !rows[0].HasEbook || !rows[0].HasAudio || s.find("e").Pair != "a" || s.find("other").Pair != "copy" {
+		t.Fatal(rows)
 	}
 }
 
