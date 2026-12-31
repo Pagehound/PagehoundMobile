@@ -102,6 +102,7 @@ type edition struct {
 	Analysis                                                        *job
 	TextProfile                                                     *profile
 	Waveform                                                        string
+	Stored                                                          bool // complete on this device, set only offline
 }
 
 func (b edition) duration() float64 {
@@ -116,6 +117,8 @@ type library struct {
 	PrivateLibrariesV1                                                                       bool
 	UploadOptions                                                                            *uploadOptions
 	snapshot, checked                                                                        string
+	taken                                                                                    int64 // when a complete catalog arrived
+	losses                                                                                   int64 // revocations that this walk itself found
 	changedPairs                                                                             map[string]bool
 	RecordingIDs                                                                             []string
 	Metadata, Admin, Invite, Upload, Convert, Install, NativeManage, BookmarkNotes, MarkRead bool
@@ -155,28 +158,10 @@ func (c *Client) View() string {
 	if c.AccessChanged() {
 		return encode(library{})
 	}
-	view := c.shelf
+	view := c.displayed()
 	if view.RecordingIDs == nil {
 		view.selectRecordings()
 	}
-	// Keep the confirmed server snapshot intact for comparison. Only a
-	// currently interrupted stream resumes from its local playhead.
-	disk.Lock()
-	if s := c.cache.Load(); s.owns() && len(s.deferred) > 0 {
-		view.Items = slices.Clone(view.Items)
-		for key := range s.deferred {
-			if pending, ok := s.Pending[key]; ok {
-				if row := view.find(key); row != nil {
-					row.Place = pending.Device
-					row.Tied = false
-					if mate := view.find(row.Pair); mate != nil {
-						mate.Tied = false
-					}
-				}
-			}
-		}
-	}
-	disk.Unlock()
 	return encode(view)
 }
 func (c *Client) Reload() error {
@@ -212,6 +197,8 @@ func (c *Client) reloadAfterSave() error {
 	return savedBusy
 }
 
+var walkDelay = 300 * time.Millisecond
+
 // The caller holds writes. Only restart the read, never the preceding
 // mutation. Let a slow first walk finish, but bound the cost of restarts.
 func (c *Client) load() error {
@@ -220,7 +207,7 @@ func (c *Client) load() error {
 		if err := c.walkCatalog(); err != gone {
 			return err
 		}
-		delay := 300 * time.Millisecond << attempt
+		delay := walkDelay << attempt
 		if attempt >= 4 || time.Since(start)+delay >= 15*time.Second {
 			return gone
 		}
@@ -239,26 +226,45 @@ func (s *library) sameAccess(p *library) bool {
 		s.NativeManage == p.NativeManage && s.BookmarkNotes == p.BookmarkNotes && slices.Equal(s.Libraries, p.Libraries)
 }
 
+// Nothing is on screen from this login yet.
+func (c *Client) cold() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.shelf.byID == nil
+}
+
 func (c *Client) walkCatalog() error {
 	var s library
+	round := c.accessRound.Load()
 	if err := c.readCatalog(&s); err != nil {
-		if err == denied || err == gone {
+		// A catalog that changed during the walk says nothing about access
+		// to books that aren't shown yet, like a saved offline library.
+		if err == denied || err == gone && !c.cold() {
 			c.revokeAccess()
 		}
 		return err
 	}
+	s.taken = time.Now().Unix()
 	s.selectRecordings()
+	disk.Lock()
+	account, attached := c.sessionAccount, c.ownsWaves()
+	disk.Unlock()
+	var p packed
+	if attached {
+		p = packCatalog(&s, accountScope(account, s.PrivateLibrariesV1))
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.Closed() {
 		return expired
 	}
+	// An answer from before a revocation can't undo it. Ask again.
+	if !c.commitCatalog(&s, p, round+s.losses) {
+		return gone
+	}
 	c.timeline++
 	for i := range s.Items {
 		s.Items[i].Timeline = c.timeline
-	}
-	if err := c.reconcileDownloads(&s, true); err != nil {
-		return err
 	}
 	c.shelf = s
 	c.revoked.Store(false)
@@ -278,6 +284,8 @@ func (c *Client) walkCatalog() error {
 func (c *Client) readCatalog(s *library) error {
 	path := "/v1/catalog"
 	snapshot := ""
+	losses := int64(0)
+	defer func() { s.losses = losses }()
 	for n := 0; n < 1000; n++ {
 		var page struct {
 			identity
@@ -299,8 +307,12 @@ func (c *Client) readCatalog(s *library) error {
 			c.revokeAccess()
 			return invalid
 		}
-		if n == 0 && page.Cursor != "" || n > 0 && !s.sameAccess(&page.library) {
-			c.fenceCatalogPage(&page.library, nil)
+		// An attempt behind an offline library can be thrown away before it is
+		// installed, so its first page counts even when it is the only one.
+		if n == 0 && (page.Cursor != "" || c.cold()) || n > 0 && !s.sameAccess(&page.library) {
+			if c.fenceCatalogPage(&page.library, nil) {
+				losses++
+			}
 		}
 		if n == 0 {
 			*s = page.library
@@ -651,6 +663,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			other.Rating = row.Rating
 			other.RatingRevision = result.OtherRevision
 		}
+		c.touched()
 	case "follow":
 		row.Follow = value
 		row.FollowRevision = result.Revision
@@ -668,6 +681,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		row.Removed = nil
 		row.BookmarksRevision = result.Revision
 		row.Bookmarks = append(row.Bookmarks, mark{ID: op, Label: strings.TrimSpace(value), Spine: &spine, Paragraph: paragraph, Seconds: seconds})
+		c.touched()
 	case "unbookmark":
 		row.BookmarksRevision = result.Revision
 		var marks []mark
@@ -677,6 +691,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			}
 		}
 		row.Bookmarks = marks
+		c.touched()
 	}
 	return nil
 }

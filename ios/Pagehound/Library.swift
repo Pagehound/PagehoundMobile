@@ -114,6 +114,9 @@ struct Book: Decodable, Identifiable {
   let Tied: Bool
   let Analysis: Job?
   var id: String { self.ID }
+  let Stored: Bool?
+  // Without a connection only what is on this device can be opened.
+  var ready: Bool { !Pagehound.Library.shared.offline || Stored == true }
   var audio: Bool { Kind == "audio" }
   var duration: Double { (Tracks.last?.Offset ?? 0) + (Tracks.last?.Seconds ?? 0) }
   var resumeTime: Double {
@@ -244,7 +247,7 @@ struct Shelf: Decodable {
   func isRecording(_ b: Book) -> Bool {
     // All books uses Go's chosen reference. A scoped list can still play
     // the other copy at its own position.
-    b.audio && includes(b) && (filters.scoped || RecordingIDs?.contains(b.ID) != false)
+    b.audio && b.ready && includes(b) && (filters.scoped || RecordingIDs?.contains(b.ID) != false)
   }
   func book(_ id: String) -> Book? {
     guard let b = Items.book(id), includes(b) else { return nil }
@@ -314,6 +317,7 @@ final class Library: ObservableObject {
       var issue: NSError?
       let incoming = MobileRestore(self.sessions, nil, &issue)
       let failure = issue?.localizedDescription
+      let saved = MobileCanOpenSaved(DeviceStorage.root.path)
       DispatchQueue.main.async {
         guard self.epoch == login else {
           DispatchQueue.global().async { incoming?.disconnect() }
@@ -327,6 +331,7 @@ final class Library: ObservableObject {
         } else if let incoming {
           self.remembered = true
           self.pending = incoming
+          if saved { self.watchStart(incoming) }
           self.openLibrary(incoming)
         } else {
           self.remembered = false
@@ -343,8 +348,13 @@ final class Library: ObservableObject {
   }
 
   @MainActor private(set) lazy var artwork = ArtworkLoader()
+  // Whatever loads through the client starts again when this changes. Views
+  // belong to a visit, which survives a reconnection.
+  private(set) var clientEpoch = 0
+  var visit: UUID { epoch }
   @Published private(set) var client: MobileClient? {
     didSet {
+      clientEpoch += 1
       MainActor.assumeIsolated {
         guard let client else {
           artwork.attach(fetch: nil)
@@ -486,6 +496,10 @@ final class Library: ObservableObject {
   }
   func leaveDownloads(expired: Bool = false, discard: Bool = false) {
     guard let c = client, !busy else { return }
+    if c.sessionEnded() {
+      logout("Your session ended. Sign in again.")
+      return
+    }
     if !expired && !discard { audio.pause() }
     guard !busy else { return }
     busy = true
@@ -494,12 +508,14 @@ final class Library: ObservableObject {
       DispatchQueue.main.async {
         guard self.client === c else { return }
         if ready || c.accessEnded() {
+          // The server is answering, so go on with it at once.
+          let answered = expired && self.pending != nil
           self.logout(
-            expired && !self.remembered ? "Sign in to renew your downloads." : "", detach: true)
+            expired && !self.remembered ? "Sign in to renew offline access." : "", detach: true)
           // Expiration is a passive event, even if the reader is visible.
-          if expired && self.remembered {
+          if expired && self.remembered && !answered {
             self.restoring = true
-            self.recovery = "Reconnect to renew access to your downloads."
+            self.recovery = "Reconnect to renew offline access."
           } else if self.remembered {
             self.restore()
           }
@@ -527,8 +543,9 @@ final class Library: ObservableObject {
         }
         return
       }
+      current?.saveLibrary()
       var issue: NSError?
-      let c = MobileOpenDownloads(DeviceStorage.root.path, &issue)
+      let c = MobileOpenSaved(DeviceStorage.root.path, &issue)
       let listing = c.flatMap { try? Self.listing($0) }
       let failure = issue?.localizedDescription
       DispatchQueue.main.async {
@@ -538,13 +555,12 @@ final class Library: ObservableObject {
         }
         self.busy = false
         guard let c, let listing else {
-          self.error = failure ?? "Couldn’t open downloads."
+          self.error = failure ?? "Couldn’t open your saved library."
           return
         }
         self.logout(detach: true)
-        self.client = c
-        self.shelf = listing
-        self.syncAppearance()
+        self.chosen = current != nil
+        self.publish(c, listing)
       }
     }
   }
@@ -567,12 +583,19 @@ final class Library: ObservableObject {
   func leaveForeground(_ id: String) {
     if foregroundScenes.remove(id) != nil && foregroundScenes.isEmpty {
       noteUse(flush: true)
+      guard let c = client, !c.offline() else { return }
+      Task { @MainActor in
+        let lifetime = ActivityLifetime()
+        await Task.detached(priority: .utility) { c.saveLibrary() }.value
+        lifetime.finish()
+      }
     }
   }
 
   func setActive(_ id: String, _ active: Bool) {
     if active {
       if foregroundScenes.isEmpty { noteUse(entry: true) }
+      if activeScenes.isEmpty { nudge() }
       foregroundScenes.insert(id)
       expireRetry()
       checkSignIn()
@@ -596,6 +619,8 @@ final class Library: ObservableObject {
     }
   }
   private let serial = DispatchQueue(label: "codes.noli.pagehound.changes")
+  // Loading a library can take long. Nothing else waits for it.
+  private let loading = DispatchQueue(label: "codes.noli.pagehound.loading", qos: .userInitiated)
   private var epoch = UUID()
 
   private static func listing(_ c: MobileClient) throws -> Shelf {
@@ -637,7 +662,8 @@ final class Library: ObservableObject {
   func pauseRestore() {
     guard restoring, busy, let c = pending else { return }
     pending = nil
-    let login = epoch
+    let login = UUID()
+    epoch = login
     DispatchQueue.global().async {
       c.disconnect()
       DispatchQueue.main.async {
@@ -660,7 +686,14 @@ final class Library: ObservableObject {
     retryUntil = nil
     busy = true
     let login = epoch
-    serial.async {
+    load(c) { result in
+      guard self.epoch == login, self.pending === c else { return }
+      if self.client != nil { self.swap(c, result) } else { self.openFirst(c, result) }
+    }
+  }
+
+  private func load(_ c: MobileClient, _ done: @escaping (Result<Shelf?, Error>) -> Void) {
+    loading.async {
       let result = Result<Shelf?, Error> {
         var issue: NSError?
         let json = c.openLibrary(&issue)
@@ -669,68 +702,64 @@ final class Library: ObservableObject {
         return try JSONDecoder().decode(Shelf.self, from: Data(json.utf8))
       }
       DispatchQueue.main.async {
-        guard self.epoch == login, self.pending === c else { return }
-        self.busy = false
-        switch result {
-        case .success(nil):
-          if self.restoring {
-            self.recovery = "Your library is still updating. Try again in a moment."
+        // The saved library is opening. Decide after it is on screen.
+        if self.openingSaved { self.waiting = { done(result) } } else { done(result) }
+      }
+    }
+  }
+
+  private func openFirst(_ c: MobileClient, _ result: Result<Shelf?, Error>) {
+    let login = epoch
+    guard case .success(let listing?) = result else {
+      var failure: Error?
+      if case .failure(let error) = result { failure = error }
+      if restoring && !c.closed() {
+        showSaved { opened in
+          guard self.epoch == login, self.pending === c else { return }
+          if opened {
+            if c.answers() > 0 { self.tryDelay = 60 }
+            self.drop(c)
+          } else {
+            self.busy = false
+            self.recovery = failure?.localizedDescription
+              ?? "Your library is still updating. Try again in a moment."
+          }
+        }
+        return
+      }
+      busy = false
+      if let failure {
+        logout(failure.localizedDescription)
+        return
+      }
+      retryUntil = ContinuousClock.now + .seconds(300)
+      DispatchQueue.main.asyncAfter(deadline: .now() + 300) { [weak self] in self?.expireRetry() }
+      return
+    }
+    // Only a still-current, completely decoded login can take ownership
+    // of this device. The cancel action is gone during this commit.
+    let resumed = restoring
+    pending = nil
+    serial.async {
+      do {
+        try Self.attach(c)
+        if !resumed { self.sessions.remember(c) }
+        // Continue where this device left off.
+        let shown = c.continuesOffline() ? try Self.listing(c) : listing
+        DispatchQueue.main.async {
+          guard self.epoch == login else {
+            DispatchQueue.global().async { c.disconnect() }
             return
           }
-          self.retryUntil = ContinuousClock.now + .seconds(300)
-          DispatchQueue.main.asyncAfter(deadline: .now() + 300) { [weak self] in
-            self?.expireRetry()
-          }
-        case .success(let listing?):
-          // Only a still-current, completely decoded login can take ownership
-          // of this device. The cancel action is gone during this commit.
-          let resumed = self.restoring
-          self.pending = nil
-          self.busy = true
-          self.serial.async {
-            do {
-              if let root = try? DeviceStorage.prepare() {
-                try c.enableDownloads(root)
-              } else {
-                try c.storageUnavailable(DeviceStorage.root.path)
-              }
-              if !resumed { self.sessions.remember(c) }
-              let outstanding = c.pendingDecision()
-              DispatchQueue.main.async {
-                guard self.epoch == login else {
-                  DispatchQueue.global().async { c.disconnect() }
-                  return
-                }
-                self.busy = false
-                self.restoring = false
-                self.remembered = true
-                self.checkSignIn()
-                self.client = c
-                self.pendingDecision = outstanding
-                if !self.foregroundScenes.isEmpty { self.noteUse(entry: true) }
-                self.readPreferences()
-                self.shelf = listing
-                if c.storagePaused() {
-                  self.error =
-                    "Downloads are paused. You can still stream. Check Downloads in Account."
-                }
-                self.syncAppearance()
-              }
-            } catch {
-              if resumed { c.disconnect() } else { c.close() }
-              DispatchQueue.main.async {
-                guard self.epoch == login else { return }
-                if resumed {
-                  self.busy = false
-                  self.recovery = error.localizedDescription
-                } else {
-                  self.logout(error.localizedDescription)
-                }
-              }
-            }
-          }
-        case .failure(let error):
-          if self.restoring && !c.closed() {
+          self.busy = false
+          self.opened(c, shown)
+        }
+      } catch {
+        if resumed { c.disconnect() } else { c.close() }
+        DispatchQueue.main.async {
+          guard self.epoch == login else { return }
+          if resumed {
+            self.busy = false
             self.recovery = error.localizedDescription
           } else {
             self.logout(error.localizedDescription)
@@ -738,6 +767,279 @@ final class Library: ObservableObject {
         }
       }
     }
+  }
+
+  private static func attach(_ c: MobileClient) throws {
+    if let root = try? DeviceStorage.prepare() {
+      try c.enableDownloads(root)
+    } else {
+      try c.storageUnavailable(DeviceStorage.root.path)
+    }
+  }
+
+  // An online library is on screen.
+  private func opened(_ c: MobileClient, _ listing: Shelf) {
+    restoring = false
+    remembered = true
+    checkSignIn()
+    publish(c, listing)
+    pendingDecision = c.pendingDecision()
+    if !foregroundScenes.isEmpty { noteUse(entry: true) }
+    readPreferences()
+    if c.storagePaused() {
+      error = "Downloads are paused. You can still stream. Check Downloads in Account."
+    }
+  }
+
+  private func publish(_ c: MobileClient, _ listing: Shelf) {
+    client = c
+    savedAt = c.offline() ? c.savedAt() : 0
+    shelf = listing
+    if c.offline() { watchSaved(c) }
+    syncAppearance()
+  }
+
+  // MARK: The saved library
+
+  // When the server sent the saved list, or 0 for downloads only.
+  @Published private(set) var savedAt: Int64 = 0
+  // The reader asked for a connection while the offline library is open.
+  @Published private(set) var connecting = false
+  private var chosen = false  // opened offline on purpose
+  private var openingSaved = false
+  private var waiting: (() -> Void)?
+  var stoppedAt = ContinuousClock.now
+  private var trying = false
+  private var nextTry = ContinuousClock.now
+  private var tryDelay = 30.0
+
+  private func drop(_ c: MobileClient) {
+    if pending === c { pending = nil }
+    DispatchQueue.global().async { c.disconnect() }
+  }
+
+  // A server that doesn't answer must not hold back what is on the device.
+  // Once it answers, a large library may take its time.
+  private func watchStart(_ c: MobileClient) {
+    let login = epoch
+    Task { @MainActor in
+      var answers: Int64 = 0
+      var since = ContinuousClock.now
+      while epoch == login, pending === c, client == nil {
+        try? await Task.sleep(for: .milliseconds(200))
+        if c.answers() != answers {
+          answers = c.answers()
+          since = .now
+        }
+        if since.duration(to: .now) >= .seconds(answers == 0 ? 3 : 10) {
+          if epoch == login, pending === c { showSaved { _ in } }
+          return
+        }
+      }
+    }
+  }
+
+  private func showSaved(_ done: @escaping (Bool) -> Void) {
+    guard client == nil, !openingSaved else {
+      done(client != nil)
+      return
+    }
+    openingSaved = true
+    let login = epoch
+    serial.async {
+      let local = MobileOpenSaved(DeviceStorage.root.path, nil)
+      let listing = local.flatMap { try? Self.listing($0) }
+      DispatchQueue.main.async {
+        self.openingSaved = false
+        guard self.epoch == login else {
+          DispatchQueue.global().async { local?.disconnect() }
+          return
+        }
+        let usable = local != nil && listing != nil
+        if let local, let listing {
+          self.busy = false
+          self.restoring = false
+          self.recovery = ""
+          self.publish(local, listing)
+        }
+        done(usable)
+        let next = self.waiting
+        self.waiting = nil
+        next?()
+      }
+    }
+  }
+
+  // Sheets and alerts are UIKit presentations, whichever view opened them.
+  private var presenting: Bool {
+    MainActor.assumeIsolated {
+      UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        .contains { $0.rootViewController?.presentedViewController != nil }
+    }
+  }
+
+  // Never load a catalog that couldn't be shown right away.
+  private var eligible: Bool {
+    guard offline, inFront, !busy, !blocked, !audio.wantsPlay, unsaved.isEmpty, grant == nil, upload == nil,
+      !confirmExit, !confirmSwitch, !presenting,
+      !path.contains(where: { route in
+        switch route {
+        case .reader, .player, .sharing: return true
+        default: return false
+        }
+      }) else { return false }
+    if connecting { return true }
+    return !chosen && (audio.current.isEmpty || stoppedAt.duration(to: .now) > .seconds(60))
+  }
+
+  func nudge() { nextTry = min(nextTry, .now) }
+
+  private func watchSaved(_ local: MobileClient) {
+    tryDelay = 30
+    nextTry = .now + .seconds(tryDelay)
+    Task { @MainActor in
+      while client === local {
+        try? await Task.sleep(for: .seconds(1))
+        guard client === local else { return }
+        if local.sessionEnded() {
+          logout("Your session ended. Sign in again.")
+        } else if remembered, eligible, .now >= nextTry {
+          connect()
+        }
+      }
+    }
+  }
+
+  // The offline library stays open until the new one is complete.
+  private func connect() {
+    // An attempt that is already running answers for this one too.
+    guard !trying, pending == nil else { return }
+    trying = true
+    let login = epoch
+    let local = client
+    nextTry = .now + .seconds(tryDelay)
+    serial.async {
+      var issue: NSError?
+      let incoming = MobileRestore(self.sessions, nil, &issue)
+      let failure = issue?.localizedDescription
+      DispatchQueue.main.async {
+        self.trying = false
+        guard self.epoch == login, self.client === local, self.pending == nil else {
+          DispatchQueue.global().async { incoming?.disconnect() }
+          return
+        }
+        guard let incoming else {
+          if failure == nil { self.remembered = false } else if self.connecting { self.error = failure! }
+          self.connecting = false
+          return
+        }
+        self.pending = incoming
+        self.load(incoming) { result in
+          guard self.epoch == login, self.pending === incoming else { return }
+          self.swap(incoming, result)
+        }
+      }
+    }
+  }
+
+  private func swap(_ c: MobileClient, _ result: Result<Shelf?, Error>) {
+    let login = epoch
+    let asked = connecting
+    guard let local = client, case .success(.some) = result else {
+      // A server that answers but can't deliver gets more time.
+      nextTry = .now + .seconds(tryDelay)
+      if c.answers() > 0 { tryDelay = min(tryDelay * 2, 600) }
+      connecting = false
+      if asked {
+        if case .failure(let issue) = result { error = issue.localizedDescription }
+        else { error = "Your library is still updating. Try again in a moment." }
+      }
+      drop(c)
+      return
+    }
+    guard eligible else {
+      nextTry = .now
+      connecting = false
+      drop(c)
+      return
+    }
+    // Queue the last place first. From then on nothing new may start.
+    audio.pause()
+    busy = true
+    connecting = false
+    serial.async {
+      let ready = local.canLeaveLibrary()
+      DispatchQueue.main.async {
+        guard self.epoch == login, self.client === local else { return }
+        guard ready else {
+          self.busy = false
+          self.confirmSwitch = asked
+          self.drop(c)
+          return
+        }
+        self.audio.clear()
+        self.pending = nil
+        self.serial.async {
+          let opened = Result<Shelf, Error> {
+            try Self.attach(c)
+            // Places reached offline are laid over the new list.
+            return try Self.listing(c)
+          }
+          DispatchQueue.main.async {
+            guard self.epoch == login else {
+              DispatchQueue.global().async { c.disconnect() }
+              return
+            }
+            self.busy = false
+            switch opened {
+            case .success(let listing):
+              self.keepPlace(in: listing)
+              self.opened(c, listing)
+              DispatchQueue.global().async { local.disconnect() }
+            case .failure(let issue):
+              self.drop(c)
+              guard local.accessEnded() else {
+                self.error = issue.localizedDescription
+                return
+              }
+              // This device may no longer show the old list.
+              self.logout(detach: true)
+              self.restoring = true
+              self.recovery = issue.localizedDescription
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Leave only the pages of books that are gone.
+  private func keepPlace(in next: Shelf) {
+    path.removeAll { route in
+      if case .detail(let id, let filters) = route { return next.scoped(filters).book(id) == nil }
+      return false
+    }
+    if !libraryFilters.branch.isEmpty, next.Libraries?.contains(where: { $0.ID == libraryFilters.branch }) != true {
+      libraryFilters.branch = ""
+    }
+  }
+
+  func reconnect() {
+    guard let local = client, local.offline(), !busy, !connecting else { return }
+    guard remembered else {
+      leaveDownloads()
+      return
+    }
+    guard !blocked, unsaved.isEmpty else {
+      confirmSwitch = true
+      return
+    }
+    audio.pause()
+    error = ""
+    chosen = false
+    connecting = true
+    nudge()
+    connect()
   }
 
   func logout(_ message: String = "", erase: Bool = false, detach: Bool = false) {
@@ -771,7 +1073,11 @@ final class Library: ObservableObject {
     let transfer = upload
     upload = nil
     transfer?.stop()
-    let old = client ?? pending
+    let old = [client, pending].compactMap { $0 }
+    waiting = nil
+    connecting = false
+    chosen = false
+    savedAt = 0
     epoch = UUID()
     retryUntil = nil
     pending = nil
@@ -815,7 +1121,7 @@ final class Library: ObservableObject {
         }
       }
       transfer?.close()
-      if detach { old?.disconnect() } else { old?.close() }
+      for c in old { if detach { c.disconnect() } else { c.close() } }
     }
   }
 
@@ -829,7 +1135,7 @@ final class Library: ObservableObject {
   // The playback clock also drives this check when the phone is locked.
   func pollAccess(_ c: MobileClient) {
     guard client === c, !busy, grant == nil, checkingClient == nil,
-      shelf?.PrivateLibrariesV1 == true, !c.offline(),
+      !c.offline(),
       nextAccessCheck.map({ $0 <= .now }) ?? true else { return }
     checkingClient = c
     nextAccessCheck = .now + .seconds(30)
@@ -1435,14 +1741,14 @@ final class Library: ObservableObject {
     }
   }
   func listen(_ b: Book, at: Double? = nil, show: Bool = true) {
-    guard !blocked, !busy, grant == nil, let c = client, !recheckAccess(c),
+    guard !blocked, !busy, grant == nil, b.ready, let c = client, !recheckAccess(c),
       let current = shelf?.book(b.ID), current.Generation == b.Generation else { return }
     noteUse()
     audio.start(current, client: c, at: at)
     if show { display(.player) }
   }
   func read(_ b: Book, at mark: Mark? = nil, along: Bool = false) {
-    guard !busy, !blocked, grant == nil else { return }
+    guard !busy, !blocked, grant == nil, b.ready else { return }
     noteUse()
     if !along && audio.current == b.Pair { audio.pause() }
     let restart = b.Place.Finished && b.Place.Manual != true

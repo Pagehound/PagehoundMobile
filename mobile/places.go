@@ -191,6 +191,7 @@ func (c *Client) rememberPlace(b edition, p place, request string) error {
 	return nil
 }
 func (c *Client) rememberConfirmed(b, mate *edition) error {
+	c.touched()
 	disk.Lock()
 	defer disk.Unlock()
 	s := c.cache.Load()

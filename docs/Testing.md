@@ -83,6 +83,19 @@ xcodebuild -project ios/Pagehound.xcodeproj -scheme Pagehound \
 
 For the full suite, create a folder named `Probe` in the simulator’s Files app. Put a new test EPUB named `Paperboat.epub` and a test JPEG named `Sunlight.jpg` in it. The EPUB must be distinct from those on the server. Remove the `-only-testing` options and leave `test` at the end of the command. The picker tests cancel at the server preview. Delete the dedicated simulator when you finish.
 
+## Offline library
+
+`scripts/outage.py` puts a connection that can fail in front of the fixture. Start it next to the fixture. It listens on `127.0.0.1:29434`, and the tests switch it through port 29435.
+
+```sh
+python3 scripts/outage.py
+```
+
+- **iOS** — Select `-only-testing:FlowTests/FlowTests/testOfflineLibrary`. If the server runs on another host, also forward ports 29434 and 29435. The test is skipped when the script isn’t running.
+- **Android** — Run `adb reverse` for ports 29434 and 29435 too. Clear the app’s data, then add `-e outage true -e class codes.noli.pagehound.OfflineLibraryTest` after `am instrument -w`. Run it alone.
+
+To measure large libraries, run `go test ./mobile -v -run LargeSaved`. It prints the file size, the time to save and open 1,000 and 5,000 books, and the longest lock.
+
 ## Waveforms
 
 Both apps check the same input and bar heights as the web player, through the compiled Go client. The test is `SharedWaveformTest` on Android and `WaveformTests` on iOS. The bar sizes in `Waveform.kt` and `Waveform.swift` must stay equal.

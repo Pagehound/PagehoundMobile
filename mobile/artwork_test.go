@@ -30,7 +30,7 @@ func TestPictureReopenRefreshAndRevocation(t *testing.T) {
 	}
 	cover.Store([]byte("cover"))
 	portrait.Store([]byte("portrait"))
-	if !hexDigest.MatchString(cover.name) || SavedCount(dir) != 0 || CanOpenDownloads(dir) || !MaySkipRemovalPrompt(dir) {
+	if !hexDigest.MatchString(cover.name) || SavedCount(dir) != 0 || !MaySkipRemovalPrompt(dir) {
 		t.Fatal("artwork changed download state")
 	}
 	c.Disconnect()
@@ -119,6 +119,7 @@ func TestPictureOfflineSingleEdition(t *testing.T) {
 		return nil, offline
 	})
 	c.shelf.Items[0].Contributors = []person{{ID: "author"}}
+	refreshed(t, c)
 	c.Picture("author", true).Store([]byte("portrait"))
 	c.Picture("a", false).Store([]byte("cached"))
 	if err := c.Download("a", true); err != nil {
@@ -136,13 +137,13 @@ func TestPictureOfflineSingleEdition(t *testing.T) {
 		t.Fatal("pinned fallback must not replace newer artwork")
 	}
 	c.Disconnect()
-	local, err := OpenDownloads(dir)
+	local, err := OpenSaved(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer local.Close()
 	p := local.Picture("a", false)
-	if local.shelf.find("a").Pair != "" || local.Picture("e", false) != nil || string(p.Read()) != "cached" || string(local.Picture("author", true).Read()) != "portrait" {
+	if local.shelf.find("a").Pair != "e" || local.shelf.find("e").Stored || local.shelf.find("a").MapID != "" || local.Picture("e", false) != nil || string(p.Read()) != "cached" || string(local.Picture("author", true).Read()) != "portrait" {
 		t.Fatal("offline single edition")
 	}
 	p.Store([]byte("late"))

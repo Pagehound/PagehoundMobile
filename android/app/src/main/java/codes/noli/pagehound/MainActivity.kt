@@ -308,10 +308,20 @@ internal fun Cover(
 }
 
 @Composable
+private fun NetworkRequest() {
+    val permission =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { app.networkAnswer(it) }
+    LaunchedEffect(app.askNetwork) {
+        if (app.askNetwork && Build.VERSION.SDK_INT >= 37) permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+    }
+}
+
+@Composable
 private fun Pagehound() {
     val dark = isSystemInDarkTheme()
     if (!app.offline) WatchAppearance()
     DownloadWorker()
+    NetworkRequest()
     val scheme = app.appearance.scheme(dark)
     val activity = androidx.activity.compose.LocalActivity.current
     SideEffect {
@@ -342,14 +352,14 @@ private fun Pagehound() {
                         if (app.blocked) {
                             val c = app.client
                             val saved by
-                                produceState(false, c) {
+                                produceState(false, app.clientEpoch) {
                                     value =
                                         withContext(Dispatchers.IO) { c?.hasDownloads() == true }
                                 }
                             FlowRow {
                                 if (saved && app.route != "downloads")
                                     TextButton({ app.useDownloads() }, enabled = !app.busy) {
-                                        Text("Open downloads")
+                                        Text("Open offline library")
                                     }
                                 TextButton({ app.refresh() }, enabled = !app.busy) {
                                     Text("Discard and refresh")
@@ -364,7 +374,7 @@ private fun Pagehound() {
                         title = {
                             Text(
                                 if (app.offline) "Leave without saving this place?"
-                                else "Open downloads without saving?"
+                                else "Open the offline library without saving?"
                             )
                         },
                         text = {
@@ -436,7 +446,7 @@ private fun Pagehound() {
                     else Action("Refresh library") { app.refresh() }
                 } else if (s == null) SignIn()
                 else
-                    key(app.clientEpoch) {
+                    key(app.visit) {
                         val b = s.books[app.selected]
                         val scope = app.scopeFor(app.selected)
                         val catalog = remember(s, scope) { s.scoped(scope) }

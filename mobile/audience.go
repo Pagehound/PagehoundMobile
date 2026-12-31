@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"net/url"
+	"path/filepath"
 	"slices"
 )
 
@@ -98,7 +99,12 @@ func (s *library) project(branch, scope string) (*library, map[string]string) {
 		if scope == "" && branch == "" && b.Generation != "" {
 			if index, ok := chosen[key]; ok {
 				old := p.Items[index]
-				if old.Pair == "" && b.Pair != "" || (old.Pair == "") == (b.Pair == "") && old.Visibility != "private" && b.Visibility == "private" {
+				if b.Stored != old.Stored {
+					// Offline only a downloaded copy can be opened.
+					if b.Stored {
+						p.Items[index] = b
+					}
+				} else if old.Pair == "" && b.Pair != "" || (old.Pair == "") == (b.Pair == "") && old.Visibility != "private" && b.Visibility == "private" {
 					p.Items[index] = b
 				}
 				continue
@@ -145,6 +151,8 @@ func (s *library) project(branch, scope string) (*library, map[string]string) {
 // A 410 can represent a grant change halfway through a paged read. Keep
 // offline files locked until a complete, verified catalog replaces it.
 func (c *Client) revokeAccess() {
+	c.accessRound.Add(1)
+	c.listRound.Add(1)
 	if !c.revoked.Swap(true) {
 		c.stale.Store(true)
 		c.lockDownloads()
@@ -159,10 +167,7 @@ func (c *Client) revokeAccess() {
 				if sessions.owner == c {
 					disk.Lock()
 					defer disk.Unlock()
-					if s, err := readStore(sessions.dir); err == nil && s.account() == c.login.identity.scope(c.origin) {
-						s.claim()
-						s.lock()
-					}
+					loseSaved(sessions.dir, c.login.identity.scope(c.origin), false)
 				}
 			}
 		}
@@ -173,55 +178,66 @@ func (c *Client) AccessChanged() bool { return c.revoked.Load() }
 // The grants on each page are complete even when its list of books isn't.
 // Don't wait for another network request to lock a revoked download. A cold
 // restore has no installed shelf, so compare the saved library IDs as well.
-func (c *Client) fenceCatalogPage(page *library, removed []string) {
+func (c *Client) fenceCatalogPage(page *library, removed []string) (revoked bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.Closed() || c.AccessChanged() {
-		return
+		return false
 	}
 	s := &c.shelf
-	if s.PrivateLibrariesV1 && s.lostAccess(page) || !page.Download && (s.Download || s.byID == nil) {
-		c.revokeAccess()
-		return
-	}
-	for _, id := range removed {
-		if s.find(id) != nil {
-			c.revokeAccess()
-			return
-		}
-	}
-	if s.byID == nil && page.PrivateLibrariesV1 && c.savedGrantLost(page) {
+	lost := s.PrivateLibrariesV1 && s.lostAccess(page) || !page.Download && (s.Download || s.byID == nil && c.savedDownload()) ||
+		slices.ContainsFunc(removed, func(id string) bool { return s.find(id) != nil }) ||
+		s.byID == nil && page.PrivateLibrariesV1 && c.savedGrantLost(page)
+	if lost {
 		c.revokeAccess()
 	}
+	return lost
 }
 
-func (c *Client) savedGrantLost(page *library) bool {
+// A streaming account that was streaming before has lost nothing.
+func (c *Client) savedDownload() (had bool) {
+	c.savedGrants(func(s *store, l *libraryLease) { had = s != nil || l != nil && l.Download })
+	return had
+}
+func (c *Client) savedGrantLost(page *library) (lost bool) {
+	missing := func(id, visibility string) bool {
+		return !slices.ContainsFunc(page.Libraries, func(d destination) bool { return d.ID == id && d.Visibility == visibility })
+	}
+	c.savedGrants(func(s *store, l *libraryLease) {
+		if l != nil {
+			lost = slices.ContainsFunc(l.Libraries, func(d destination) bool { return missing(d.ID, d.Visibility) })
+		}
+		if s != nil && !s.Locked {
+			for _, saved := range s.Books {
+				b := saved.Book
+				lost = lost || b.Library != "" && missing(b.Library, b.Visibility)
+			}
+		}
+	})
+	return lost
+}
+
+// What a cold login left on this device.
+func (c *Client) savedGrants(use func(*store, *libraryLease)) {
 	c.auth.Lock()
 	defer c.auth.Unlock()
 	sessions := c.sessions
 	if sessions == nil {
-		return false
+		return
 	}
 	sessions.mu.Lock()
 	defer sessions.mu.Unlock()
-	if sessions.owner != c {
-		return false
+	if sessions.owner != c || !filepath.IsAbs(sessions.dir) {
+		return
 	}
+	account := c.login.identity.scope(c.origin)
 	disk.Lock()
 	defer disk.Unlock()
 	s, err := readStore(sessions.dir)
-	if err != nil || s.account() != c.login.identity.scope(c.origin) || s.Locked {
-		return false
+	if err != nil || s.account() != account {
+		s = nil
 	}
-	for _, saved := range s.Books {
-		b := saved.Book
-		if b.Library != "" && !slices.ContainsFunc(page.Libraries, func(d destination) bool {
-			return d.ID == b.Library && d.Visibility == b.Visibility
-		}) {
-			return true
-		}
-	}
-	return false
+	use(s, readLease(waveFolder(storeRoot(sessions.dir), account)))
 }
 
 // Use the same references for All books and the car. Scoped lists keep
@@ -266,7 +282,10 @@ func (c *Client) CheckLibraryAccess() { c.CheckLibraryAccessFor("", "") }
 // Poll even when the player is reading local bytes. Compare against the
 // installed shelf, never install new place revisions under a reader. A
 // reset or a paged delta requires a complete, independently staged view.
-func (c *Client) CheckLibraryAccessFor(reading, playing string) { c.checkCatalog(reading, playing) }
+func (c *Client) CheckLibraryAccessFor(reading, playing string) {
+	c.checkCatalog(reading, playing)
+	c.saveSoon()
+}
 
 type catalogCheck int
 
@@ -382,6 +401,7 @@ func (c *Client) checkCatalog(reading, playing string) catalogCheck {
 			row.Waveform = b.Waveform
 			c.waves.announced(b.ID, b.Generation)
 			c.wavePaths.Add(1)
+			c.touched()
 		}
 	}
 	if full {

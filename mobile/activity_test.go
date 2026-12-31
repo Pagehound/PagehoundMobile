@@ -238,11 +238,11 @@ func TestActivityRequiresOnlineClient(t *testing.T) {
 		t.Fatal("unverified session")
 	}
 	c.unverified.Store(false)
-	c.cache.Store(&store{local: true})
+	c.local = true
 	if c.NoteUse(true) || c.NoteUse(false) || c.FlushUse() {
 		t.Fatal("offline activity")
 	}
-	c.cache.Store(nil)
+	c.local = false
 	if !c.NoteUse(true) {
 		t.Fatal("verified")
 	}

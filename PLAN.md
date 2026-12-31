@@ -63,4 +63,6 @@ Use separate automatic switches for EPUBs, audio and timing with the defaults in
 
 Keep the book, headphones and narrated book in one row with common artwork, accessible names and long-press hints. Put file status in the book menu. Use that space for the description and other books in reading order. Keep personal preferences in Account and show a separate Administration or Library tools destination when the server allows it. Preserve server option values including Match source.
 
+The owner later replaced the rule that the full catalog stays in memory. Save the last complete catalog for every account, partitioned by origin, instance, generation, account and negotiated scope. Commit it together with its seven-day lease and the download index, in an order where a crash can only lock offline access. Delete it on sign-out, an account switch, a scope change and confirmed loss of access. The saved list decides which books exist offline, so a withdrawn book can’t come back from the download index. Never open an unstored edition offline and never add new kinds of offline edits. Reconnect in place only while nothing is being read, played or edited.
+
 Verify with an isolated HTTPS server, tests of interruptions and grants, both native build suites and independent council review before updating the phone.

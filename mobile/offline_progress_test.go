@@ -24,7 +24,7 @@ func saveProgressPair(t *testing.T, c *Client) string {
 
 func openProgressPair(t *testing.T, dir string) *Client {
 	t.Helper()
-	local, err := OpenDownloads(dir)
+	local, err := OpenSaved(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -83,7 +83,7 @@ func TestAccessPollStagesResetsWithoutMovingPlayer(t *testing.T) {
 			}
 			before := c.View()
 			c.CheckLibraryAccessFor("", "a")
-			if c.AccessChanged() || c.NeedsReload() || c.View() != before || !CanOpenDownloads(sessions.dir) ||
+			if c.AccessChanged() || c.NeedsReload() || c.View() != before || !CanOpenSaved(sessions.dir) ||
 				c.shelf.find("a").Timeline != 23 || c.shelf.find("a").Place.Seconds != 7 {
 				t.Fatal("interrupted authorized playback")
 			}
@@ -152,7 +152,7 @@ func TestAccessPollDetectsActualLoss(t *testing.T) {
 				next[1].AudienceRevision++
 			}
 			c.CheckLibraryAccessFor("", "a")
-			if !c.AccessChanged() || CanOpenDownloads(sessions.dir) {
+			if !c.AccessChanged() || CanOpenSaved(sessions.dir) {
 				t.Fatal("lost access did not fence saved bytes")
 			}
 		})
@@ -188,14 +188,14 @@ func TestLateJobCannotUnlockRevokedDownloads(t *testing.T) {
 	<-started
 	c.CheckLibraryAccessFor("", "a")
 	close(release)
-	if err := <-done; err == nil || c.Reload() == nil || !c.AccessChanged() || CanOpenDownloads(sessions.dir) {
+	if err := <-done; err == nil || c.Reload() == nil || !c.AccessChanged() || CanOpenSaved(sessions.dir) {
 		t.Fatal("stale analysis unlocked downloads", err)
 	}
-	if _, err := OpenDownloads(sessions.dir); err != locked {
+	if _, err := OpenSaved(sessions.dir); err != locked {
 		t.Fatal("revoked offline lease", err)
 	}
 	allow = true
-	if err := c.Reload(); err != nil || !CanOpenDownloads(sessions.dir) || c.AccessChanged() {
+	if err := c.Reload(); err != nil || !CanOpenSaved(sessions.dir) || c.AccessChanged() {
 		t.Fatal("complete authorized reload did not unlock downloads", err)
 	}
 }
@@ -326,7 +326,7 @@ func TestConfirmedLossSurvivesInterruptedWalk(t *testing.T) {
 						t.Fatal("continued after a revoked delta")
 					}
 				case "catalog?cursor=more":
-					if CanOpenDownloads(dir) != (path == "cold unchanged") {
+					if CanOpenSaved(dir) != (path == "cold unchanged") {
 						t.Fatal("wrong access while awaiting next page")
 					}
 					return nil, offline
@@ -338,7 +338,7 @@ func TestConfirmedLossSurvivesInterruptedWalk(t *testing.T) {
 			c, sessions := accessShelf(t, fetch)
 			dir = sessions.dir
 			stagePairedPlace(t, c, dir, false)
-			if !CanOpenDownloads(dir) {
+			if !CanOpenSaved(dir) {
 				t.Fatal("fixture")
 			}
 			switch {
@@ -361,7 +361,7 @@ func TestConfirmedLossSurvivesInterruptedWalk(t *testing.T) {
 				c.CheckLibraryAccessFor("", "a")
 			}
 			retain := path == "cold unchanged"
-			if c.AccessChanged() == retain || CanOpenDownloads(dir) != retain || UnsyncedCount(dir) != 1 {
+			if c.AccessChanged() == retain || CanOpenSaved(dir) != retain || UnsyncedCount(dir) != 1 {
 				t.Fatal("incorrect lease or lost place")
 			}
 		})

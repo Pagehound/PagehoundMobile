@@ -64,7 +64,7 @@ private struct TileOffsets: RandomAccessCollection {
 
 // This is deliberately not observable. Scroll visibility only changes the
 // speculative queue. It must not invalidate the grid or track pixel offsets.
-@MainActor private final class ArtworkWindow {
+@MainActor final class ArtworkWindow {
   let owner = UUID()
   var visible: [String: Int] = [:]
   var forward = true
@@ -73,10 +73,13 @@ private struct TileOffsets: RandomAccessCollection {
 struct ArtworkTiles<Content: View>: View {
   @EnvironmentObject private var app: Library
   @Environment(\.browseFilters) private var filters
-  @State private var window = ArtworkWindow()
+  @State private var own = ArtworkWindow()
   let rows: [Tile]
   var kind = "Books"
   var ahead = 3
+  /// A list that wants to know which rows are on screen.
+  var shared: ArtworkWindow?
+  private var window: ArtworkWindow { shared ?? own }
   @ViewBuilder var content: (Tile) -> Content
 
   var body: some View {
@@ -156,7 +159,8 @@ struct Browser: View {
       // A safe-area inset outside the navigation stack would cover the tab
       // bar. Reserve the player's height in the same layout as the tabs.
       MiniPlayer(s: s, audio: app.audio)
-      let tabs = app.offline ? ["Home", "Library"] : ["Home", "Library", "Collections"]
+      let tabs = app.offline && app.savedAt == 0
+        ? ["Home", "Library"] : ["Home", "Library", "Collections"]
       ViewThatFits(in: .horizontal) {
         navigation(tabs, labels: true)
         navigation(tabs, labels: false)
@@ -194,9 +198,7 @@ private struct ActivityButton: View {
     if app.path.isEmpty && !app.offline { app.path.append(.activity(UUID())) }
   }
   var body: some View {
-    if app.offline {
-      Text("Offline").font(.footnote)
-    } else {
+    if !app.offline {
       Button(action: open) {
         HStack(spacing: 8) {
           Image(decorative: "activity").renderingMode(.template).resizable()
@@ -207,6 +209,39 @@ private struct ActivityButton: View {
         }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
       }.accessibilityLabel("Activity").contextMenu { Button("Activity", icon: "activity", action: open) }
     }
+  }
+}
+
+// Said once, where the reader starts. Nothing on the books repeats it.
+struct OfflineLine: View {
+  @EnvironmentObject var app: Library
+  static func day(_ seconds: Int64, now: Date = .now, calendar: Calendar = .current) -> String {
+    let at = Date(timeIntervalSince1970: Double(seconds))
+    let days = calendar.dateComponents(
+      [.day], from: calendar.startOfDay(for: at), to: calendar.startOfDay(for: now)).day
+    let time = at.formatted(date: .omitted, time: .shortened)
+    switch days {
+    case 0: return "today, " + time
+    case 1: return "yesterday, " + time
+    default: return at.formatted(.dateTime.month(.abbreviated).day()) + ", " + time
+    }
+  }
+  var body: some View {
+    if app.offline {
+      let layout = ViewThatFits(in: .horizontal) {
+        HStack(spacing: 12) { content }.fixedSize(horizontal: true, vertical: false)
+        VStack(alignment: .leading, spacing: 0) { content }
+      }
+      layout.font(.subheadline)
+    }
+  }
+  @ViewBuilder private var content: some View {
+    Text(app.connecting ? "Connecting…"
+         : app.savedAt == 0 ? "Offline. Downloads only."
+         : "Offline. Library from \(Self.day(app.savedAt)).")
+      .foregroundStyle(.secondary)
+    Button(app.reconnectLabel) { app.reconnect() }.fontWeight(.medium).frame(minHeight: 44)
+      .disabled(app.connecting || app.busy)
   }
 }
 
@@ -353,6 +388,8 @@ struct Directory: View {
     guard kind == "Collections", !group.isEmpty else { return nil }
     return s.Collections?.first { $0.ID == group }
   }
+  @State private var window = ArtworkWindow()
+  @State private var top = 0
   @ScaledMetric(relativeTo: .body) private var plusSize: CGFloat = 20
   private func addAction(_ title: String, action: @escaping () -> Void) -> some View {
     let size = min(plusSize, 40)
@@ -373,15 +410,17 @@ struct Directory: View {
       layout {
         Text("Collections").font(.heading(26))
         if typeSize <= .large { Spacer(minLength: 0) }
-        addAction("New collection") {
-          name = ""
-          naming = true
+        if !app.offline {
+          addAction("New collection") {
+            name = ""
+            naming = true
+          }
         }
       }
     } else if let collection {
       if collection.Shared {
         Text("Shared collection").foregroundStyle(.secondary)
-      } else {
+      } else if !app.offline {
         addAction("Add books") { choosing = true }
       }
     }
@@ -389,32 +428,36 @@ struct Directory: View {
   var body: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 16) {
-        if library {
-          LibraryKinds(selection: $kind).onChange(of: kind) { _, _ in
-            filters = filters.audience
-            rows = nil
+        // One row, so the list below keeps its place when this changes.
+        VStack(alignment: .leading, spacing: 16) {
+          if library {
+            LibraryKinds(selection: $kind).onChange(of: kind) { _, _ in
+              filters = filters.audience
+              rows = nil
+            }
+          } else if heading.isEmpty {
+            Masthead()
+          } else {
+            Text(collection?.Name ?? heading).font(.heading(29))
           }
-        } else if heading.isEmpty {
-          Masthead()
-        } else {
-          Text(collection?.Name ?? heading).font(.heading(29))
-        }
-        if kind == "Authors" && !group.isEmpty { author }
-        if kind == "Collections" { collectionControls }
-        if kind == "Series", !group.isEmpty, !group.hasPrefix("name:"),
-          !app.offline, s.PrivateLibrariesV1 == true, s.UploadOptions?.shared.isEmpty == false,
-          s.Items.contains(where: { book in
-            book.personal && filters.includes(book.Visibility, library: book.Library)
-              && (book.SharingActions?.contains("share") ?? true)
-              && book.SeriesList?.contains(where: { $0.ID == group }) == true
-          }) {
-          Button("Share series", icon: "share") {
-            app.path.append(.sharing(SharingRequest(action: .share, series: group, seriesName: heading)))
-          }.buttonStyle(.bordered).controlSize(.large).foregroundStyle(palette.spruce)
-            .disabled(app.busy || app.blocked || !app.pendingDecision.isEmpty)
-        }
-        search
-        if rows == nil || app.busy || displayed != filters { ProgressView().frame(maxWidth: .infinity) }
+          if heading.isEmpty { OfflineLine() }
+          if kind == "Authors" && !group.isEmpty { author }
+          if kind == "Collections" { collectionControls }
+          if kind == "Series", !group.isEmpty, !group.hasPrefix("name:"),
+            !app.offline, s.PrivateLibrariesV1 == true, s.UploadOptions?.shared.isEmpty == false,
+            s.Items.contains(where: { book in
+              book.personal && filters.includes(book.Visibility, library: book.Library)
+                && (book.SharingActions?.contains("share") ?? true)
+                && book.SeriesList?.contains(where: { $0.ID == group }) == true
+            }) {
+            Button("Share series", icon: "share") {
+              app.path.append(.sharing(SharingRequest(action: .share, series: group, seriesName: heading)))
+            }.buttonStyle(.bordered).controlSize(.large).foregroundStyle(palette.spruce)
+              .disabled(app.busy || app.blocked || !app.pendingDecision.isEmpty)
+          }
+          search
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        if rows == nil || app.busy && !app.offline || displayed != filters { ProgressView().frame(maxWidth: .infinity) }
         if showHome && displayed == filters {
           homeShelves
         } else if let rows, displayed == filters {
@@ -439,10 +482,14 @@ struct Directory: View {
         }
       }.frame(maxWidth: 1080, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 10)
         .frame(maxWidth: .infinity)
-    }.scrollDismissesKeyboard(.interactively).background(palette.paper)
+    }.id(top).scrollDismissesKeyboard(.interactively).background(palette.paper)
       .environment(\.browseFilters, filters.audience)
       .onChange(of: filters.audience) { _, audience in
         if library { app.libraryFilters = audience }
+      }
+      .onChange(of: app.libraryFilters.branch) { _, branch in
+        // That library is gone after a reconnection.
+        if library && branch.isEmpty { filters.branch = "" }
       }
       .sheet(isPresented: $showFilters) { filterSheet }
       .sheet(isPresented: $choosing) {
@@ -506,6 +553,12 @@ struct Directory: View {
       return (load(k, g, query), [], [])
     }.value
     guard !Task.isCancelled, app.client === c else { return }
+    // A shorter library can end above the rows on screen. SwiftUI would stay
+    // there, below the last book.
+    if let first = window.visible.values.min(), first > 0, first >= (h ? result.2 : result.0).count {
+      window = ArtworkWindow()
+      top += 1
+    }
     displayed = f
     (rows, current, newest) = result
   }
@@ -545,7 +598,7 @@ struct Directory: View {
       }
       if !showHome || !app.offline {
         Menu {
-          if let collection, !collection.Shared {
+          if let collection, !collection.Shared, !app.offline {
             Button("Rename", icon: "edit") {
               name = collection.Name
               naming = true
@@ -562,14 +615,14 @@ struct Directory: View {
               Button(title, icon: "server_tools") { app.path.append(.administration) }
             }
           }
-          if collection?.Shared == false {
+          if collection?.Shared == false && !app.offline {
             Divider()
             Button("Delete", icon: "trash", role: .destructive) { deleting = true }
           }
         } label: {
           Image(systemName: "ellipsis.circle")
             .font(.system(size: 22)).frame(width: 44, height: 44)
-        }.accessibilityLabel(collection?.Shared == false ? "Collection options" : "View options")
+        }.accessibilityLabel(collection?.Shared == false && !app.offline ? "Collection options" : "View options")
       }
     }
   }
@@ -639,7 +692,7 @@ struct Directory: View {
           Button("Change portrait", icon: "artwork") { openServerTools("/portraits/" + group) }
         }
       }
-    }.task(id: group) {
+    }.task(id: [String(app.clientEpoch), group]) {
       guard let c = app.client else { return }
       let text = await Task.detached {
         var error: NSError?
@@ -739,7 +792,7 @@ struct Directory: View {
       order: filters.order, branch: filters.branch, scope: filters.scope) : filters
     return LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
       ArtworkTiles(rows: rows, kind: directory ? kind : "Books",
-                   ahead: listMode ? 5 : 2 * columnCount) { row in
+                   ahead: listMode ? 5 : 2 * columnCount, shared: window) { row in
         BookRow(s: s.scoped(filters), item: row, kind: kind, directory: directory, list: listMode, filters: context)
       }
     }.onGeometryChange(for: Int.self) { proxy in

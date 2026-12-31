@@ -277,6 +277,9 @@ func (c *Client) Section(id string, index int) (string, error) {
 	if !ok || b.Kind != "epub" || !allowed {
 		return "", denied
 	}
+	if c.local && !b.Stored {
+		return "", connectFirst
+	}
 	z, err := zip.NewReader(&remoteZIP{c: c, b: b, budget: 12 << 20}, b.Tracks[0].Bytes)
 	if err != nil {
 		return "", badBook

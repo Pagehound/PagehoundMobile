@@ -139,7 +139,7 @@ func TestWaveformRejectsUnusableAnswers(t *testing.T) {
 			if calls != 1 || c.AccessChanged() || c.NeedsReload() || c.Closed() || c.DownloadAlert("a") != "" {
 				t.Fatal("disturbed the library", calls)
 			}
-			if files, _ := os.ReadDir(c.waveDir); len(files) != 0 {
+			if files := waveNames(c.waveDir); len(files) != 0 {
 				t.Fatal("stored")
 			}
 			// A temporary failure is retried soon, a permanent one is not.
@@ -215,10 +215,8 @@ func TestWaveformCachedByGeneration(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(c.waveDir, "new"), nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.reconcileDownloads(&c.shelf, true); err != nil {
-		t.Fatal(err)
-	}
-	if files, _ := os.ReadDir(c.waveDir); len(files) != 0 {
+	refreshed(t, c)
+	if files := waveNames(c.waveDir); len(files) != 0 {
 		t.Fatal("kept", files)
 	}
 	if c.Waveform("a", "genA") != "" || !shaped(c.Waveform("a", "genB")) || calls != 3 {
@@ -282,7 +280,6 @@ func TestLateWaveformAfterChange(t *testing.T) {
 			<-started
 			switch change {
 			case "same recording", "replaced", "removed":
-				c.mu.Lock()
 				next := library{Download: true, byID: map[string]int{}}
 				if change != "removed" {
 					b := *c.shelf.find("a")
@@ -292,11 +289,7 @@ func TestLateWaveformAfterChange(t *testing.T) {
 					}
 					next.Items, next.byID["a"] = []edition{b}, 0
 				}
-				if err := c.reconcileDownloads(&next, true); err != nil {
-					t.Error(err)
-				}
-				c.shelf = next
-				c.mu.Unlock()
+				refreshed(t, c, &next)
 			case "revoked":
 				c.revokeAccess()
 			case "erased":
@@ -336,6 +329,9 @@ func TestWaveformArrivesByDelta(t *testing.T) {
 	var next []edition
 	requests := []string{}
 	c, sessions := accessShelf(t, func(path, _, _, _, _ string) (*Reply, error) {
+		if strings.HasPrefix(path, "covers/") {
+			return &Reply{Code: 404}, nil
+		}
 		requests = append(requests, path)
 		switch path {
 		case "catalog?since=base":
@@ -373,7 +369,7 @@ func TestWaveformArrivesByDelta(t *testing.T) {
 		t.Fatal(requests)
 	}
 	c.Disconnect()
-	saved, err := OpenDownloads(sessions.dir)
+	saved, err := OpenSaved(sessions.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,26 +398,33 @@ func TestOpeningNeverResumesASnapshot(t *testing.T) {
 	}
 }
 
-func TestOfflineWaveformNeedsDownload(t *testing.T) {
-	dir := t.TempDir()
-	c := waveClient(t, dir, func(string, string, string, string, string) (*Reply, error) { return waveReply("genA") })
-	if !shaped(c.Waveform("a", "genA")) {
-		t.Fatal("online")
-	}
-	c.shelf.find("e").Tracks = []track{{Bytes: 1}}
-	keep(t, c, "e")
-	c.Disconnect()
-	saved, err := OpenDownloads(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer saved.Close()
-	// Even if a caller could name the recording, only saved books open here.
-	b := edition{ID: "a", Generation: "genA", Kind: "audio", Waveform: "/v1/waveforms/a"}
-	saved.shelf.byID["a"] = len(saved.shelf.Items)
-	saved.shelf.Items = append(saved.shelf.Items, b)
-	if saved.Waveform("a", "genA") != "" {
-		t.Fatal("opened a recording that was not downloaded")
+// The drawing needs a listed book and a valid lease, not a download.
+func TestOfflineWaveformOfListedBook(t *testing.T) {
+	for _, downloads := range []bool{true, false} {
+		dir := t.TempDir()
+		c := waveClient(t, "", serveWave)
+		c.shelf.Download = downloads
+		if err := c.EnableDownloads(dir); err != nil || !shaped(c.Waveform("a", "genA")) {
+			t.Fatal("online", err)
+		}
+		c.Disconnect()
+		saved, err := OpenSaved(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.shelf.find("a").Stored || !shaped(saved.Waveform("a", "genA")) || saved.Waveform("a", "genB") != "" {
+			t.Fatal("a book that was only shown online lost its waveform")
+		}
+		delete(saved.shelf.byID, "a")
+		if saved.Waveform("a", "genA") != "" {
+			t.Fatal("opened a recording that is not listed")
+		}
+		saved.shelf.byID["a"] = 0
+		saved.leaseUntil.Store(1)
+		if saved.Waveform("a", "genA") != "" || !saved.AccessEnded() {
+			t.Fatal("opened after the lease")
+		}
+		saved.Disconnect()
 	}
 }
 
@@ -451,7 +454,7 @@ func TestDownloadKeepsWaveform(t *testing.T) {
 		t.Fatal(err, waves)
 	}
 	c.Disconnect()
-	saved, err := OpenDownloads(dir)
+	saved, err := OpenSaved(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +509,7 @@ func TestWaveformBackfillIsBounded(t *testing.T) {
 	for range 3 {
 		pump(t, c, true, true, true)
 	}
-	if files, _ := os.ReadDir(c.waveDir); len(files) != 2 || len(c.waves.shapes) != 0 {
+	if files := waveNames(c.waveDir); len(files) != 2 || len(c.waves.shapes) != 0 {
 		t.Fatal("did not recover", files)
 	}
 }
@@ -553,7 +556,7 @@ func TestWaveformCacheLimit(t *testing.T) {
 		t.Fatal("read")
 	}
 	save("loose-64", time.Now())
-	files, _ := os.ReadDir(c.waveDir)
+	files := waveNames(c.waveDir)
 	if len(files) != 80+64 || !there("loose-00") || there("loose-01") || !there("loose-64") || !there("saved-00") {
 		t.Fatal(len(files), there("loose-00"), there("loose-01"))
 	}
@@ -577,10 +580,8 @@ func TestWaveformCacheLimit(t *testing.T) {
 		next.byID[name] = i
 		next.Items = append(next.Items, edition{ID: name, Kind: "audio", Generation: name, Tracks: []track{{Bytes: 1}}})
 	}
-	if err := c.reconcileDownloads(&next, true); err != nil {
-		t.Fatal(err)
-	}
-	if files, _ := os.ReadDir(c.waveDir); len(files) != 64+1 {
+	refreshed(t, c, &next)
+	if files := waveNames(c.waveDir); len(files) != 64 {
 		t.Fatal("refresh kept too many", len(files))
 	}
 }
@@ -638,7 +639,7 @@ func TestDownloadSavesWaveformAfterFullStorage(t *testing.T) {
 		return &Reply{Code: 404}, nil
 	})
 	c.shelf.find("a").Waveform = "/v1/waveforms/a"
-	if os.WriteFile(c.waveDir, nil, 0600) != nil || !shaped(c.Waveform("a", "genA")) || os.Remove(c.waveDir) != nil {
+	if os.RemoveAll(c.waveDir) != nil || os.WriteFile(c.waveDir, nil, 0600) != nil || !shaped(c.Waveform("a", "genA")) || os.Remove(c.waveDir) != nil {
 		t.Fatal("setup")
 	}
 	if err := c.Download("a", true); err != nil {
@@ -722,7 +723,7 @@ func TestSignOutLeavesNoWaveforms(t *testing.T) {
 		t.Fatal("setup")
 	}
 	c.Disconnect()
-	saved, err := OpenDownloads(dir)
+	saved, err := OpenSaved(dir)
 	if err != nil || !shaped(saved.Waveform("a", "genA")) {
 		t.Fatal("offline", err)
 	}
@@ -761,7 +762,7 @@ func TestAccountSwitchAndWaveforms(t *testing.T) {
 	}
 	d := waveClient(t, "", serveWave)
 	d.login.UserID, d.shelf.Download = "second", false
-	if err := d.EnableDownloads(dir); err != nil || waveFolders(t, dir) != 0 {
+	if err := d.EnableDownloads(dir); err != nil || waveFolders(t, dir) != 1 || len(waveNames(d.waveDir)) != 0 {
 		t.Fatal("kept the other account", err)
 	}
 	if !shaped(d.Waveform("a", "genA")) || waveFolders(t, dir) != 1 {
@@ -862,7 +863,7 @@ func TestMoveKeepsWhatItCannotMove(t *testing.T) {
 	if os.Mkdir(old, 0700) != nil || os.Rename(filepath.Join(folder, name), filepath.Join(old, name)) != nil || os.WriteFile(other, nil, 0600) != nil {
 		t.Fatal("setup")
 	}
-	saved, err := OpenDownloads(dir)
+	saved, err := OpenSaved(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -890,7 +891,7 @@ func TestWaveformsMoveOutOfTheStore(t *testing.T) {
 			var next *Client
 			if first == "offline" {
 				var err error
-				if next, err = OpenDownloads(dir); err != nil {
+				if next, err = OpenSaved(dir); err != nil {
 					t.Fatal(err)
 				}
 				defer next.Close()
@@ -920,8 +921,8 @@ func TestLosingDownloadsKeepsWaveforms(t *testing.T) {
 		t.Fatal("setup")
 	}
 	c.shelf.Download = false
-	if err := c.reconcileDownloads(&c.shelf, true); err != nil || c.cache.Load() != nil {
-		t.Fatal(err)
+	if refreshed(t, c); c.cache.Load() != nil {
+		t.Fatal("kept the downloads")
 	}
 	if _, err := os.Stat(c.waveFile("genA")); err != nil || !c.ownsWaves() {
 		t.Fatal("lost", err)
@@ -934,7 +935,7 @@ func TestLosingDownloadsKeepsWaveforms(t *testing.T) {
 	if err := c.EnableDownloads(dir); err != nil {
 		t.Fatal(err)
 	}
-	if files, _ := os.ReadDir(c.waveDir); len(files) != 0 {
+	if files := waveNames(c.waveDir); len(files) != 0 {
 		t.Fatal("kept a withdrawn recording")
 	}
 }
@@ -956,12 +957,12 @@ func TestPausedStorageAndOfflineListKeepWaveforms(t *testing.T) {
 	}
 	folder := c.waveDir
 	c.Disconnect()
-	local, err := OpenDownloads(dir)
+	local, err := OpenSaved(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	local.Close()
-	if files, _ := os.ReadDir(folder); len(files) != 2 {
+	if files := waveNames(folder); len(files) != 2 {
 		t.Fatal("cleaned up against the list of downloads", len(files))
 	}
 	c = waveClient(t, dir, serveWave)
@@ -973,7 +974,7 @@ func TestPausedStorageAndOfflineListKeepWaveforms(t *testing.T) {
 	if !shaped(c.Waveform("a", "genC")) || c.ownsWaves() {
 		t.Fatal("paused storage")
 	}
-	if files, _ := os.ReadDir(folder); len(files) != 1 {
+	if files := waveNames(folder); len(files) != 1 {
 		t.Fatal("wrote while paused", len(files))
 	}
 	if _, err := os.Stat(filepath.Join(folder, hashName("waveform:genA"))); err != nil {
@@ -986,6 +987,9 @@ func TestBooksInProgressAreFetched(t *testing.T) {
 		t.Run(fmt.Sprint("download ", download), func(t *testing.T) {
 			var asked []string
 			c := waveClient(t, "", func(path, _, _, _, _ string) (*Reply, error) {
+				if strings.HasPrefix(path, "covers/") {
+					return &Reply{Code: 404}, nil // fetched after the waveforms
+				}
 				asked = append(asked, strings.TrimPrefix(path, "waveforms/"))
 				return waveReply("gen-" + asked[len(asked)-1])
 			})

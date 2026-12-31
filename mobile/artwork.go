@@ -43,8 +43,8 @@ type CachedPicture struct {
 
 func (s *store) artDir() string { return filepath.Join(s.root, "artwork") }
 
-// Call with c.mu and disk held. OpenDownloads clears unavailable mates
-// from the UI catalog, but the manifest still identifies the source pair.
+// Call with c.mu and disk held. The manifest identifies the pair
+// that a downloaded book's picture came from.
 func (p *CachedPicture) identity() string {
 	c, s := p.client, p.owner
 	if s == nil || c.AccessChanged() || c.Closed() || c.unverified.Load() || c.StoragePaused() ||
@@ -75,14 +75,14 @@ func (p *CachedPicture) identity() string {
 	} else if mate := c.shelf.find(pair); mate != nil {
 		gen, rev = mate.Generation, mate.AudienceRevision
 	}
-	return s.coverKey(b, pair, gen, rev)
+	return pictureKey(s.Scope, b, pair, gen, rev)
 }
 
 func (s *store) portraitKey(id string) string {
 	return hashName(encode([]string{s.Scope, "portrait", id}))
 }
-func (s *store) coverKey(b *edition, pair, gen string, rev int64) string {
-	return hashName(encode([]string{s.Scope, "cover", b.ID, b.Generation, b.Library, strconv.FormatInt(b.AudienceRevision, 10), pair, gen, strconv.FormatInt(rev, 10)}))
+func pictureKey(scope string, b *edition, pair, gen string, rev int64) string {
+	return hashName(encode([]string{scope, "cover", b.ID, b.Generation, b.Library, strconv.FormatInt(b.AudienceRevision, 10), pair, gen, strconv.FormatInt(rev, 10)}))
 }
 
 // The disposable cache can also contain books never downloaded. After a
@@ -107,12 +107,7 @@ func (s *store) reconcilePictures(lib *library) error {
 			return nil
 		}
 		b := &lib.Items[i]
-		var gen string
-		var rev int64
-		if mate := lib.find(b.Pair); mate != nil {
-			gen, rev = mate.Generation, mate.AudienceRevision
-		}
-		delete(stale, s.coverKey(b, b.Pair, gen, rev))
+		delete(stale, coverKey(s.Scope, b, lib.find(b.Pair)))
 		for _, author := range b.Contributors {
 			if author.ID != "" {
 				delete(stale, s.portraitKey(author.ID))
@@ -323,7 +318,7 @@ func (c *Client) FetchPicture(id string, portrait bool, cached *CachedPicture) *
 		data, err = c.cover(id, false, "", "")
 	}
 	if err == offline && cached != nil && !portrait {
-		data, _ = c.savedCover(id)
+		data, _ = c.keptCover(id, "", "")
 	}
 	if cached != nil && (err == missing || err == denied || err == gone) {
 		pictures.Lock()

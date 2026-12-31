@@ -84,7 +84,21 @@ type Client struct {
 	waveRoot, waveDir   string       // guarded by disk, valid while disk.waves names this client
 	waveLogin           int          // guarded by disk, this client's number in disk.logins
 	waveFull            bool         // guarded by disk, no room for background fetches
-	work                sync.Mutex   // one background transfer at a time
+	local               bool         // opened without a connection, never changes
+	leased              bool         // has a lease of its own, never changes
+	leaseUntil          atomic.Int64
+	leaseSeen           atomic.Int64
+	refused             atomic.Bool
+	answers             atomic.Int64
+	sessionAccount      string // guarded by disk, set when this login attaches
+	listScope           string // guarded by disk, what the saved list belongs to
+	thumbs              thumbs
+	accessRound         atomic.Int64 // rises with every revocation
+	listRound           atomic.Int64 // rises with every complete catalog and revocation
+	listDirty           atomic.Int64 // when the oldest unsaved change was made, or 0
+	listCost            atomic.Int64
+	listing             sync.Mutex
+	work                sync.Mutex // one background transfer at a time
 }
 
 var (
@@ -174,6 +188,10 @@ func (c *Client) publicContext(ctx context.Context, route string, data any, out 
 	return nil
 }
 func (c *Client) Closed() bool { return c.closed.Load() }
+
+// Answers counts what the server answered, so a start can tell a slow
+// library from a server that isn't there.
+func (c *Client) Answers() int64 { return c.answers.Load() }
 
 // NeedsReload separates a stale or uncertain save from a local refusal such
 // as asking for a matching passage inside a gap.
@@ -285,6 +303,7 @@ func (c *Client) fetch(ctx context.Context, route, body, token, span, tag string
 	if ctx.Err() != nil {
 		return nil, cancelled
 	}
+	c.answers.Add(1)
 	switch r.Code {
 	case 200, 206:
 		if (r.Code == 206) != (span != "") || int64(len(r.Data)) > limit {
@@ -441,21 +460,39 @@ func (c *Client) cover(id string, allowSaved bool, branch, scope string) ([]byte
 		return nil, missing
 	}
 	if c.Offline() {
-		return c.savedCover(id)
+		return c.keptCover(id, branch, scope)
 	}
-	r, err := c.request("/v1/covers/"+id, "", "", "", 8<<20)
-	if allowSaved && err == offline {
-		if data, readErr := c.savedCover(id); readErr == nil {
-			return data, nil
+	key := c.coverIdentity(id)
+	from, data, err := c.fetchCover(id, branch, scope)
+	switch {
+	case err == nil:
+		c.keepThumb(id, key, from, data)
+	case err == missing && (b.Pair == "" || branch == "" && scope == ""):
+		c.keepThumb(id, key, "", nil)
+	case err == offline && allowSaved:
+		if kept, readErr := c.keptCover(id, branch, scope); readErr == nil {
+			return kept, nil
 		}
 	}
+	return data, err
+}
+
+// From is the edition that the picture belongs to.
+func (c *Client) fetchCover(id, branch, scope string) (from string, data []byte, err error) {
+	b, ok := c.item(id)
+	if !ok {
+		return "", nil, missing
+	}
+	r, err := c.request("/v1/covers/"+id, "", "", "", 8<<20)
+	if err == nil {
+		return id, r.Data, nil
+	}
 	if mate, ok := c.item(b.Pair); err == missing && b.Kind == "audio" && ok && mate.inScope(branch, scope) {
-		r, err = c.request("/v1/covers/"+b.Pair, "", "", "", 8<<20)
+		if r, err = c.request("/v1/covers/"+b.Pair, "", "", "", 8<<20); err == nil {
+			return b.Pair, r.Data, nil
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	return r.Data, nil
+	return "", nil, err
 }
 
 // Read a bounded window, always addressed using the authorized catalog.
@@ -467,6 +504,9 @@ func (c *Client) Audio(id, generation string, index int, start, size int64) ([]b
 	return c.window(b, index, start, size)
 }
 func (c *Client) window(b edition, index int, start, size int64) ([]byte, error) {
+	if c.local && !b.Stored {
+		return nil, connectFirst
+	}
 	t := b.Tracks[index]
 	if start < 0 || start >= t.Bytes || size < 1 || size > 512<<10 {
 		return nil, invalid
