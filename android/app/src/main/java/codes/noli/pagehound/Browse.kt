@@ -628,7 +628,7 @@ private fun Tile(s: Shelf, p: Section, row: JSONObject, list: Boolean) {
                 when {
                     p.continuing -> (s.books[row.optString("RecentID")] ?: book).location
                     status == "Finished" -> status
-                    status == "In progress" -> (s.books[row.optString("RecentID")] ?: book).location
+                    status == "In progress" -> s.books[row.optString("RecentID")]?.location ?: status
                     else -> ""
                 }
             if (caption.isNotEmpty()) Text(caption, fontSize = 13.sp, color = colors.primary)

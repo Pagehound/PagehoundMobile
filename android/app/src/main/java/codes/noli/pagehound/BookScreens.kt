@@ -292,6 +292,35 @@ private fun RatedCover(b: Book, width: Dp = 116.dp) {
     }
 }
 
+// A book can have several files. Each opens on its own page, with its own
+// place, downloads and companion. The ones on this page already do nothing.
+@Composable
+private fun Editions(files: List<JSONObject>, here: Set<String>) {
+    Column {
+        Heading("Editions", 22)
+        for (row in files) {
+            val book = app.shelf?.books?.get(row.getString("ID")) ?: continue
+            val open = book.id !in here
+            Row(
+                Modifier.fillMaxWidth()
+                    .then(if (open) Modifier.clickable { app.open(book, related = true) } else Modifier)
+                    .semantics(mergeDescendants = true) {}
+                    .heightIn(min = 64.dp)
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Cover(book, Modifier.width(36.dp).clearAndSetSemantics {}, app.scopeFor(book.id))
+                Column(Modifier.weight(1f)) {
+                    Text(row.getString("Format"), style = MaterialTheme.typography.titleSmall)
+                    Hint(row.getString("Detail"))
+                }
+                if (open) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = colors.primary)
+            }
+        }
+    }
+}
+
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit) {
@@ -327,6 +356,10 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
             value = withContext(Dispatchers.Default) {
                 JSONArray(client.relatedScoped(b.id, scope.branch, scope.audience)).objects()
             }
+        }
+    val files by
+        produceState<List<JSONObject>?>(null, app.clientEpoch, app.shelf, b.id) {
+            value = withContext(Dispatchers.Default) { JSONArray(client.editions(b.id)).objects() }
         }
     val notice by
         produceState("", app.clientEpoch, b.id) {
@@ -384,7 +417,8 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                 BookButtons(s, b, unavailable = { choose(READ_ALONG_SETTINGS) })
             else if (app.offline) Hint("Connect to read or listen.")
         }
-        if (b.private && b.pair !in s.books)
+        if (files?.isNotEmpty() == true) item { Editions(files.orEmpty(), setOfNotNull(b.id, e?.id, a?.id)) }
+        else if (files != null && b.private && b.pair !in s.books)
             app.shelf?.books?.get(b.pair)?.takeIf { !it.private }?.let { other ->
                 item {
                     EdgeAction("Open " + other.format.lowercase() + " in " + s.libraryName(other)) {
@@ -392,13 +426,6 @@ internal fun Details(s: Shelf, b: Book, panel: String, choose: (String) -> Unit)
                     }
                 }
             }
-        s.otherCopiesOf(b).forEach { copy ->
-            item {
-                EdgeAction("Open " + copy.format.lowercase() + " in " + s.libraryName(copy)) {
-                    app.open(copy, related = true)
-                }
-            }
-        }
         if (!app.offline && listOfNotNull(e, a).any { it.raw.list("Held").isNotEmpty() })
             item { PlaceDecision(s, b) }
         if (e != null && !s.download && !app.offline)

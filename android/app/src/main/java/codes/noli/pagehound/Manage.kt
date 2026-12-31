@@ -89,6 +89,17 @@ internal fun CollectionDialog(s: Shelf, p: Section, dialog: String, show: (Strin
         "choose" ->
             if (v != null) {
                 var q by remember { mutableStateOf("") }
+                val filter = app.browser.filter
+                val inside = remember(s, v) { s.worksIn(v) }
+                // One row for each book, like Library.
+                val rows by
+                    produceState(emptyList<String>(), app.clientEpoch, s, q, filter) {
+                        val c = app.client ?: return@produceState
+                        value = withContext(Dispatchers.Default) {
+                            JSONArray(c.browseScoped("Books", "", q, "", "", "title", filter.branch, filter.audience))
+                                .objects().map { it.getString("ID") }
+                        }
+                    }
                 AlertDialog(
                     onDismissRequest = close,
                     title = { Heading("Books in $name", 22) },
@@ -102,15 +113,7 @@ internal fun CollectionDialog(s: Shelf, p: Section, dialog: String, show: (Strin
                             )
                             if (app.error != "") Text(app.error, color = colors.error)
                             LazyColumn {
-                                items(
-                                    s.works
-                                        .filter {
-                                            it.title.contains(q, true) ||
-                                                it.author.contains(q, true)
-                                        }
-                                        .sortedBy { it.title },
-                                    key = { it.id },
-                                ) { b ->
+                                items(rows.mapNotNull { s.books[it] }, key = { it.id }) { b ->
                                     Row(
                                         Modifier.fillMaxWidth().padding(vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -120,7 +123,7 @@ internal fun CollectionDialog(s: Shelf, p: Section, dialog: String, show: (Strin
                                             b.title,
                                             Modifier.weight(1f).padding(horizontal = 8.dp),
                                         )
-                                        if (s.includes(v, b))
+                                        if (b.work in inside)
                                             Action("Remove") { show("remove-" + b.id) }
                                         else
                                             Action("Add") {
@@ -319,7 +322,7 @@ internal fun Organize(s: Shelf, b: Book, manage: () -> Unit) {
             var new by remember { mutableStateOf(false) }
             var removal by remember { mutableStateOf<JSONObject?>(null) }
             for (v in s.collections) {
-                val has = s.includes(v, b)
+                val has = b.work in s.worksIn(v)
                 if (v.getBoolean("Shared") && !has) continue
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(v.getString("Name"), Modifier.weight(1f))
