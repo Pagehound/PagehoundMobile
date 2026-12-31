@@ -553,7 +553,7 @@ struct Account: View {
           }
           if app.offline {
             AccountButton(title: app.reconnectLabel, icon: "reconnect", opensPage: false) {
-              app.leaveDownloads()
+              app.reconnect()
             }
           } else {
             AccountButton(title: "Appearance", icon: "appearance") { app.path.append(.appearance) }

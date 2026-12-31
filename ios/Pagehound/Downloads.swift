@@ -71,7 +71,7 @@ struct DownloadPanel: View {
         }
       }
     }.frame(maxWidth: .infinity, alignment: .leading)
-      .task(id: id) {
+      .task(id: [String(app.clientEpoch), id]) {
         guard let c = app.client else { return }
         while !Task.isCancelled && app.client === c {
           await refresh(c)
@@ -195,9 +195,9 @@ struct DownloadPanel: View {
       }
     }
     if d.Offline {
-      Button(app.reconnectLabel) { app.leaveDownloads() }
+      Button(app.reconnectLabel) { app.reconnect() }.disabled(app.connecting)
     } else if d.Count > 0 {
-      Button("Open downloads") { app.useDownloads() }
+      Button("Open offline library") { app.useDownloads() }
     }
   }
   private func setting(_ label: String, _ kind: String, _ value: Bool) -> some View {
@@ -236,7 +236,13 @@ struct DownloadSettings: View {
 final class DownloadWorker {
   private let monitor = NWPathMonitor()
   private var loop: Task<Void, Never>?
-  init() { monitor.start(queue: DispatchQueue(label: "codes.noli.pagehound.network")) }
+  init() {
+    monitor.pathUpdateHandler = { path in
+      guard path.status == .satisfied else { return }
+      DispatchQueue.main.async { Library.shared.nudge() }
+    }
+    monitor.start(queue: DispatchQueue(label: "codes.noli.pagehound.network"))
+  }
   @MainActor func update(_ app: Library, active: Bool) {
     loop?.cancel()
     guard active, let client = app.client else { return }

@@ -13,12 +13,12 @@ final class FlowTests: XCTestCase {
     return app
   }
 
-  @MainActor func submitLogin(username name: String = "reader") -> XCUIApplication {
+  @MainActor func submitLogin(username name: String = "reader", port: Int = 29432) -> XCUIApplication {
     let app = freshLaunch()
     let server = app.textFields["Server"]
     XCTAssertTrue(server.waitForExistence(timeout: 10))
     server.tap()
-    server.typeText("127.0.0.1:29432")
+    server.typeText("127.0.0.1:\(port)")
     let username = app.textFields["Username"]
     username.tap()
     username.typeText(name)
@@ -220,10 +220,10 @@ final class FlowTests: XCTestCase {
     app.launch()
     tap(app.buttons["Account"])
     tap(app.buttons["Downloads"])
-    tap(app.buttons["Open downloads"].firstMatch)
-    XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 10))
+    tap(app.buttons["Open offline library"].firstMatch)
+    XCTAssertTrue(offlineLine(app).waitForExistence(timeout: 10))
     XCTAssertFalse(app.buttons["Activity"].exists)
-    XCTAssertFalse(app.buttons["Collections"].exists)
+    XCTAssertTrue(app.buttons["Collections"].exists)
     tap(app.buttons["Library"])
     XCTAssertTrue(app.buttons["Filter library"].waitForExistence(timeout: 5))
     XCTAssertFalse(app.buttons["Upload book"].exists)
@@ -237,13 +237,12 @@ final class FlowTests: XCTestCase {
     checkAccountActions(app, reconnect: "Reconnect")
     capture("Offline account")
     XCTAssertTrue(app.links["Privacy policy"].waitForExistence(timeout: 5))
+    // A reconnection keeps the page that is open.
     tap(app.buttons["Reconnect"])
-    XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 12))
-    XCTAssertFalse(app.staticTexts["Offline"].exists)
-    tap(app.buttons["Account"])
+    XCTAssertTrue(app.buttons["Appearance"].waitForExistence(timeout: 12))
     tap(app.buttons["Downloads"])
-    tap(app.buttons["Open downloads"].firstMatch)
-    XCTAssertTrue(app.staticTexts["Offline"].waitForExistence(timeout: 10))
+    tap(app.buttons["Open offline library"].firstMatch)
+    XCTAssertTrue(offlineLine(app).waitForExistence(timeout: 10))
     capture("Offline library")
     tap(app.buttons["Bracken"].firstMatch)
     XCTAssertTrue(app.buttons["Read Along"].waitForExistence(timeout: 8))
@@ -261,6 +260,90 @@ final class FlowTests: XCTestCase {
     tap(app.buttons["Text"].firstMatch)
     capture("Offline typography")
     tap(app.buttons["Done"])
+  }
+
+  @MainActor func offlineLine(_ app: XCUIApplication) -> XCUIElement {
+    app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Offline. Library from today, '")).firstMatch
+  }
+
+  // Needs scripts/outage.py in front of the fixture.
+  func connection(_ mode: String) throws {
+    var request = URLRequest(url: URL(string: "http://127.0.0.1:29435/" + mode)!)
+    request.timeoutInterval = 3
+    let done = expectation(description: mode)
+    nonisolated(unsafe) var ready = false
+    URLSession.shared.dataTask(with: request) { _, reply, _ in
+      ready = (reply as? HTTPURLResponse)?.statusCode == 200
+      done.fulfill()
+    }.resume()
+    wait(for: [done], timeout: 5)
+    if !ready { throw XCTSkip("Run scripts/outage.py for this test.") }
+  }
+
+  @MainActor func testOfflineLibrary() throws {
+    try connection("up")
+    let app = submitLogin(port: 29434)
+    XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 15))
+    app.terminate()
+    try connection("refuse")
+    app.launch()
+    XCTAssertTrue(offlineLine(app).waitForExistence(timeout: 10))
+    XCTAssertTrue(app.buttons["Bracken"].firstMatch.waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["Listen"].exists)
+    XCTAssertFalse(app.buttons["Activity"].exists)
+    capture("Offline home")
+    tap(app.buttons["Library"])
+    // An audiobook, which isn't downloaded automatically.
+    let recording = app.buttons["Signals"].firstMatch
+    for _ in 0..<8 where !recording.isHittable { app.swipeUp() }
+    tap(recording)
+    XCTAssertTrue(app.staticTexts["Connect to read or listen."].waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["Read"].exists)
+    capture("Offline undownloaded book")
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+    tap(app.buttons["Collections"])
+    XCTAssertTrue(offlineLine(app).waitForExistence(timeout: 5))
+    XCTAssertFalse(app.buttons["New collection"].exists)
+    capture("Offline collections")
+
+    // Asking for a connection that isn't there keeps the library open.
+    tap(app.buttons["Reconnect"])
+    XCTAssertTrue(app.buttons["Dismiss"].waitForExistence(timeout: 10))
+    app.buttons["Dismiss"].tap()
+    XCTAssertTrue(offlineLine(app).exists)
+
+    // The library comes back where the reader is.
+    tap(app.buttons["Library"])
+    let title = app.buttons["Winter Light"].firstMatch
+    for _ in 0..<8 where !title.isHittable { app.swipeUp() }
+    XCTAssertTrue(title.isHittable)
+    Thread.sleep(forTimeInterval: 1)
+    let place = title.frame.minY
+    capture("Before the connection returns")
+    try connection("up")
+    let more = app.buttons["View options"]
+    Thread.sleep(forTimeInterval: 40)
+    capture("After the connection returns")
+    XCTAssertEqual(title.frame.minY, place, accuracy: 1)
+    for _ in 0..<12 where !more.isHittable { app.swipeDown() }
+    tap(more)
+    XCTAssertTrue(app.buttons["Refresh library"].waitForExistence(timeout: 3))
+    app.terminate()
+
+    // A server that never answers must not hold back the library.
+    try connection("silent")
+    app.launch()
+    XCTAssertTrue(offlineLine(app).waitForExistence(timeout: 9))
+    tap(app.buttons["Account"])
+    tap(app.buttons["Sign out"])
+    confirmRemoval(app)
+    XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 10))
+    XCTAssertFalse(app.buttons["Open offline library"].exists)
+    app.terminate()
+    app.launch()
+    XCTAssertTrue(app.textFields["Server"].waitForExistence(timeout: 10))
+    XCTAssertFalse(app.buttons["Open offline library"].exists)
+    try connection("up")
   }
 
   @MainActor func testForegroundUse() {

@@ -51,8 +51,8 @@ private struct Shell: View {
   private var navigation: some View {
     NavigationStack(path: $app.path) {
       Group {
-        if let shelf = app.shelf, let client = app.client {
-          Browser(s: shelf, tab: $browserTab).id(ObjectIdentifier(client)).id(app.catalogGeneration)
+        if let shelf = app.shelf, app.client != nil {
+          Browser(s: shelf, tab: $browserTab).id(app.visit).id(app.catalogGeneration)
         } else if app.checkingAccess {
           if app.busy {
             ProgressView("Checking library access…")
@@ -142,7 +142,7 @@ private struct Shell: View {
     .statusBarPaper(palette.paper)
     .foregroundStyle(palette.ink)
     .tint(palette.spruce)
-    .onChange(of: app.client.map(ObjectIdentifier.init)) { browserTab = "Home" }
+    .onChange(of: app.visit) { browserTab = "Home" }
     .onChange(of: app.catalogGeneration) { browserTab = "Home" }
     .environment(\.openLibrary, {
       guard !app.busy else { return }
@@ -179,7 +179,7 @@ private struct Shell: View {
       Button("Cancel", role: .cancel) {}
     }
     .alert(
-      app.offline ? "Leave without saving this place?" : "Open downloads without saving?",
+      app.offline ? "Leave without saving this place?" : "Open the offline library without saving?",
       isPresented: $app.confirmSwitch
     ) {
       Button("Cancel", role: .cancel) {}
@@ -202,7 +202,7 @@ private struct Shell: View {
 
   @ViewBuilder private var recoveryActions: some View {
     if savedBooks && app.path.last != .downloads {
-      Button("Open downloads") { app.useDownloads() }.frame(minHeight: 44)
+      Button("Open offline library") { app.useDownloads() }.frame(minHeight: 44)
     }
     Button("Discard and refresh") { app.reload() }.frame(minHeight: 44)
   }
@@ -308,7 +308,7 @@ private struct SignIn: View {
               .buttonStyle(.borderedProminent).foregroundStyle(palette.paper)
               .buttonBorderShape(.capsule).controlSize(.large)
               if canOpen {
-                Button("Open downloads") { app.useDownloads() }.frame(maxWidth: .infinity)
+                Button("Open offline library") { app.useDownloads() }.frame(maxWidth: .infinity)
               }
               Button("Sign out") { app.requestExit() }.frame(maxWidth: .infinity)
             }
@@ -330,11 +330,11 @@ private struct SignIn: View {
               Button("Sign out") { app.logout() }.frame(maxWidth: .infinity).controlSize(.large)
             }
           } else {
+            if canOpen {
+              Button("Open offline library") { app.useDownloads() }.buttonStyle(.bordered)
+                .controlSize(.large)
+            }
             if saved > 0 {
-              if canOpen {
-                Button("Open downloads") { app.useDownloads() }.buttonStyle(.bordered).controlSize(
-                  .large)
-              }
               Text(
                 "Signing in to another account removes these downloads\(unsynced>0 ? " and any unsynced places" : "")."
               ).font(.footnote).foregroundStyle(.secondary)
@@ -377,7 +377,7 @@ private struct SignIn: View {
     }.task(id: app.busy) {
       guard !app.busy else { return }
       let count = await DeviceStorage.summary()
-      let available = await Task.detached { MobileCanOpenDownloads(DeviceStorage.root.path) }.value
+      let available = await Task.detached { MobileCanOpenSaved(DeviceStorage.root.path) }.value
       guard !Task.isCancelled else { return }
       (saved, unsynced) = count
       canOpen = available
@@ -526,8 +526,8 @@ struct BookButtons: View {
   var unavailable: (() -> Void)? = nil
   @State private var choice: ModeChoice?
   @State private var settings = false
-  private var ebook: Book? { s.Download ? s.ebook(b) : nil }
-  private var audio: Book? { s.audio(b) }
+  private var ebook: Book? { s.ebook(b).flatMap { s.Download && $0.ready ? $0 : nil } }
+  private var audio: Book? { s.audio(b).flatMap { $0.ready ? $0 : nil } }
   private var listenFirst: Bool {
     guard let a = audio, let e = ebook else { return audio != nil }
     if let recent { return recent.audio }
@@ -655,7 +655,7 @@ private struct RelatedBooks: View {
         }
       }
     }
-    if rows?.isEmpty == true, let audio = s.audio(b), let chapters = audio.Chapters,
+    if rows?.isEmpty == true, let audio = s.audio(b), audio.ready, let chapters = audio.Chapters,
       !chapters.isEmpty
     {
       DisclosureGroup {
@@ -692,10 +692,26 @@ private struct RatedCover: View {
   @EnvironmentObject var app: Library
   let b: Book
 
+  private var stars: some View {
+    HStack(spacing: 4) {
+      ForEach(1...5, id: \.self) { value in
+        Image(systemName: value <= b.Rating ? "star.fill" : "star")
+          .font(.system(size: 17, weight: .medium))
+          .foregroundStyle(value <= b.Rating ? palette.spruce : palette.ink.opacity(0.62))
+          .frame(width: 20)
+      }
+    }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+  }
+
   var body: some View {
     VStack(spacing: 0) {
       Cover(b: b)
-      if !app.offline {
+      if app.offline {
+        if b.Rating > 0 {
+          stars.accessibilityElement().accessibilityLabel("Your rating")
+            .accessibilityValue("\(b.Rating) of 5 stars")
+        }
+      } else {
         Menu {
           ForEach(1...5, id: \.self) { value in
             let title = value == 1 ? "1 star" : "\(value) stars"
@@ -718,14 +734,7 @@ private struct RatedCover: View {
             }
           }
         } label: {
-          HStack(spacing: 4) {
-            ForEach(1...5, id: \.self) { value in
-              Image(systemName: value <= b.Rating ? "star.fill" : "star")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(value <= b.Rating ? palette.spruce : palette.ink.opacity(0.62))
-                .frame(width: 20)
-            }
-          }.frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+          stars
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Your rating")
@@ -784,14 +793,18 @@ struct Details: View {
             alignment: .leading
           ).layoutPriority(1)
         }
-        BookButtons(s: s, b: b, unavailable: { panel = .matching })
+        if audio?.ready == true || s.Download && ebook?.ready == true {
+          BookButtons(s: s, b: b, unavailable: { panel = .matching })
+        } else if app.offline {
+          Text("Connect to read or listen.").foregroundStyle(.secondary)
+        }
         if b.personal, s.book(b.Pair) == nil, let companion = s.Items.book(b.Pair), !companion.personal {
           Button("View \(companion.format.lowercased()) in \(s.name(of: companion))") {
             app.path.append(.detail(companion.ID))
           }
         }
         if !app.offline { PlaceDecision(s: s, b: b) }
-        if !s.Download && ebook != nil {
+        if !s.Download && ebook != nil && !app.offline {
           Text(
             "Reading requires download permission on Pagehound. Ask the server administrator for access."
           )
@@ -827,7 +840,7 @@ struct Details: View {
         }
       }.padding(20).frame(maxWidth: 820)
     }.frame(maxWidth: .infinity).background(palette.paper)
-      .task(id: editions.map(\.ID)) { await loadSharing() }
+      .task(id: [String(app.clientEpoch)] + editions.map(\.ID)) { await loadSharing() }
       .task(id: b.Description) {
         let raw = b.Description
         guard raw != displayedSource else { return }
@@ -868,7 +881,7 @@ struct Details: View {
               .navigationBarTitleDisplayMode(.inline).toolbar { Button("Done") { panel = nil } }
           }.statusBarPaper(palette.paper).presentationDetents([.medium, .large])
         }
-      }.task(id: b.ID) {
+      }.task(id: [String(app.clientEpoch), b.ID]) {
         guard s.Download, let c = app.client else { return }
         let key = b.ID
         while !Task.isCancelled && c === app.client {
