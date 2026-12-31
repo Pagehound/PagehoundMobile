@@ -82,11 +82,12 @@ func TestIsolatedDownloads(t *testing.T) {
 	c.Close()
 	saved, err := OpenSaved(dir)
 	check(err)
+	// The list shows both, but only the saved one opens.
 	rows := saved.shelf.browse("Books", "", "Bracken", "", "", "", "")
-	saved.Close()
-	if len(rows) != 1 || !rows[0].HasEbook || rows[0].HasAudio {
+	if len(rows) != 1 || !rows[0].HasEbook || !rows[0].HasAudio || !saved.shelf.find(e.ID).Stored || saved.shelf.find(a.ID).Stored {
 		t.Fatal("offline formats", rows)
 	}
+	saved.Close()
 	c = open("reader")
 	s = c.cache.Load()
 	check(c.Download(a.ID, true))
