@@ -2,13 +2,15 @@
 """A connection that can fail, in front of the synthetic fixture only.
 
 The test apps sign in to 127.0.0.1:29434. A test switches the connection with
-a request to http://127.0.0.1:29435/up, /refuse or /silent.
+a request to http://127.0.0.1:29435/up, /refuse, /silent or /slow. A slow
+server answers at once, but a library takes six seconds.
 """
 import http.server
 import select
 import socket
 import socketserver
 import threading
+import time
 
 mode = "up"
 live = set()
@@ -26,12 +28,16 @@ class Relay(socketserver.BaseRequestHandler):
                 return
             with socket.create_connection(("127.0.0.1", 29432)) as server:
                 live.add(server)
+                slept = False
                 pair = {self.request: server, server: self.request}
-                while mode == "up":
+                while mode in ("up", "slow"):
                     for end in select.select(list(pair), [], [], 1)[0]:
                         data = end.recv(65536)
                         if not data:
                             return
+                        if mode == "slow" and end is server and len(data) > 8000 and not slept:
+                            slept = True
+                            time.sleep(6)
                         pair[end].sendall(data)
         except OSError:
             pass
@@ -43,7 +49,7 @@ class Control(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         global mode
         name = self.path.strip("/")
-        if name in ("up", "refuse", "silent"):
+        if name in ("up", "refuse", "silent", "slow"):
             mode = name
             for end in list(live):
                 try:

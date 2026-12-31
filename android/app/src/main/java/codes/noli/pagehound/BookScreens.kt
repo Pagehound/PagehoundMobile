@@ -54,8 +54,8 @@ internal fun BookButtons(
 ) {
     val e = s.ebook(b)?.takeIf { s.download && it.ready }
     val a = s.audio(b)?.takeIf { it.ready }
-    val listening = recent ?: (a != null && (e == null ||
-        !a.finished && (e.finished || a.played > e.played)))
+    val listening = a != null && (e == null || (recent ?:
+        (!a.finished && (e.finished || a.played > e.played))))
     val current = active ?: when {
         a != null && app.current == a.id && app.playing -> Mode.LISTEN
         listening -> Mode.LISTEN
