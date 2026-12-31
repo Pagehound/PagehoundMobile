@@ -223,6 +223,7 @@ func (c *Client) RunDownloads(wifi, charging, idle bool) bool {
 		return false
 	}
 	defer c.work.Unlock()
+	c.saveSoon()
 	s := c.cache.Load()
 	if s == nil {
 		// Streaming accounts save no books, only their waveforms.

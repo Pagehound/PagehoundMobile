@@ -80,7 +80,7 @@ func TestIsolatedDownloads(t *testing.T) {
 	}
 	// Only the EPUB has been saved so far, despite the online pairing.
 	c.Close()
-	saved, err := OpenDownloads(dir)
+	saved, err := OpenSaved(dir)
 	check(err)
 	rows := saved.shelf.browse("Books", "", "Bracken", "", "", "", "")
 	saved.Close()
@@ -121,7 +121,7 @@ func TestIsolatedDownloads(t *testing.T) {
 		t.Fatal("credential in index")
 	}
 	c.Close()
-	local, err := OpenDownloads(dir)
+	local, err := OpenSaved(dir)
 	check(err)
 	if !local.Offline() || local.sessionInfo().AccessToken != "" {
 		t.Fatal("unexpected login")
@@ -351,7 +351,7 @@ func TestUncertainReconciliation(t *testing.T) {
 		t.Fatal(err)
 	}
 	pump(t, c, false, false, false)
-	local, err := OpenDownloads(dir)
+	local, err := OpenSaved(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

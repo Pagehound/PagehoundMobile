@@ -188,12 +188,12 @@ func (c *Client) Waveform(id, generation string) string {
 	return shape
 }
 
-// Call with c.mu and disk held. An offline login only opens what it saved,
-// and a download store also needs its lease.
+// Call with c.mu and disk held. Offline access and a download store need a
+// valid lease.
 func (c *Client) waveRow(id, generation string) *edition {
 	b, s := c.shelf.find(id), c.cache.Load()
 	if b == nil || b.Kind != "audio" || b.Generation != generation || c.Closed() || c.AccessChanged() ||
-		s != nil && (!s.valid(time.Now().Unix()) || s.local && s.Books[id].Book.Generation != generation) {
+		s != nil && !s.valid(time.Now().Unix()) || c.leaseEnded(time.Now().Unix()) {
 		return nil
 	}
 	return b

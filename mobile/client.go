@@ -84,7 +84,18 @@ type Client struct {
 	waveRoot, waveDir   string       // guarded by disk, valid while disk.waves names this client
 	waveLogin           int          // guarded by disk, this client's number in disk.logins
 	waveFull            bool         // guarded by disk, no room for background fetches
-	work                sync.Mutex   // one background transfer at a time
+	local               bool         // opened without a connection, never changes
+	leased              bool         // has a lease of its own, never changes
+	leaseUntil          atomic.Int64
+	leaseSeen           atomic.Int64
+	refused             atomic.Bool
+	sessionAccount      string       // guarded by disk, set when this login attaches
+	accessRound         atomic.Int64 // rises with every revocation
+	listRound           atomic.Int64 // rises with every complete catalog and revocation
+	listDirty           atomic.Int64 // when the oldest unsaved change was made, or 0
+	listCost            atomic.Int64
+	listing             sync.Mutex
+	work                sync.Mutex // one background transfer at a time
 }
 
 var (
@@ -467,6 +478,9 @@ func (c *Client) Audio(id, generation string, index int, start, size int64) ([]b
 	return c.window(b, index, start, size)
 }
 func (c *Client) window(b edition, index int, start, size int64) ([]byte, error) {
+	if c.local && !b.Stored {
+		return nil, connectFirst
+	}
 	t := b.Tracks[index]
 	if start < 0 || start >= t.Bytes || size < 1 || size > 512<<10 {
 		return nil, invalid

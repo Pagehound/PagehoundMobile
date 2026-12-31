@@ -128,7 +128,7 @@ func TestInterruptedSwitch(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(s.root, "index.new"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenDownloads(dir); err != storageError || c.AccessEnded() || !s.owns() {
+	if _, err := OpenSaved(dir); err != storageError || c.AccessEnded() || !s.owns() {
 		t.Fatal("failed open took ownership", err)
 	}
 	if err := c.Playback("a", 0, 10, ""); err == nil || c.CanLeaveLibrary() || UnsyncedCount(dir) != 1 {
@@ -172,7 +172,7 @@ func TestStorageRecovery(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := OpenDownloads(dir); err == nil {
+			if _, err := OpenSaved(dir); err == nil {
 				t.Fatal("opened locked storage")
 			}
 			if mode != "expiry" {
@@ -294,7 +294,7 @@ func TestServerToolVisibility(t *testing.T) {
 		t.Fatal("legacy")
 	}
 	s.NativeManage = true
-	c.cache.Store(&store{local: true})
+	c.local = true
 	if c.ServerToolsTitle() != "" {
 		t.Fatal("offline")
 	}
@@ -423,7 +423,7 @@ func TestSeparateAndFailedOfflineWrite(t *testing.T) {
 	if err := c.Change("e", "follow", "apart", 0, 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	local, err := OpenDownloads(dir)
+	local, err := OpenSaved(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +467,7 @@ func TestStoragePreparationFailure(t *testing.T) {
 		if err := d.StorageUnavailable(dir); err != nil || !d.StoragePaused() || d.HasDownloads() || original.owns() {
 			t.Fatal(err)
 		}
-		if _, err := OpenDownloads(dir); err == nil {
+		if _, err := OpenSaved(dir); err == nil {
 			t.Fatal("opened after failed preparation")
 		}
 		if (SavedCount(dir) == 2) != same {

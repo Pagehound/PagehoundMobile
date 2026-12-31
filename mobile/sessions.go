@@ -113,6 +113,13 @@ func (c *Client) verifyServer() error {
 		c.login.PrivateLibrariesV1 = true
 		s := c.sessions
 		s.mu.Lock()
+		// What is saved has the old scope. Fence it before the new one is
+		// saved, so a walk that fails now can't leave it open.
+		if filepath.IsAbs(s.dir) {
+			disk.Lock()
+			loseLibrary(storeRoot(s.dir), c.login.identity.scope(c.origin), false)
+			disk.Unlock()
+		}
 		s.saveLocked(c)
 		s.mu.Unlock()
 	} else if !id.PrivateLibrariesV1 && c.sessionInfo().PrivateLibrariesV1 {
@@ -214,9 +221,14 @@ func (c *Client) invalidateLocked() {
 	}
 	// A cold restore may be rejected before EnableDownloads claims a cache.
 	disk.Lock()
-	if local, err := readStore(s.dir); err == nil && local.account() == c.login.identity.scope(c.origin) {
+	account := c.login.identity.scope(c.origin)
+	if local, err := readStore(s.dir); err == nil && local.account() == account {
 		local.claim()
 		local.lock()
+	}
+	c.listRound.Add(1)
+	if filepath.IsAbs(s.dir) {
+		loseLibrary(storeRoot(s.dir), account, true)
 	}
 	disk.Unlock()
 	s.owner = nil

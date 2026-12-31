@@ -219,7 +219,7 @@ func TestRevokeAndReclaimOnlyOriginalAccount(t *testing.T) {
 	}
 	c.shelf.snapshot = "snap"
 	c.CheckLibraryAccess()
-	if !c.AccessChanged() || CanOpenDownloads(dir) || c.Browse("Books", "", "", "", "", "", "") != "[]" {
+	if !c.AccessChanged() || CanOpenSaved(dir) || c.Browse("Books", "", "", "", "", "", "") != "[]" {
 		t.Fatal("access not fenced")
 	}
 	if _, err := c.Audio("a", b.Generation, 0, 0, 1); err == nil {
@@ -282,13 +282,11 @@ func TestUpgradeAndPromotionKeepOfflinePlace(t *testing.T) {
 	original := s.Pending["e"]
 	ed := next.shelf.find("e")
 	ed.Visibility, ed.Library, ed.AudienceRevision = "shared", "house", 3
-	if err := next.refreshDownloads(&next.shelf); err != nil {
-		t.Fatal(err)
-	}
+	refreshed(t, next)
 	if s.Pending["e"].Pair != original.Pair || s.Pending["e"].PairRevision != original.PairRevision || s.Books["e"].Book.Visibility != "shared" || !s.complete(b) {
 		t.Fatal("lost after promotion")
 	}
-	local, err := OpenDownloads(dir)
+	local, err := OpenSaved(dir)
 	if err != nil {
 		t.Fatal(err)
 	}

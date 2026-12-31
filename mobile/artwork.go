@@ -43,8 +43,8 @@ type CachedPicture struct {
 
 func (s *store) artDir() string { return filepath.Join(s.root, "artwork") }
 
-// Call with c.mu and disk held. OpenDownloads clears unavailable mates
-// from the UI catalog, but the manifest still identifies the source pair.
+// Call with c.mu and disk held. The manifest identifies the pair
+// that a downloaded book's picture came from.
 func (p *CachedPicture) identity() string {
 	c, s := p.client, p.owner
 	if s == nil || c.AccessChanged() || c.Closed() || c.unverified.Load() || c.StoragePaused() ||

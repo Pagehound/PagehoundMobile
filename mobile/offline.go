@@ -1,13 +1,11 @@
 package mobile
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -223,15 +221,19 @@ func (c *Client) lockDownloads() {
 	if s := c.cache.Load(); s.owns() {
 		s.lock()
 	}
-}
-func (c *Client) Offline() bool { s := c.cache.Load(); return s != nil && s.local }
-func (c *Client) AccessEnded() bool {
-	s := c.cache.Load()
-	if s == nil {
-		return false
+	c.listRound.Add(1)
+	if c.ownsWaves() {
+		loseLibrary(c.waveRoot, c.sessionAccount, false)
 	}
+}
+func (c *Client) Offline() bool { return c.local }
+func (c *Client) AccessEnded() bool {
 	now := time.Now().Unix()
-	return now >= s.deadline.Load() || now < s.lastSeen.Load()-60
+	if c.leaseEnded(now) {
+		return true
+	}
+	s := c.cache.Load()
+	return s != nil && (now >= s.deadline.Load() || now < s.lastSeen.Load()-60)
 }
 func (c *Client) CanLeaveLibrary() bool {
 	c.mu.RLock()
@@ -257,11 +259,14 @@ func (c *Client) pauseStorage(s *store) {
 func (c *Client) CheckAccess() error {
 	disk.Lock()
 	defer disk.Unlock()
+	now := time.Now().Unix()
+	if err := c.checkLease(now); err != nil {
+		return err
+	}
 	s := c.cache.Load()
 	if s == nil {
 		return nil
 	}
-	now := time.Now().Unix()
 	if !s.valid(now) {
 		if s.owns() && !s.Locked {
 			s.lock()
@@ -302,14 +307,20 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 	}
 	who := c.sessionInfo().identity
 	account := who.scope(c.origin)
-	scope := account
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.shelf.PrivateLibrariesV1 {
-		scope = hashName(account + "/privateLibrariesV1")
-	}
+	scope := accountScope(account, c.shelf.PrivateLibrariesV1)
 	if c.shelf.byID == nil {
 		return denied
+	}
+	data := packLibrary(&c.shelf, scope)
+	// Sign-out takes the same lock before it removes the files.
+	if sessions := c.sessions; sessions != nil {
+		sessions.mu.Lock()
+		defer sessions.mu.Unlock()
+		if sessions.owner != c {
+			return denied
+		}
 	}
 	disk.Lock()
 	defer disk.Unlock()
@@ -321,6 +332,15 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 	}
 	root := storeRoot(dir)
 	c.attachWaves(root)
+	c.sessionAccount = account
+	previous := disk.owners[root]
+	// A list that this catalog can't replace is out of date.
+	begun := false
+	defer func() {
+		if !begun {
+			loseLibrary(root, account, false)
+		}
+	}()
 	if sweepWaves(root, account) != nil {
 		return storageError
 	}
@@ -345,7 +365,10 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 		if !c.shelf.Download {
 			if prepared {
 				c.claimWaves(root, account)
+				begun = true
+				lease := c.beginLibrary(&c.shelf, data, scope)
 				c.reconcileWaves(&c.shelf)
+				c.finishLibrary(lease)
 			}
 			return nil
 		}
@@ -369,16 +392,20 @@ func (c *Client) enableDownloads(dir string, prepared bool) error {
 	if !prepared || os.MkdirAll(filepath.Join(s.root, s.Scope), 0700) != nil {
 		return c.pauseLoginStorage(s)
 	}
-	s.Last = time.Now().Unix()
-	s.Until = s.Last + leaseSeconds
-	s.Locked = false
+	s.renew(c.shelf.taken)
 	s.claim()
 	c.cache.Store(s)
 	c.claimWaves(root, account)
+	begun = true
+	lease := c.beginLibrary(&c.shelf, data, scope)
 	if err = s.refresh(&c.shelf); err != nil {
 		return c.pauseLoginStorage(s)
 	}
+	if previous != nil && previous.local {
+		s.continueOffline(&c.shelf)
+	}
 	c.reconcileWaves(&c.shelf)
+	c.finishLibrary(lease)
 	_ = os.Remove(s.pendingFile())
 	return nil
 }
@@ -390,39 +417,67 @@ func (c *Client) pauseLoginStorage(s *store) error {
 	}
 	return nil
 }
-func (c *Client) refreshDownloads(lib *library) error {
-	return c.reconcileDownloads(lib, false)
+
+// Dated from the catalog, not from when it was saved.
+func (s *store) renew(taken int64) {
+	s.Last = time.Now().Unix()
+	s.Until = leaseEnd(taken)
+	s.Locked = false
 }
 
-func (c *Client) reconcileDownloads(lib *library, completeCatalog bool) error {
+func (c *Client) refreshDownloads(lib *library) error {
 	disk.Lock()
 	defer disk.Unlock()
-	if completeCatalog {
-		// Streaming accounts have waveforms too, without a store.
-		defer c.reconcileWaves(lib)
+	c.reconcileStore(lib, false)
+	return nil
+}
+
+// Save a complete catalog, with mu held until it is also installed. False
+// means that access was revoked after the walk began.
+func (c *Client) commitCatalog(lib *library, data []byte, scope string, round int64) bool {
+	disk.Lock()
+	defer disk.Unlock()
+	if c.accessRound.Load() != round {
+		return false
 	}
+	if c.waveRoot == "" {
+		return true // not on this device yet, see enableDownloads
+	}
+	c.listRound.Add(1)
+	lease := c.beginLibrary(lib, data, scope)
+	if !c.reconcileStore(lib, true) {
+		lease = nil
+	}
+	// Streaming accounts have waveforms too, without a store.
+	c.reconcileWaves(lib)
+	c.finishLibrary(lease)
+	return true
+}
+
+// Needs disk held. False means the index and the catalog may disagree.
+func (c *Client) reconcileStore(lib *library, completeCatalog bool) bool {
 	s := c.cache.Load()
 	if !s.owns() || s.local {
-		return nil
+		return c.recovery.Load() == nil
 	}
 	if !lib.Download {
 		c.cache.Store(nil)
 		if s.holdPlaces() != nil || s.purge() != nil {
 			c.pauseStorage(s)
+			return false
 		}
-		return nil
+		return true
 	}
 	// A late job response can update a map, never renew a revoked lease.
-	if completeCatalog && s.Locked {
-		s.Locked = false
-		s.Last = time.Now().Unix()
-		s.Until = s.Last + leaseSeconds
+	if completeCatalog {
+		s.renew(lib.taken)
 		s.deadline.Store(s.Until)
 	}
 	if s.refresh(lib) != nil {
 		c.pauseStorage(s)
+		return false
 	}
-	return nil
+	return true
 }
 func snapshot(b edition, mate *edition, size int64) savedBook {
 	// Retain only the data needed to browse, render, validate and resume this edition.
@@ -531,15 +586,6 @@ func (s *store) complete(b edition) bool {
 	return true
 }
 
-// Available before login. No server, account or book data appears on this screen.
-func CanOpenDownloads(dir string) bool {
-	disk.Lock()
-	defer disk.Unlock()
-	s, err := readStore(dir)
-	now := time.Now().Unix()
-	return err == nil && !s.Locked && s.Last <= now+60 && now < s.Until && len(s.Books) > 0
-}
-
 // MaySkipRemovalPrompt must fail closed. A damaged or inaccessible index
 // cannot prove there are no saved books or unsynced reading places.
 func MaySkipRemovalPrompt(dir string) bool {
@@ -573,70 +619,6 @@ func UnsyncedCount(dir string) int {
 		return 0
 	}
 	return len(s.Pending)
-}
-func OpenDownloads(dir string) (*Client, error) {
-	disk.Lock()
-	defer disk.Unlock()
-	s, err := readStore(dir)
-	if err != nil {
-		return nil, err
-	}
-	now := time.Now().Unix()
-	if s.Locked || s.Last > now+60 || now >= s.Until {
-		if s.Scope != "" && !s.Locked {
-			s.claim()
-			s.lock()
-		}
-		return nil, locked
-	}
-	lib := library{PrivateLibrariesV1: s.PrivateLibrariesV1, Download: true, Username: "Downloads", byID: map[string]int{}}
-	for id, done := range s.Books {
-		b := done.Book
-		if b.ID != id || !s.complete(b) {
-			continue
-		}
-		if move, ok := s.Pending[id]; ok && move.Progress == nil && move.matches(&b) {
-			b.Place = move.Device
-		}
-		b.Timeline = 1
-		lib.byID[id] = len(lib.Items)
-		lib.Items = append(lib.Items, b)
-	}
-	if len(lib.Items) == 0 {
-		return nil, errors.New("No complete downloads on this device.")
-	}
-	for i := range lib.Items {
-		b := &lib.Items[i]
-		if lib.find(b.Pair) == nil {
-			if b.Pair != "" {
-				b.ProgressActionsV1 = false
-			}
-			b.Pair = ""
-			b.MapID = ""
-		}
-		e := b
-		if b.Kind == "audio" {
-			e = lib.find(b.Pair)
-		}
-		if e == nil || !s.Maps[e.ID].matches(e, lib.find(e.Pair)) {
-			b.MapID = ""
-		}
-	}
-	s.projectProgress(&lib)
-	lib.selectRecordings()
-	s.local = true
-	if err = s.writeManifest(); err != nil {
-		return nil, err
-	}
-	s.claim()
-	ctx, stop := context.WithCancel(context.Background())
-	c := &Client{ctx: ctx, stop: stop, http: &http.Client{}, shelf: lib, timeline: 1}
-	c.cache.Store(s)
-	// This is only the list of downloads. Never clean up against it.
-	c.attachWaves(s.root)
-	_ = s.moveWaves(s.account()) // always its own
-	c.claimWaves(s.root, s.account())
-	return c, nil
 }
 func (c *Client) localRange(b edition, index int, start, size int64) ([]byte, error) {
 	disk.Lock()

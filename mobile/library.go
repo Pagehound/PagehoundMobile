@@ -102,6 +102,7 @@ type edition struct {
 	Analysis                                                        *job
 	TextProfile                                                     *profile
 	Waveform                                                        string
+	Stored                                                          bool // complete on this device, set only offline
 }
 
 func (b edition) duration() float64 {
@@ -116,6 +117,7 @@ type library struct {
 	PrivateLibrariesV1                                                                       bool
 	UploadOptions                                                                            *uploadOptions
 	snapshot, checked                                                                        string
+	taken                                                                                    int64 // when a complete catalog arrived
 	changedPairs                                                                             map[string]bool
 	RecordingIDs                                                                             []string
 	Metadata, Admin, Invite, Upload, Convert, Install, NativeManage, BookmarkNotes, MarkRead bool
@@ -155,28 +157,10 @@ func (c *Client) View() string {
 	if c.AccessChanged() {
 		return encode(library{})
 	}
-	view := c.shelf
+	view := c.displayed()
 	if view.RecordingIDs == nil {
 		view.selectRecordings()
 	}
-	// Keep the confirmed server snapshot intact for comparison. Only a
-	// currently interrupted stream resumes from its local playhead.
-	disk.Lock()
-	if s := c.cache.Load(); s.owns() && len(s.deferred) > 0 {
-		view.Items = slices.Clone(view.Items)
-		for key := range s.deferred {
-			if pending, ok := s.Pending[key]; ok {
-				if row := view.find(key); row != nil {
-					row.Place = pending.Device
-					row.Tied = false
-					if mate := view.find(row.Pair); mate != nil {
-						mate.Tied = false
-					}
-				}
-			}
-		}
-	}
-	disk.Unlock()
 	return encode(view)
 }
 func (c *Client) Reload() error {
@@ -241,24 +225,40 @@ func (s *library) sameAccess(p *library) bool {
 
 func (c *Client) walkCatalog() error {
 	var s library
+	round := c.accessRound.Load()
 	if err := c.readCatalog(&s); err != nil {
-		if err == denied || err == gone {
+		c.mu.RLock()
+		installed := c.shelf.byID != nil
+		c.mu.RUnlock()
+		// A catalog that changed during the walk says nothing about access
+		// to books that aren't shown yet, like a saved offline library.
+		if err == denied || err == gone && installed {
 			c.revokeAccess()
 		}
 		return err
 	}
+	s.taken = time.Now().Unix()
 	s.selectRecordings()
+	disk.Lock()
+	account, attached := c.sessionAccount, c.waveRoot != ""
+	disk.Unlock()
+	var data []byte
+	scope := accountScope(account, s.PrivateLibrariesV1)
+	if attached {
+		data = packLibrary(&s, scope)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.Closed() {
 		return expired
 	}
+	// An answer from before a revocation can't undo it. Ask again.
+	if !c.commitCatalog(&s, data, scope, round) {
+		return gone
+	}
 	c.timeline++
 	for i := range s.Items {
 		s.Items[i].Timeline = c.timeline
-	}
-	if err := c.reconcileDownloads(&s, true); err != nil {
-		return err
 	}
 	c.shelf = s
 	c.revoked.Store(false)
@@ -651,6 +651,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			other.Rating = row.Rating
 			other.RatingRevision = result.OtherRevision
 		}
+		c.touched()
 	case "follow":
 		row.Follow = value
 		row.FollowRevision = result.Revision
@@ -668,6 +669,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 		row.Removed = nil
 		row.BookmarksRevision = result.Revision
 		row.Bookmarks = append(row.Bookmarks, mark{ID: op, Label: strings.TrimSpace(value), Spine: &spine, Paragraph: paragraph, Seconds: seconds})
+		c.touched()
 	case "unbookmark":
 		row.BookmarksRevision = result.Revision
 		var marks []mark
@@ -677,6 +679,7 @@ func (c *Client) change(id, kind, value string, seconds float64, spine, paragrap
 			}
 		}
 		row.Bookmarks = marks
+		c.touched()
 	}
 	return nil
 }

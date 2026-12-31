@@ -116,6 +116,7 @@ func (c *Client) ManageScoped(action, id, value, extra string, base int64, branc
 		}
 		c.shelf.MarkRead = value == "true"
 		c.shelf.FinishRevision = result.Revision
+		c.touched()
 		return nil
 	}
 	b, ok := c.item(id)
@@ -186,6 +187,7 @@ func (c *Client) ManageScoped(action, id, value, extra string, base int64, branc
 		if len(row.Contributors) == 0 && row.Author != "" {
 			row.Contributors = []person{{Name: row.Author}}
 		}
+		c.touched()
 		return nil
 	case "bookmarkNote", "removeBookmark", "restoreBookmark":
 		if !s.BookmarkNotes {
@@ -223,6 +225,8 @@ func (c *Client) ManageScoped(action, id, value, extra string, base int64, branc
 		}
 		row.BookmarksRevision = r.Revision
 		row.Removed = nil
+		row.Bookmarks = slices.Clone(row.Bookmarks) // a save may be reading them
+		c.touched()
 		switch action {
 		case "bookmarkNote":
 			row.Bookmarks[index].Label = strings.TrimSpace(extra)
@@ -401,6 +405,7 @@ func (c *Client) collection(s library, action, id, value, member string, base in
 		default:
 			c.shelf.Collections[i] = v
 		}
+		c.touched()
 		c.mu.Unlock()
 	}
 	return nil

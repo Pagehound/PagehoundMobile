@@ -53,7 +53,8 @@ func (c *Client) BrowseScoped(kind, group, search, format, state, order, branch,
 	if c.AccessChanged() {
 		return "[]"
 	}
-	s, _ := c.shelf.project(branch, scope)
+	shelf := c.displayed()
+	s, _ := shelf.project(branch, scope)
 	return encode(s.browse(kind, group, search, format, state, order, ""))
 }
 
