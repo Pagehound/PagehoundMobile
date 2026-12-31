@@ -162,30 +162,41 @@ func TestBackgroundCovers(t *testing.T) {
 	if len(asked) != 0 {
 		t.Fatal("not idle on Wi-Fi", asked)
 	}
+	// An outage or one bad cover waits a minute, and doesn't hold up the rest.
 	outage = true
-	c.RunDownloads(true, false, true)
-	outage = false
 	for range 3 {
 		c.RunDownloads(true, false, true)
 	}
-	if !slices.Equal(asked, []string{"covers/a", "covers/a", "covers/e", "covers/secret"}) || len(c.thumbs.sizes) != 3 {
+	outage = false
+	c.RunDownloads(true, false, true)
+	if len(asked) != 1 {
+		t.Fatal("asked again at once", asked)
+	}
+	c.thumbs.wait = 0
+	c.RunDownloads(true, false, true)
+	if !slices.Equal(asked, []string{"covers/a", "covers/e", "covers/secret"}) || len(c.thumbs.sizes) != 2 {
 		t.Fatal(asked, c.thumbs.sizes)
+	}
+	refreshed(t, c)
+	c.RunDownloads(true, false, true)
+	if len(asked) != 5 || asked[3] != "covers/a" || asked[4] != "covers/e" || len(c.thumbs.sizes) != 3 {
+		t.Fatal("did not start over", asked)
 	}
 	// A complete refresh drops what is gone, and asks again for what had none.
 	next := c.shelf
 	next.Items, next.byID = slices.Clone(c.shelf.Items[:2]), map[string]int{"a": 0, "e": 1}
 	refreshed(t, c, &next)
 	c.RunDownloads(true, false, true)
-	if len(asked) != 4 || len(c.thumbs.sizes) != 2 {
+	if len(asked) != 5 || len(c.thumbs.sizes) != 2 {
 		t.Fatal(asked, c.thumbs.sizes)
 	}
 	if files, _ := os.ReadDir(c.thumbDir()); len(files) != 2 {
 		t.Fatal("kept the cover of a withdrawn book")
 	}
-	c.saveThumb("e", "", nil)
+	c.saveThumb("e", c.coverIdentity("e"), "", nil)
 	refreshed(t, c)
 	c.RunDownloads(true, false, true)
-	if len(asked) != 5 || len(c.thumbs.sizes) != 2 {
+	if len(asked) != 6 || len(c.thumbs.sizes) != 2 {
 		t.Fatal("did not ask again", asked)
 	}
 }
@@ -219,11 +230,11 @@ func TestCoverLimit(t *testing.T) {
 }
 
 func TestLateCoverIsNotSaved(t *testing.T) {
-	for _, change := range []string{"signed out", "switched", "revoked", "replaced"} {
+	for _, change := range []string{"signed out", "switched", "revoked", "removed", "replaced", "new companion"} {
 		t.Run(change, func(t *testing.T) {
 			dir := t.TempDir()
 			c, sessions := listedClient(t, dir, true, nil)
-			folder := c.waveDir
+			folder, key := c.waveDir, c.coverIdentity("a")
 			switch change {
 			case "signed out":
 				if sessions.Forget() != nil || sessions.RemoveDownloads() != nil {
@@ -237,10 +248,14 @@ func TestLateCoverIsNotSaved(t *testing.T) {
 				}
 			case "revoked":
 				c.revokeAccess()
-			case "replaced":
+			case "removed":
 				delete(c.shelf.byID, "a")
+			case "replaced":
+				c.shelf.find("a").Generation = "genB"
+			case "new companion":
+				c.shelf.find("e").AudienceRevision++
 			}
-			c.saveThumb("a", "a", picture(9, 9, 9))
+			c.saveThumb("a", key, "a", picture(9, 9, 9))
 			if _, err := os.Stat(folder + "/thumbs"); !os.IsNotExist(err) {
 				t.Fatal("wrote a late cover")
 			}

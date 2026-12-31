@@ -38,6 +38,7 @@ type thumbs struct {
 	total   int64
 	none    map[string]bool // no usable cover, remembered for this session
 	next    int             // where the background work goes on
+	wait    int64           // after a failure, when it goes on
 	pending atomic.Int64
 }
 
@@ -137,26 +138,34 @@ func (c *Client) keptCover(id, branch, scope string) ([]byte, error) {
 	return c.savedThumb(id, branch, scope)
 }
 
+// Taken before a request, so a late answer can't become the cover of an
+// edition that replaced this one under the same ID.
+func (c *Client) coverIdentity(id string) string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	disk.Lock()
+	defer disk.Unlock()
+	return c.thumbKey(id)
+}
+
 // Keep a small copy of a cover the server just sent. Nil means that it has
 // none. The view doesn't wait for this.
-func (c *Client) keepThumb(id, from string, data []byte) {
+func (c *Client) keepThumb(id, key, from string, data []byte) {
 	if c.thumbs.pending.Add(1) > thumbPending {
 		c.thumbs.pending.Add(-1)
 		return // the background work gets it later
 	}
 	go func() {
 		defer c.thumbs.pending.Add(-1)
-		c.saveThumb(id, from, data)
+		c.saveThumb(id, key, from, data)
 	}()
 }
 
-func (c *Client) saveThumb(id, from string, data []byte) {
+func (c *Client) saveThumb(id, key, from string, data []byte) {
 	thumbWork.Lock()
 	defer thumbWork.Unlock()
 	source := thumbSource(from, data)
-	var key string
-	wanted := c.withThumb(id, "", func(name string) bool {
-		key = name
+	wanted := c.withThumb(id, key, func(name string) bool {
 		if data == nil {
 			c.removeThumb(name)
 			c.noThumb(name)
@@ -205,13 +214,12 @@ func (c *Client) saveThumb(id, from string, data []byte) {
 }
 
 // Run with the locks held if the book is still the same one.
-func (c *Client) withThumb(id, same string, use func(key string) bool) bool {
+func (c *Client) withThumb(id, key string, use func(key string) bool) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	disk.Lock()
 	defer disk.Unlock()
-	key := c.thumbKey(id)
-	if key == "" || c.local || same != "" && key != same {
+	if key == "" || c.local || key != c.thumbKey(id) {
 		return false
 	}
 	c.scanThumbs()
@@ -258,7 +266,7 @@ func (c *Client) reconcileThumbs(keep map[string]bool) {
 	if !c.ownsWaves() {
 		return
 	}
-	c.thumbs.next, c.thumbs.none = 0, nil
+	c.thumbs.next, c.thumbs.wait, c.thumbs.none = 0, 0, nil
 	c.scanThumbs()
 	os.Remove(filepath.Join(c.thumbDir(), "new"))
 	for name := range c.thumbs.sizes {
@@ -276,18 +284,24 @@ func (c *Client) fetchMissingThumbs() {
 		if id == "" || c.stale.Load() {
 			return
 		}
+		b, _ := c.item(id)
+		key, mate := c.coverIdentity(id), c.coverIdentity(b.Pair)
 		from, data, err := c.fetchCover(id, "", "")
-		if err != nil && err != missing {
-			return // try the same one again later
-		}
-		c.saveThumb(id, from, data)
-		if b, _ := c.item(id); b.Kind == "audio" && b.Pair != "" && from != id {
-			// That was the ebook's cover, so the ebook needs no request.
-			c.saveThumb(b.Pair, from, data)
-		}
 		disk.Lock()
 		c.thumbs.next++
+		if err != nil && err != missing && err != invalid {
+			// One bad cover must not hold up the rest, nor an outage ask
+			// again and again. The next complete refresh starts over.
+			c.thumbs.wait = time.Now().Unix() + 60
+			disk.Unlock()
+			return
+		}
 		disk.Unlock()
+		c.saveThumb(id, key, from, data)
+		if b.Kind == "audio" && from != id && err != invalid {
+			// That was the ebook's cover, so the ebook needs no request.
+			c.saveThumb(b.Pair, mate, from, data)
+		}
 	}
 }
 
@@ -296,7 +310,7 @@ func (c *Client) missingThumb() string {
 	defer c.mu.RUnlock()
 	disk.Lock()
 	defer disk.Unlock()
-	if !c.ownsWaves() || c.Closed() || c.AccessChanged() {
+	if !c.ownsWaves() || c.Closed() || c.AccessChanged() || time.Now().Unix() < c.thumbs.wait {
 		return ""
 	}
 	c.scanThumbs()

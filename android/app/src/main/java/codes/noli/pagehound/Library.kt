@@ -237,7 +237,13 @@ internal object Library {
     var lockedBooks by mutableStateOf(emptySet<String>())
         private set
     var at by mutableDoubleStateOf(0.0)
-    var playing by mutableStateOf(false)
+    private val sound = mutableStateOf(false)
+    var playing: Boolean
+        get() = sound.value
+        set(value) {
+            if (sound.value && !value) stoppedAt = System.nanoTime()
+            sound.value = value
+        }
     var speed by mutableFloatStateOf(1f)
     var route by mutableStateOf("home")
     var directory = ""
@@ -365,6 +371,7 @@ internal object Library {
     private var stoppedAt = 0L
     private var nextTry = 0L
     private var tryDelay = 0L
+    private var trying = false
 
     private fun publish(c: Client, listing: Shelf) {
         client = c
@@ -434,7 +441,7 @@ internal object Library {
                 confirming == null && !confirmSwitch && lockedBooks.isEmpty() &&
                 route !in setOf("read", "player", "tools", "sharing") &&
                 (connecting || !chosen &&
-                    (current.isEmpty() || SystemClock.elapsedRealtime() - stoppedAt > 60_000))
+                    (current.isEmpty() || System.nanoTime() - stoppedAt > 60_000_000_000))
 
     private fun nudge() {
         nextTry = minOf(nextTry, SystemClock.elapsedRealtime())
@@ -452,23 +459,33 @@ internal object Library {
     }
 
     private fun watchSaved(local: Client) {
-        stoppedAt = 0
         tryDelay = 30_000
         nextTry = SystemClock.elapsedRealtime() + tryDelay
         scope.launch {
             while (client === local) {
                 delay(1_000)
                 if (client !== local) break
-                if (playing) stoppedAt = SystemClock.elapsedRealtime()
                 if (local.sessionEnded()) logout("Your session ended. Sign in again.")
-                else if (remembered && pending == null && eligible && SystemClock.elapsedRealtime() >= nextTry)
-                    connect()
+                else if (remembered && eligible && SystemClock.elapsedRealtime() >= nextTry) connect()
             }
         }
     }
 
     // The offline library stays open until the new one is complete.
-    private suspend fun connect() {
+    private fun connect() {
+        // An attempt that is already running answers for this one too.
+        if (trying || pending != null) return
+        trying = true
+        scope.launch {
+            try {
+                attempt()
+            } finally {
+                trying = false
+            }
+        }
+    }
+
+    private suspend fun attempt() {
         val attempt = epoch
         val local = client
         val store = sessions ?: return
@@ -593,15 +610,15 @@ internal object Library {
             leaveDownloads()
             return
         }
-        if (blocked || !local.canLeaveLibrary()) {
+        if (blocked || unsaved.isNotEmpty()) {
             confirmSwitch = true
             return
         }
         service?.pause()
         error = ""
+        chosen = false
         connecting = true
-        // An attempt that is already running answers this too.
-        if (pending == null) scope.launch { connect() }
+        connect()
     }
 
     fun networkAnswer(granted: Boolean) {
@@ -699,12 +716,14 @@ internal object Library {
             ordered.withLock {
                 if (client !== c) return@withLock
                 if (expired || c.accessEnded() || discard || c.canLeaveLibrary()) {
+                    // The server is answering, so go on with it at once.
+                    val answered = expired && pending != null
                     logout(
                         if (expired && !remembered) "Sign in to renew offline access." else "",
                         detach = true,
                     )
                     // Expiration is a passive event, even if the reader is visible.
-                    if (expired && remembered) {
+                    if (expired && remembered && !answered) {
                         restoring = true
                         recovery = "Reconnect to renew offline access."
                     } else if (remembered) application?.let { restore(it) }
@@ -1110,20 +1129,23 @@ internal object Library {
         // Do not touch another account's downloads before then.
         val resumed = restoring
         pending = null
-        val issue =
+        val attached =
             withContext(Dispatchers.IO) {
                 runCatching {
                     c.enableDownloads(directory)
                     if (!resumed) sessions?.remember(c)
-                }.onFailure { if (resumed) c.disconnect() else c.close() }.exceptionOrNull()
+                    // Continue where this device left off.
+                    if (c.continuesOffline()) Shelf(JSONObject(c.view())) else listing
+                }.onFailure { if (resumed) c.disconnect() else c.close() }
             }
+        val issue = attached.exceptionOrNull()
         if (attempt != epoch) {
             withContext(Dispatchers.IO) { c.disconnect() }
             return
         }
         busy = false
         when {
-            issue == null -> opened(c, listing)
+            issue == null -> opened(c, attached.getOrThrow())
             // Attaching downloads failed and detached the temporary client.
             // Retry from the still valid saved login.
             restoring -> recovery = issue.message ?: "Couldn’t reach Pagehound. Try again."

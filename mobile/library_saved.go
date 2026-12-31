@@ -20,10 +20,9 @@ import (
 // The list decides which books exist offline. It changes together with its
 // lease and the download index, in an order where a crash can only lock
 // offline access, never show a withdrawn book.
-const (
-	libraryFormat   = 1
-	libraryUnpacked = 256 << 20
-)
+const libraryFormat = 1
+
+var libraryUnpacked int64 = 256 << 20
 
 type savedLibrary struct {
 	Format  int
@@ -137,7 +136,8 @@ func lockLease(folder string) {
 		}
 		l = &libraryLease{}
 	}
-	if l.Locked = true; l.save(folder) != nil {
+	l.Locked, l.Download, l.Libraries = true, false, nil
+	if l.save(folder) != nil {
 		os.Remove(leaseFile(folder))
 	}
 }
@@ -174,6 +174,19 @@ func readList(folder, scope string) *savedLibrary {
 	return &saved
 }
 
+// For a login that hasn't attached its storage. The downloads can be older
+// than the saved list, so lock them on their own too.
+func loseSaved(dir, account string, rejected bool) {
+	if !filepath.IsAbs(dir) {
+		return
+	}
+	if s, err := readStore(dir); err == nil && s.account() == account {
+		s.claim()
+		s.lock()
+	}
+	loseLibrary(storeRoot(dir), account, rejected)
+}
+
 // Access is gone for certain. Whoever has the library open, close it.
 func loseLibrary(root, account string, rejected bool) {
 	folder := waveFolder(root, account)
@@ -202,14 +215,25 @@ func (c *Client) beginLibrary(lib *library, p packed) *libraryLease {
 		return nil
 	}
 	c.listScope = p.scope
+	grants := slices.Clone(lib.Libraries)
+	for i := range grants {
+		grants[i].Name = ""
+	}
 	l := &libraryLease{Scope: p.scope, Until: leaseEnd(lib.taken), Last: time.Now().Unix(), Locked: true,
-		Download: lib.Download, Libraries: lib.Libraries}
+		Download: lib.Download, Libraries: grants}
 	if l.save(c.waveDir) != nil {
-		os.Remove(leaseFile(c.waveDir))
+		// Without a lease the index stands alone. Set the old one aside until
+		// refresh writes one that agrees with this catalog.
+		if s := c.cache.Load(); s.owns() {
+			index := filepath.Join(s.root, "index")
+			_ = os.Rename(index, index+".locked")
+		}
 		removeList(c.waveDir)
+		os.Remove(leaseFile(c.waveDir))
 		return nil
 	}
-	saved := p.data != nil && hasRoom(filepath.Dir(c.waveDir), int64(len(p.data))) && replaceFile(listFile(c.waveDir), p.data) == nil
+	// This is small and always needed, so it may use the reserve.
+	saved := p.data != nil && replaceFile(listFile(c.waveDir), p.data) == nil
 	if !saved && !removeList(c.waveDir) {
 		return nil
 	}
@@ -282,7 +306,7 @@ func (c *Client) saveShelf() {
 		return
 	}
 	l := readLease(c.waveDir)
-	saved = l != nil && !l.Locked && l.Scope == scope && hasRoom(filepath.Dir(c.waveDir), int64(len(data))) &&
+	saved = l != nil && !l.Locked && l.Scope == scope &&
 		replaceFile(listFile(c.waveDir), data) == nil
 }
 
@@ -536,6 +560,15 @@ func (c *Client) SavedAt() int64 {
 // SessionEnded means the server refused the saved sign-in while the offline
 // library was open. Reconnecting can't help then, only signing in.
 func (c *Client) SessionEnded() bool { return c.refused.Load() }
+
+// ContinuesOffline means that View shows places from this device over the ones
+// OpenLibrary returned.
+func (c *Client) ContinuesOffline() bool {
+	disk.Lock()
+	defer disk.Unlock()
+	s := c.cache.Load()
+	return s.owns() && len(s.deferred) > 0
+}
 
 // Places reached on this device and not yet reviewed. Lay them over the
 // confirmed shelf before showing or grouping it. Needs mu for reading.

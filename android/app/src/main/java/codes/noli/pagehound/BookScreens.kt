@@ -99,13 +99,14 @@ internal fun BookMenu(s: Shelf, b: Book, choose: (String) -> Unit) {
     val sharing = if (!app.offline && s.uploadOptions?.optBoolean("Enabled") == true)
         listOfNotNull(b, s.books[b.pair]).filter { it.hasSharing } else emptyList()
     val manage = !app.offline || listOfNotNull(b, s.books[b.pair]).any { s.progressOptions(it, true).isNotEmpty() }
-    if (!s.download && !paired && sharing.isEmpty() && !manage) return
+    val saves = s.download && listOfNotNull(b, s.books[b.pair]).any { it.ready }
+    if (!saves && !paired && sharing.isEmpty() && !manage) return
     var show by remember(b.id) { mutableStateOf(false) }
     Box {
         IconButton({ show = true }) { Icon(Icons.Default.MoreVert, "Book options") }
         DropdownMenu(expanded = show, onDismissRequest = { show = false }) {
             for (ed in sharing) SharingChoices(s, ed, destructive = false) { show = false }
-            if (s.download) MenuAction("Downloads", R.drawable.downloads) {
+            if (saves) MenuAction("Downloads", R.drawable.downloads) {
                 show = false
                 choose("Downloads")
             }

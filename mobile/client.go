@@ -462,12 +462,13 @@ func (c *Client) cover(id string, allowSaved bool, branch, scope string) ([]byte
 	if c.Offline() {
 		return c.keptCover(id, branch, scope)
 	}
+	key := c.coverIdentity(id)
 	from, data, err := c.fetchCover(id, branch, scope)
 	switch {
 	case err == nil:
-		c.keepThumb(id, from, data)
+		c.keepThumb(id, key, from, data)
 	case err == missing && (b.Pair == "" || branch == "" && scope == ""):
-		c.keepThumb(id, "", nil)
+		c.keepThumb(id, key, "", nil)
 	case err == offline && allowSaved:
 		if kept, readErr := c.keptCover(id, branch, scope); readErr == nil {
 			return kept, nil

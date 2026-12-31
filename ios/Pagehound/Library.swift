@@ -508,10 +508,12 @@ final class Library: ObservableObject {
       DispatchQueue.main.async {
         guard self.client === c else { return }
         if ready || c.accessEnded() {
+          // The server is answering, so go on with it at once.
+          let answered = expired && self.pending != nil
           self.logout(
             expired && !self.remembered ? "Sign in to renew offline access." : "", detach: true)
           // Expiration is a passive event, even if the reader is visible.
-          if expired && self.remembered {
+          if expired && self.remembered && !answered {
             self.restoring = true
             self.recovery = "Reconnect to renew offline access."
           } else if self.remembered {
@@ -660,7 +662,8 @@ final class Library: ObservableObject {
   func pauseRestore() {
     guard restoring, busy, let c = pending else { return }
     pending = nil
-    let login = epoch
+    let login = UUID()
+    epoch = login
     DispatchQueue.global().async {
       c.disconnect()
       DispatchQueue.main.async {
@@ -741,13 +744,15 @@ final class Library: ObservableObject {
       do {
         try Self.attach(c)
         if !resumed { self.sessions.remember(c) }
+        // Continue where this device left off.
+        let shown = c.continuesOffline() ? try Self.listing(c) : listing
         DispatchQueue.main.async {
           guard self.epoch == login else {
             DispatchQueue.global().async { c.disconnect() }
             return
           }
           self.busy = false
-          self.opened(c, listing)
+          self.opened(c, shown)
         }
       } catch {
         if resumed { c.disconnect() } else { c.close() }
@@ -803,7 +808,8 @@ final class Library: ObservableObject {
   private var chosen = false  // opened offline on purpose
   private var openingSaved = false
   private var waiting: (() -> Void)?
-  private var stoppedAt: ContinuousClock.Instant?
+  var stoppedAt = ContinuousClock.now
+  private var trying = false
   private var nextTry = ContinuousClock.now
   private var tryDelay = 30.0
 
@@ -883,23 +889,21 @@ final class Library: ObservableObject {
         }
       }) else { return false }
     if connecting { return true }
-    return !chosen && (audio.current.isEmpty || (stoppedAt.map { $0.duration(to: .now) > .seconds(60) } ?? true))
+    return !chosen && (audio.current.isEmpty || stoppedAt.duration(to: .now) > .seconds(60))
   }
 
   func nudge() { nextTry = min(nextTry, .now) }
 
   private func watchSaved(_ local: MobileClient) {
-    stoppedAt = nil
     tryDelay = 30
     nextTry = .now + .seconds(tryDelay)
     Task { @MainActor in
       while client === local {
         try? await Task.sleep(for: .seconds(1))
         guard client === local else { return }
-        if audio.wantsPlay { stoppedAt = .now }
         if local.sessionEnded() {
           logout("Your session ended. Sign in again.")
-        } else if remembered, pending == nil, eligible, .now >= nextTry {
+        } else if remembered, eligible, .now >= nextTry {
           connect()
         }
       }
@@ -908,6 +912,9 @@ final class Library: ObservableObject {
 
   // The offline library stays open until the new one is complete.
   private func connect() {
+    // An attempt that is already running answers for this one too.
+    guard !trying, pending == nil else { return }
+    trying = true
     let login = epoch
     let local = client
     nextTry = .now + .seconds(tryDelay)
@@ -916,6 +923,7 @@ final class Library: ObservableObject {
       let incoming = MobileRestore(self.sessions, nil, &issue)
       let failure = issue?.localizedDescription
       DispatchQueue.main.async {
+        self.trying = false
         guard self.epoch == login, self.client === local, self.pending == nil else {
           DispatchQueue.global().async { incoming?.disconnect() }
           return
@@ -1022,15 +1030,15 @@ final class Library: ObservableObject {
       leaveDownloads()
       return
     }
-    guard !blocked, local.canLeaveLibrary() else {
+    guard !blocked, unsaved.isEmpty else {
       confirmSwitch = true
       return
     }
     audio.pause()
     error = ""
+    chosen = false
     connecting = true
-    // An attempt that is already running answers this too.
-    if pending == nil { connect() }
+    connect()
   }
 
   func logout(_ message: String = "", erase: Bool = false, detach: Bool = false) {

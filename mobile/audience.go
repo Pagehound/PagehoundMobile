@@ -167,14 +167,7 @@ func (c *Client) revokeAccess() {
 				if sessions.owner == c {
 					disk.Lock()
 					defer disk.Unlock()
-					account := c.login.identity.scope(c.origin)
-					if s, err := readStore(sessions.dir); err == nil && s.account() == account {
-						s.claim()
-						s.lock()
-					}
-					if filepath.IsAbs(sessions.dir) {
-						loseLibrary(storeRoot(sessions.dir), account, false)
-					}
+					loseSaved(sessions.dir, c.login.identity.scope(c.origin), false)
 				}
 			}
 		}
@@ -185,26 +178,20 @@ func (c *Client) AccessChanged() bool { return c.revoked.Load() }
 // The grants on each page are complete even when its list of books isn't.
 // Don't wait for another network request to lock a revoked download. A cold
 // restore has no installed shelf, so compare the saved library IDs as well.
-func (c *Client) fenceCatalogPage(page *library, removed []string) {
+func (c *Client) fenceCatalogPage(page *library, removed []string) (revoked bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if c.Closed() || c.AccessChanged() {
-		return
+		return false
 	}
 	s := &c.shelf
-	if s.PrivateLibrariesV1 && s.lostAccess(page) || !page.Download && (s.Download || s.byID == nil && c.savedDownload()) {
-		c.revokeAccess()
-		return
-	}
-	for _, id := range removed {
-		if s.find(id) != nil {
-			c.revokeAccess()
-			return
-		}
-	}
-	if s.byID == nil && page.PrivateLibrariesV1 && c.savedGrantLost(page) {
+	lost := s.PrivateLibrariesV1 && s.lostAccess(page) || !page.Download && (s.Download || s.byID == nil && c.savedDownload()) ||
+		slices.ContainsFunc(removed, func(id string) bool { return s.find(id) != nil }) ||
+		s.byID == nil && page.PrivateLibrariesV1 && c.savedGrantLost(page)
+	if lost {
 		c.revokeAccess()
 	}
+	return lost
 }
 
 // A streaming account that was streaming before has lost nothing.

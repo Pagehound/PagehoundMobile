@@ -89,7 +89,9 @@ final class Audio: NSObject, ObservableObject {
   private var status: NSKeyValueObservation?
   private var lastSave = Date()
   private var lastPosition: Double?
-  @Published private(set) var wantsPlay = false
+  @Published private(set) var wantsPlay = false {
+    didSet { if oldValue && !wantsPlay { lib.stoppedAt = .now } }
+  }
   private var interrupted = false
   private var seeking = false
   private var atNaturalEnd = false

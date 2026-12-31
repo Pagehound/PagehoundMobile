@@ -81,6 +81,7 @@ func TestSavedLibraryKeepsWholeRows(t *testing.T) {
 		a := c.shelf.find("a")
 		a.Rating, a.Tags, a.Place.Revision, a.Place.Seconds = 4, []string{"Slow"}, 7, 12
 		a.Previous, a.Held = &prior{}, nil
+		c.shelf.find("secret").Held = []hold{{}}
 		c.shelf.Manage, c.shelf.Upload, c.shelf.Admin = true, true, true
 		c.shelf.Collections = []collection{{ID: "c", Name: "Winter", Items: []string{"a"}}}
 		c.shelf.taken = time.Now().Unix() - 3600
@@ -95,7 +96,8 @@ func TestSavedLibraryKeepsWholeRows(t *testing.T) {
 		}
 		local := openSaved(t, dir)
 		s, row := &local.shelf, local.shelf.find("a")
-		if len(s.Items) != 3 || row.Rating != 4 || len(row.Tags) != 1 || row.Place.Seconds != 12 || row.Previous != nil || row.Stored != downloads {
+		if len(s.Items) != 3 || row.Rating != 4 || len(row.Tags) != 1 || row.Place.Seconds != 12 || row.Previous != nil || row.Stored != downloads ||
+			!s.find("secret").ListeningHeld || s.find("secret").Held != nil {
 			t.Fatal("rows", encode(row))
 		}
 		if s.Manage || s.Upload || s.Admin || s.UploadOptions != nil || len(s.Libraries) != 2 || len(s.Collections) != 1 {
@@ -158,7 +160,7 @@ func TestStoredCopyWinsOffline(t *testing.T) {
 // new catalog must never come back, listed or downloaded.
 func TestInterruptedCommitNeverShowsWithdrawnBook(t *testing.T) {
 	for _, downloads := range []bool{true, false} {
-		for step := range 5 {
+		for step := range 6 {
 			dir := t.TempDir()
 			c, _ := listedClient(t, dir, downloads, nil)
 			if downloads {
@@ -173,13 +175,20 @@ func TestInterruptedCommitNeverShowsWithdrawnBook(t *testing.T) {
 			if step == 1 {
 				lockLease(c.waveDir) // only the lease was written
 			}
-			if step >= 2 {
+			if step == 5 { // the lease can't be written, and then the process ends
+				if os.Mkdir(leaseFile(c.waveDir)+".new", 0700) != nil {
+					t.Fatal("setup")
+				}
+				if c.beginLibrary(&next, packCatalog(&next, scope)) != nil {
+					t.Fatal("lease")
+				}
+			} else if step >= 2 {
 				lease = c.beginLibrary(&next, packCatalog(&next, scope))
 			}
-			if step >= 3 {
+			if step == 3 || step == 4 {
 				c.reconcileStore(&next, true)
 			}
-			if step >= 4 {
+			if step == 4 {
 				c.finishLibrary(lease)
 			}
 			disk.Unlock()
@@ -195,7 +204,7 @@ func TestInterruptedCommitNeverShowsWithdrawnBook(t *testing.T) {
 					t.Fatal("after", err)
 				}
 			default:
-				if err != locked || CanOpenSaved(dir) {
+				if err == nil || CanOpenSaved(dir) {
 					t.Fatal("open in the middle of a commit", step, err)
 				}
 			}
@@ -249,6 +258,8 @@ func TestFailedListWriteFallsBackSafely(t *testing.T) {
 }
 
 func TestDamagedListIsDiscarded(t *testing.T) {
+	full := libraryUnpacked
+	t.Cleanup(func() { libraryUnpacked = full })
 	for name, damage := range map[string]func(string, []byte, *Client) []byte{
 		"truncated": func(_ string, data []byte, _ *Client) []byte { return data[:len(data)-6] },
 		"empty":     func(string, []byte, *Client) []byte { return nil },
@@ -262,10 +273,15 @@ func TestDamagedListIsDiscarded(t *testing.T) {
 			z.Close()
 			return out.Bytes()
 		},
+		"oversized": func(_ string, data []byte, _ *Client) []byte {
+			libraryUnpacked = 200
+			return data
+		},
 		"trailing garbage": func(_ string, data []byte, _ *Client) []byte { return append(data, "extra"...) },
 	} {
 		for _, downloads := range []bool{true, false} {
 			t.Run(name, func(t *testing.T) {
+				libraryUnpacked = full
 				dir := t.TempDir()
 				c, _ := listedClient(t, dir, downloads, nil)
 				if downloads {
@@ -583,6 +599,105 @@ func TestReconnectKeepsSavedLibraryUntilAccessIsLost(t *testing.T) {
 	}
 }
 
+// The app may throw a finished attempt away, for example because playback
+// started. The loss it found counts anyway, even on the only page.
+func TestLossOnOnlyPageCounts(t *testing.T) {
+	for _, downloads := range []bool{true, false} {
+		walks := 0
+		var rows []edition
+		dir, c, local := restarted(t, downloads, func(path, _, _, _, _ string) (*Reply, error) {
+			walks++
+			text := strings.ReplaceAll(privateAccount, `,{"id":"mine","name":"Private","visibility":"private"}`, "")
+			if !downloads {
+				text = strings.Replace(text, `"download":true`, `"download":false`, 1)
+			}
+			return ok("{" + text + `,"snapshot":"next","cursor":"","items":` + encode(rows) + "}")
+		})
+		rows = slices.Clone(local.shelf.Items[:1])
+		rows[0].Pair, rows[0].Waveform = "", ""
+		if _, err := c.OpenLibrary(); err != nil || walks != 1 || c.AccessChanged() {
+			t.Fatal("the same answer is not outdated", err, walks)
+		}
+		if !local.AccessEnded() || CanOpenSaved(dir) {
+			t.Fatal("kept a withdrawn library")
+		}
+		if err := c.EnableDownloads(dir); err != nil {
+			t.Fatal(err)
+		}
+		local.Disconnect()
+		c.Disconnect()
+		if next := openSaved(t, dir); len(next.shelf.Items) != 1 || next.shelf.find("secret") != nil {
+			t.Fatal("new library")
+		}
+	}
+}
+
+// An offline library whose files went to a login that then failed must close.
+func TestFailedAttachClosesOfflineLibrary(t *testing.T) {
+	for _, downloads := range []bool{true, false} {
+		var rows []edition
+		dir, c, local := restarted(t, downloads, func(string, string, string, string, string) (*Reply, error) {
+			return savedPage(downloads, "next", "", rows)
+		})
+		rows = slices.Clone(local.shelf.Items[:2])
+		if _, err := c.OpenLibrary(); err != nil || local.AccessEnded() {
+			t.Fatal(err)
+		}
+		stuck := waveFolder(storeRoot(dir), hashName("another account"))
+		if os.Mkdir(stuck, 0700) != nil || os.WriteFile(filepath.Join(stuck, "x"), nil, 0600) != nil || os.Chmod(stuck, 0500) != nil {
+			t.Fatal("setup")
+		}
+		defer os.Chmod(stuck, 0700)
+		if err := c.EnableDownloads(dir); err != storageError {
+			t.Fatal(err)
+		}
+		if !local.AccessEnded() || CanOpenSaved(dir) {
+			t.Fatal("kept an outdated library open")
+		}
+	}
+}
+
+func TestUnpreparedStorageKeepsNoList(t *testing.T) {
+	for _, downloads := range []bool{true, false} {
+		dir := t.TempDir()
+		c, _ := listedClient(t, dir, downloads, nil)
+		folder := c.waveDir
+		c.Disconnect()
+		c, _ = accessShelf(t, nil)
+		c.shelf.Download = downloads
+		_ = c.StorageUnavailable(dir)
+		if _, err := os.Stat(listFile(folder)); !os.IsNotExist(err) || CanOpenSaved(dir) {
+			t.Fatal("kept a list that can't be protected")
+		}
+	}
+}
+
+// A bearer that only needs renewing, or a proxy in the way, is no loss.
+func TestRenewalKeepsSavedLibrary(t *testing.T) {
+	for _, proxy := range []bool{true, false} {
+		var rows []edition
+		dir, c, local := restarted(t, false, func(path, _, token, _, _ string) (*Reply, error) {
+			if path == "refresh" {
+				if proxy {
+					return &Reply{Code: 403}, nil
+				}
+				return ok("{" + privateAccount + `,"accessToken":"second","refreshToken":"next"}`)
+			}
+			if token != "second" {
+				return &Reply{Code: 401}, nil
+			}
+			return savedPage(false, "next", "", rows)
+		})
+		rows = slices.Clone(local.shelf.Items)
+		if _, err := c.OpenLibrary(); (err != nil) != proxy {
+			t.Fatal(err)
+		}
+		if local.AccessEnded() || local.SessionEnded() || !CanOpenSaved(dir) {
+			t.Fatal("took it for a loss", proxy)
+		}
+	}
+}
+
 func TestDownloadRightLost(t *testing.T) {
 	dir, c, local := restarted(t, true, func(path, _, _, _, _ string) (*Reply, error) {
 		if path == "catalog" {
@@ -650,7 +765,8 @@ func TestOldWalkCannotUndoRevocation(t *testing.T) {
 }
 
 func TestScopeUpgradeFencesSavedList(t *testing.T) {
-	for _, downloads := range []bool{true, false} {
+	for _, kind := range []string{"downloads", "streaming", "before this version"} {
+		downloads := kind != "streaming"
 		dir := t.TempDir()
 		old := waveClient(t, "", serveWave)
 		old.shelf.Download = downloads
@@ -658,6 +774,13 @@ func TestScopeUpgradeFencesSavedList(t *testing.T) {
 		sessions.Remember(old)
 		if err := old.EnableDownloads(dir); err != nil {
 			t.Fatal(err)
+		}
+		folder := old.waveDir
+		if kind == "before this version" {
+			keep(t, old, "a")
+			if os.RemoveAll(folder) != nil {
+				t.Fatal("setup")
+			}
 		}
 		old.Disconnect()
 		local := openSaved(t, dir)
@@ -675,7 +798,7 @@ func TestScopeUpgradeFencesSavedList(t *testing.T) {
 		if _, err := c.OpenLibrary(); err != offline || !local.AccessEnded() || local.SessionEnded() {
 			t.Fatal("kept the old scope open", err)
 		}
-		if _, err := os.Stat(listFile(local.waveDir)); !os.IsNotExist(err) || CanOpenSaved(dir) {
+		if _, err := os.Stat(listFile(folder)); !os.IsNotExist(err) || CanOpenSaved(dir) {
 			t.Fatal("kept the old scope")
 		}
 	}
@@ -755,6 +878,57 @@ func TestPlacesContinueAfterReconnect(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A book started offline from zero appears in Continue, latest first, until
+// its review is settled. Its companion asks for that review too.
+func TestStartedOfflineIsListedInContinue(t *testing.T) {
+	var rows []edition
+	dir, c, local := restarted(t, true, func(path, _, _, _, _ string) (*Reply, error) {
+		return savedPage(true, "next", "", rows)
+	})
+	rows = slices.Clone(local.shelf.Items)
+	for i := range rows {
+		rows[i].Timeline, rows[i].Stored, rows[i].ProgressActionsV1 = 0, false, true
+	}
+	rows[2].Place = place{Revision: 2, Seconds: 9, Updated: 1000}
+	if err := local.Playback("a", local.shelf.find("a").Timeline, 25, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.OpenLibrary(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.EnableDownloads(dir); err != nil || !c.ContinuesOffline() {
+		t.Fatal(err)
+	}
+	local.Disconnect()
+	list := func() (ids []string) {
+		var tiles []tile
+		if json.Unmarshal([]byte(c.Browse("Books", "", "", "", "continue", "recent", "")), &tiles) != nil {
+			t.Fatal("browse")
+		}
+		for _, t := range tiles {
+			ids = append(ids, t.RecentID)
+		}
+		return ids
+	}
+	if got := list(); !slices.Equal(got, []string{"a", "secret"}) {
+		t.Fatal(got)
+	}
+	e, a := c.shelf.find("e"), c.shelf.find("a")
+	if err := c.Progress("e", "finish", false, e.Generation, e.PairRevision, e.Place.Revision, a.Place.Revision, a.Generation); err != reviewPlaces {
+		t.Fatal(err)
+	}
+	var view downloadView
+	if json.Unmarshal([]byte(c.Downloads("")), &view) != nil || len(view.Pending) != 1 {
+		t.Fatal("review")
+	}
+	if err := c.ResolveDownload("a", "server", view.Pending[0].Review); err != nil {
+		t.Fatal(err)
+	}
+	if got := list(); !slices.Equal(got, []string{"secret"}) || c.ContinuesOffline() || UnsyncedCount(dir) != 0 {
+		t.Fatal("after the review", got)
 	}
 }
 

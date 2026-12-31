@@ -243,9 +243,18 @@ func (c *Client) attachWaves(root string) {
 	c.waveRoot, c.waveLogin = root, disk.logins[root]
 }
 func (c *Client) claimWaves(root, account string) {
+	displaceWaves(root)
 	c.waveDir, c.waveFull = waveFolder(root, account), false
 	c.thumbs.sizes = nil
 	disk.waves[root] = c
+}
+
+// An offline library without its files must close, like a displaced store.
+func displaceWaves(root string) {
+	if old := disk.waves[root]; old != nil && old.local {
+		old.leaseUntil.Store(0)
+	}
+	delete(disk.waves, root)
 }
 func (c *Client) releaseWaves() {
 	if c.ownsWaves() {
@@ -256,7 +265,7 @@ func (c *Client) releaseWaves() {
 // Remove every account's folder except one. No client can write to them
 // afterwards without a new claim, even if its request is still running.
 func sweepWaves(root, keep string) error {
-	delete(disk.waves, root)
+	displaceWaves(root)
 	files, err := os.ReadDir(filepath.Dir(root))
 	if os.IsNotExist(err) {
 		return nil

@@ -123,6 +123,56 @@ class OfflineLibraryTest {
                 Library.back()
             }
 
+            // The same after starting over, without a library on screen.
+            connection("refuse")
+            restart()
+            until("offline again") { Library.offline && Library.savedAt > 0 }
+            main { Library.listen(Library.shelf!!.books.getValue(audio.id), 40.0) }
+            until("playing offline") { Library.playing && Library.at > 40.5 }
+            val further = main {
+                Library.service!!.pause()
+                Library.back()
+                Library.at
+            }
+            connection("up")
+            until("saved") { Library.client!!.canLeaveLibrary() }
+            main { Library.leaveDownloads(discard = true) }
+            until("online") { !Library.offline && Library.client != null && !Library.busy }
+            main {
+                assertEquals(further, Library.shelf!!.books.getValue(audio.id).seconds, 1.0)
+                assertEquals(1L, mobile.Mobile.unsyncedCount(root.path))
+            }
+
+            // If the last place can't be saved, nothing is replaced or unloaded.
+            connection("refuse")
+            restart()
+            until("offline once more") { Library.offline && Library.savedAt > 0 }
+            main { Library.listen(Library.shelf!!.books.getValue(audio.id), 20.0) }
+            until("playing once more") { Library.playing && Library.at > 20.5 }
+            connection("up")
+            val blocked = File(root, "PagehoundOffline/index.new")
+            assertTrue(blocked.mkdir())
+            val kept = main {
+                Library.back()
+                Library.reconnect()
+                Library.clientEpoch
+            }
+            until("last save fails") { !Library.connecting && Library.unconfirmed.isNotEmpty() }
+            SystemClock.sleep(1_000)
+            main {
+                assertEquals(kept, Library.clientEpoch)
+                assertEquals(audio.id, Library.current)
+                Library.confirmSwitch = false
+                assertTrue(blocked.delete())
+                Library.service!!.seek(21.0)
+            }
+            until("saved after all") { Library.unconfirmed.isEmpty() }
+            main {
+                Library.service!!.clear()
+                Library.current = ""
+                Library.error = ""
+            }
+
             // Asking while the server is away says so and changes nothing.
             connection("silent")
             restart()

@@ -487,6 +487,10 @@ struct Directory: View {
       .onChange(of: filters.audience) { _, audience in
         if library { app.libraryFilters = audience }
       }
+      .onChange(of: app.libraryFilters.branch) { _, branch in
+        // That library is gone after a reconnection.
+        if library && branch.isEmpty { filters.branch = "" }
+      }
       .sheet(isPresented: $showFilters) { filterSheet }
       .sheet(isPresented: $choosing) {
         if let collection, !collection.Shared {
@@ -551,7 +555,7 @@ struct Directory: View {
     guard !Task.isCancelled, app.client === c else { return }
     // A shorter library can end above the rows on screen. SwiftUI would stay
     // there, below the last book.
-    if let first = window.visible.values.min(), first > 0, first >= result.0.count {
+    if let first = window.visible.values.min(), first > 0, first >= (h ? result.2 : result.0).count {
       window = ArtworkWindow()
       top += 1
     }

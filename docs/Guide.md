@@ -10,7 +10,7 @@ Use your Pagehound username and password. An account with streaming access can l
 
 - **Android asks for nearby device access.** On Android 17 or later, grant this permission to connect to a server on your local network.
 - **The library changes during sign-in.** Pagehound retries automatically. If the server is still updating, choose **Retry library** within five minutes to continue without re-entering your password.
-- **The server is unreachable.** Choose **Retry** or **Reconnect** to try again. If you already have saved books, choose **Open downloads** to read or listen offline.
+- **The server is unreachable.** Choose **Retry** or **Reconnect** to try again. If your library was saved on this device, choose **Open offline library** to browse it and use your downloads.
 
 ## Find a book
 

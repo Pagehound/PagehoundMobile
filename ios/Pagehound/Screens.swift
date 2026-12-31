@@ -336,7 +336,7 @@ private struct SignIn: View {
             }
             if saved > 0 {
               Text(
-                "Signing in to another account removes these downloads\(unsynced>0 ? " and any unsynced places" : "")."
+                "Signing in to another account removes these downloads\(unsynced > 0 ? ". Unsynced places stay with that account." : ".")"
               ).font(.footnote).foregroundStyle(.secondary)
             }
             VStack(alignment: .leading, spacing: 6) {
@@ -852,13 +852,14 @@ struct Details: View {
       }
       .toolbar {
         let shareable = editions.filter { sharing[$0.ID]?.contains(.share) == true }
-        if s.Download || !shareable.isEmpty || (ebook != nil && audio != nil && !app.offline) {
+        let saves = s.Download && editions.contains(where: \.ready)
+        if saves || !shareable.isEmpty || (ebook != nil && audio != nil && !app.offline) {
           ToolbarItem(placement: .topBarTrailing) {
             Menu {
               ForEach(shareable) { book in
                 SharingCommands(book: book, actions: [.share], inMenu: true)
               }
-              if s.Download {
+              if saves {
                 Button("Downloads", icon: "downloads") { panel = .downloads }
               }
               if ebook != nil && audio != nil && !app.offline {

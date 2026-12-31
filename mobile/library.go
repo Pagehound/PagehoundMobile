@@ -118,6 +118,7 @@ type library struct {
 	UploadOptions                                                                            *uploadOptions
 	snapshot, checked                                                                        string
 	taken                                                                                    int64 // when a complete catalog arrived
+	losses                                                                                   int64 // revocations that this walk itself found
 	changedPairs                                                                             map[string]bool
 	RecordingIDs                                                                             []string
 	Metadata, Admin, Invite, Upload, Convert, Install, NativeManage, BookmarkNotes, MarkRead bool
@@ -225,16 +226,20 @@ func (s *library) sameAccess(p *library) bool {
 		s.NativeManage == p.NativeManage && s.BookmarkNotes == p.BookmarkNotes && slices.Equal(s.Libraries, p.Libraries)
 }
 
+// Nothing is on screen from this login yet.
+func (c *Client) cold() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.shelf.byID == nil
+}
+
 func (c *Client) walkCatalog() error {
 	var s library
 	round := c.accessRound.Load()
 	if err := c.readCatalog(&s); err != nil {
-		c.mu.RLock()
-		installed := c.shelf.byID != nil
-		c.mu.RUnlock()
 		// A catalog that changed during the walk says nothing about access
 		// to books that aren't shown yet, like a saved offline library.
-		if err == denied || err == gone && installed {
+		if err == denied || err == gone && !c.cold() {
 			c.revokeAccess()
 		}
 		return err
@@ -242,7 +247,7 @@ func (c *Client) walkCatalog() error {
 	s.taken = time.Now().Unix()
 	s.selectRecordings()
 	disk.Lock()
-	account, attached := c.sessionAccount, c.waveRoot != ""
+	account, attached := c.sessionAccount, c.ownsWaves()
 	disk.Unlock()
 	var p packed
 	if attached {
@@ -254,7 +259,7 @@ func (c *Client) walkCatalog() error {
 		return expired
 	}
 	// An answer from before a revocation can't undo it. Ask again.
-	if !c.commitCatalog(&s, p, round) {
+	if !c.commitCatalog(&s, p, round+s.losses) {
 		return gone
 	}
 	c.timeline++
@@ -279,6 +284,8 @@ func (c *Client) walkCatalog() error {
 func (c *Client) readCatalog(s *library) error {
 	path := "/v1/catalog"
 	snapshot := ""
+	losses := int64(0)
+	defer func() { s.losses = losses }()
 	for n := 0; n < 1000; n++ {
 		var page struct {
 			identity
@@ -300,8 +307,12 @@ func (c *Client) readCatalog(s *library) error {
 			c.revokeAccess()
 			return invalid
 		}
-		if n == 0 && page.Cursor != "" || n > 0 && !s.sameAccess(&page.library) {
-			c.fenceCatalogPage(&page.library, nil)
+		// An attempt behind an offline library can be thrown away before it is
+		// installed, so its first page counts even when it is the only one.
+		if n == 0 && (page.Cursor != "" || c.cold()) || n > 0 && !s.sameAccess(&page.library) {
+			if c.fenceCatalogPage(&page.library, nil) {
+				losses++
+			}
 		}
 		if n == 0 {
 			*s = page.library

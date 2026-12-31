@@ -345,6 +345,47 @@ final class FlowTests: XCTestCase {
     try connection("up")
   }
 
+  // A place reached offline goes on after the connection returns, with one
+  // review in Downloads.
+  @MainActor func testOfflineListening() throws {
+    try connection("up")
+    let app = submitLogin(port: 29434)
+    XCTAssertTrue(app.buttons["Listen"].waitForExistence(timeout: 15))
+    tap(app.buttons["Bracken"].firstMatch)
+    tap(app.buttons["Book options"])
+    tap(app.buttons["Downloads"])
+    let saved = app.buttons["Remove Audiobook"].firstMatch
+    if !saved.waitForExistence(timeout: 2) {
+      tap(app.buttons["Download Audiobook"].firstMatch)
+      tap(app.buttons["Download"].firstMatch)
+      XCTAssertTrue(saved.waitForExistence(timeout: 20))
+    }
+    app.terminate()
+    try connection("refuse")
+    app.launch()
+    XCTAssertTrue(offlineLine(app).waitForExistence(timeout: 10))
+    tap(app.buttons["Listen"].firstMatch)
+    XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 10))
+    Thread.sleep(forTimeInterval: 5)
+    tap(app.buttons["Pause"].firstMatch)
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+    let left = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH ' left'")).firstMatch
+    XCTAssertTrue(left.waitForExistence(timeout: 5))
+    let place = left.label
+    capture("Offline place")
+    try connection("up")
+    tap(app.buttons["Reconnect"])
+    XCTAssertTrue(app.buttons["Activity"].waitForExistence(timeout: 12))
+    XCTAssertEqual(left.label, place)
+    capture("Same place online")
+    tap(app.buttons["Account"])
+    tap(app.buttons["Downloads"])
+    let review = app.buttons["Use device place"].firstMatch
+    for _ in 0..<4 where !review.isHittable { app.swipeUp() }
+    tap(review)
+    XCTAssertTrue(review.waitForNonExistence(timeout: 10))
+  }
+
   @MainActor func testForegroundUse() {
     let app = submitLogin()
     tap(app.buttons["Library"])
